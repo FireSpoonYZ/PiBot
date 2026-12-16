@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { browserError, validateFramePayload } from './protocol.js';
+import { CLIENT_BROWSER_DISCONNECTED_MESSAGE, CLIENT_BROWSER_DISCONNECTED_REASON, browserError, validateFramePayload } from './protocol.js';
 import { classifyPageSensitivity, validateNavigationUrl } from './policy.js';
 
 const POLL_MS = 3_000;
@@ -35,7 +35,11 @@ export function createClientBrowserRenderer({ rendererId, clientId, maxTabs, max
 
   function request(operation, pageId, params = {}, signal) {
     if (closed) return Promise.reject(closedError());
-    if (!online()) return Promise.reject(browserError('BROWSER_UNAVAILABLE'));
+    if (!online()) {
+      return Promise.reject(browserError('BROWSER_UNAVAILABLE', CLIENT_BROWSER_DISCONNECTED_MESSAGE, {
+        reason: CLIENT_BROWSER_DISCONNECTED_REASON,
+      }));
+    }
     if (commands.size >= 16) return Promise.reject(browserError('BROWSER_BUSY'));
     if (signal?.aborted) return Promise.reject(browserError('CANCELLED'));
     const operationId = randomUUID();
@@ -89,7 +93,7 @@ export function createClientBrowserRenderer({ rendererId, clientId, maxTabs, max
     return {
       available: online(),
       canStreamInteract: online(),
-      reason: online() ? null : 'client_browser_disconnected',
+      reason: online() ? null : CLIENT_BROWSER_DISCONNECTED_REASON,
       ...(page ? {
         sessionId,
         pageId: activePageId,

@@ -273,9 +273,39 @@ function parseToolJson(res) {
   return JSON.parse(res.output[0].text);
 }
 
+test('an expired desktop pre-attachment cannot block the bot before its first tab', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const mock = createMockProviderFactory();
+  const service = createBotBrowserService({
+    host: createFakeHost(),
+    createProvider: mock.factory,
+    resolveConversationBot: async id => id === 1 ? 'bot-a' : 'bot-b',
+  });
+  t.after(() => service.close());
+  const [tool] = service.toolsForBot();
+  const rendererId = 'idle-desktop-renderer';
+  for (const [conversationId, botId, action] of [[1, 'bot-a', 'open'], [2, 'bot-b', 'status']]) {
+    const control = action => service.control({ action, botId, rendererId }, ownerAuth());
+    assert.equal((await control('rendererAttach')).accepted, true);
+    const bot = action => tool.execute({ action }, { conversationId }, {}).then(parseToolJson);
+    assert.equal((await bot('status')).available, true);
+    assert.equal(mock.created.has(botId), false);
+    t.mock.timers.setTime(Date.now() + 12_001);
+    const result = await bot(action);
+    assert.equal(result.available, true);
+    assert.equal(result.tabs.length, action === 'open' ? 1 : 0);
+    assert.equal(mock.created.has(botId), true);
+    await assert.rejects(() => control('rendererNext'), { code: 'BROWSER_FORBIDDEN' });
+    assert.equal((await control('rendererAttach')).accepted, false);
+  }
+});
+
 test('the same desktop can replace its disconnected renderer with a tab still registered', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  const service = createBotBrowserService({ host: createFakeHost(['bot-a']) });
+  const service = createBotBrowserService({
+    host: createFakeHost(['bot-a']),
+    resolveConversationBot: async () => 'bot-a',
+  });
   t.after(() => service.close());
   const desktop = ownerAuth('desktop-1');
   const otherDesktop = ownerAuth('desktop-2');
@@ -304,6 +334,11 @@ test('the same desktop can replace its disconnected renderer with a tab still re
   assert.equal(disconnected.available, false);
   assert.equal(disconnected.reason, 'client_browser_disconnected');
   assert.equal(disconnected.pageId, before.pageId);
+  const [tool] = service.toolsForBot();
+  const blocked = parseToolJson(await tool.execute({ action: 'open' }, { conversationId: 1 }, {}));
+  assert.equal(blocked.code, 'BROWSER_UNAVAILABLE');
+  assert.equal(blocked.reason, 'client_browser_disconnected');
+  assert.match(blocked.message, /disconnected/i);
   assert.equal((await attach(replacement, otherDesktop)).accepted, false);
 
   assert.equal((await attach(replacement)).accepted, true);
