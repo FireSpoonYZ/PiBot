@@ -323,6 +323,7 @@ export function PetApp() {
   const [hoveringDock, setHoveringDock] = useState(false);
   const [hoveringAvatar, setHoveringAvatar] = useState(false);
   const hoveringAvatarRef = useRef(false);
+  const bubbleRef = useRef<HTMLElement | null>(null);
   const [hoveringBubble, setHoveringBubble] = useState(false);
   const [bubbleFocused, setBubbleFocused] = useState(false);
   const reducedMotion = useReducedMotion();
@@ -1916,18 +1917,27 @@ export function PetApp() {
     }
   }, [revealedProactiveId, snapshot.proactiveAlert]);
 
-  useEffect(() => {
-    if (!activeBubble) setBubbleFocused(false);
-  }, [activeBubble]);
+  useLayoutEffect(() => {
+    // Removing a menu or dismissing a bubble under the pointer need not fire pointerleave.
+    setHoveringBubble(false);
+    setBubbleFocused(false);
+  }, [activeBubble?.kind]);
 
-  // Auto-fade completed speech bubbles when user enabled auto-fade
   const autoFadeSpeechId =
-    activeBubble?.kind === 'speech' && !activeBubble.streaming ? activeBubble.id : null;
+    autoFade && activeBubble?.kind === 'speech' && !activeBubble.streaming && !busy && !hoveringBubble && !speaking
+      ? activeBubble.id : null;
   useEffect(() => {
-    if (!autoFade || !autoFadeSpeechId || busy || hoveringBubble || speaking) return;
+    if (!autoFadeSpeechId) return;
     const timer = setTimeout(() => dismissBubble(autoFadeSpeechId), AUTO_FADE_MS);
-    return () => clearTimeout(timer);
-  }, [autoFade, autoFadeSpeechId, busy, dismissBubble, hoveringBubble, speaking]);
+    const fade = reducedMotion ? null : bubbleRef.current?.animate?.(
+      { opacity: [1, 0] },
+      { delay: AUTO_FADE_MS - 180, duration: 180, easing: 'ease-in', fill: 'forwards' },
+    );
+    return () => {
+      clearTimeout(timer);
+      fade?.cancel();
+    };
+  }, [autoFadeSpeechId, dismissBubble, reducedMotion]);
 
   // Auto-tuck auto-opened proactive alert back into the mascot badge after 15s without hover/focus.
   // Auto-tuck is NOT dismissal: never dispatch dismiss-proactive-alert here.
@@ -2334,6 +2344,7 @@ export function PetApp() {
         {/* 1. POLYMORPHIC BUBBLE SLOT */}
         {activeBubble ? (
           <div
+            key={activeBubble.kind}
             className="pet-bubble-wrap"
             onPointerEnter={() => setHoveringBubble(true)}
             onPointerLeave={() => setHoveringBubble(false)}
@@ -2345,6 +2356,7 @@ export function PetApp() {
             }}
           >
             <section
+              ref={bubbleRef}
               className="pet-bubble"
               data-variant={activeBubble.kind}
               data-tone={activeBubble.kind === 'handoff' ? activeBubble.tone : undefined}
@@ -2907,8 +2919,8 @@ export function PetApp() {
                       </button>
                     </div>
                   </div>
-                  {autoFade && !activeBubble.streaming && !busy && !hoveringBubble && !speaking ? (
-                    <div className="pet-autofade-bar" aria-hidden="true">
+                  {autoFadeSpeechId ? (
+                    <div key={autoFadeSpeechId} className="pet-autofade-bar" aria-hidden="true">
                       <div className="pet-autofade-fill" />
                     </div>
                   ) : null}
