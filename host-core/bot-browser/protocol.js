@@ -100,6 +100,9 @@ export const BROWSER_ERROR_CODES = Object.freeze([
 
 const KNOWN_ERROR_CODE_SET = new Set(BROWSER_ERROR_CODES);
 
+export const CLIENT_BROWSER_DISCONNECTED_REASON = 'client_browser_disconnected';
+export const CLIENT_BROWSER_DISCONNECTED_MESSAGE =
+  'The desktop browser is disconnected. Reconnect the Pi Bot desktop window to resume its tabs.';
 export const CLIENT_BROWSER_WINDOW_CLOSED_REASON = 'client_browser_window_closed';
 export const CLIENT_BROWSER_WINDOW_CLOSED_MESSAGE =
   'The desktop browser window was closed. Reopen the Pi Bot desktop window to use the browser again.';
@@ -215,10 +218,11 @@ export function safeBrowserError(error, fallbackCode = 'BROWSER_BACKEND_FAILED')
   const code = typeof error?.code === 'string' && KNOWN_ERROR_CODE_SET.has(error.code)
     ? error.code
     : fallbackCode;
-  const safeMessage =
-    code === 'BROWSER_UNAVAILABLE' && error?.details?.reason === CLIENT_BROWSER_WINDOW_CLOSED_REASON
-      ? CLIENT_BROWSER_WINDOW_CLOSED_MESSAGE
-      : SAFE_DEFAULT_MESSAGES[code];
+  let safeMessage = SAFE_DEFAULT_MESSAGES[code];
+  if (code === 'BROWSER_UNAVAILABLE') {
+    if (error?.details?.reason === CLIENT_BROWSER_WINDOW_CLOSED_REASON) safeMessage = CLIENT_BROWSER_WINDOW_CLOSED_MESSAGE;
+    if (error?.details?.reason === CLIENT_BROWSER_DISCONNECTED_REASON) safeMessage = CLIENT_BROWSER_DISCONNECTED_MESSAGE;
+  }
   const err = browserError(code, safeMessage);
   if (error?.outcome === 'not-sent' || error?.outcome === 'unconfirmed') {
     err.outcome = error.outcome;

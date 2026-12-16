@@ -108,7 +108,6 @@
   gap: 6px;
   color: var(--ink-secondary);
 }
-.gbot-conversation-row__head > svg { flex: none; }
 .gbot-conversation-row__title {
   flex: 1 0 32%;
   min-width: 0;
@@ -133,16 +132,12 @@
   color: var(--color-text-muted, var(--muted));
 }
 .gbot-conversation-row__preview,
-.gbot-conversation-row__device,
 .gbot-conversation-row__status {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--text-sm);
-}
-.gbot-conversation-row__device:not(:last-child) {
-  max-width: 38%;
 }
 .gbot-conversation-row__preview {
   flex: 1 0 34%;

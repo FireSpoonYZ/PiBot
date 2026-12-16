@@ -867,3 +867,23 @@ test('model config sync wiring and simplified chat headers stay intact across de
   assert.doesNotMatch(chatScreen, /activeBotModelSummary\?\.headerText/);
   assert.match(chatScreen, /grok-chat-identity-btn[\s\S]*?platformBadge=\{<PlatformLogoIcon\s+platform=\{activeBot\.platform\}/);
 });
+
+test('single-line ellipsis labels in composer enhancements keep descender-safe line-height', () => {
+  const css = readRepoFile('web/src/composer-enhancements/composer-enhancements.css');
+  for (const selector of [
+    '.ce-model-trigger',
+    '.ce-model-row-title',
+    '.ce-model-row-sub',
+    '.ce-text-pill-open',
+  ]) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rule = css.match(new RegExp(`(?:^|\\r?\\n)${escaped}\\s*\\{([^}]*)\\}`));
+    assert.ok(rule, `expected CSS rule for ${selector}`);
+    const lineHeightMatch = rule[1].match(/line-height\s*:\s*([0-9.]+)\s*;/);
+    assert.ok(lineHeightMatch, `expected unitless line-height on ${selector}`);
+    assert.ok(
+      Number(lineHeightMatch[1]) >= 1.45,
+      `${selector} line-height (${lineHeightMatch[1]}) must be >= 1.45 so overflow:hidden does not clip descenders`,
+    );
+  }
+});

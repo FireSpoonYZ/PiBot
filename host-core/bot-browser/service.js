@@ -12,6 +12,7 @@ import {
   BROWSER_MAX_ACTIVE_SESSIONS,
   BROWSER_MAX_FRAME_BASE64_BYTES,
   BROWSER_MAX_TABS_PER_BOT,
+  CLIENT_BROWSER_DISCONNECTED_REASON,
   CLIENT_BROWSER_WINDOW_CLOSED_MESSAGE,
   CLIENT_BROWSER_WINDOW_CLOSED_REASON,
   botBrowserProfileDirectory,
@@ -100,6 +101,7 @@ function mapProviderError(err, state = null, { holdBotOnSensitive = false } = {}
     {
       ...(state ? { phase: state.phase, revision: state.revision, pageId: state.pageId } : {}),
       ...(err.sensitiveCategory ? { reason: err.sensitiveCategory } : {}),
+      ...(err.details?.reason === CLIENT_BROWSER_DISCONNECTED_REASON ? { reason: CLIENT_BROWSER_DISCONNECTED_REASON } : {}),
       ...(fallbackToSystemBrowser ? { fallbackToSystemBrowser: true } : {}),
     }
   );
@@ -597,6 +599,22 @@ export function createBotBrowserService(options = {}) {
     else giveBack();
   }
 
+  function rendererIdle(entry) {
+    return !entry.renderer.hasTabs() && !entry.opening && !entry.closing &&
+      !entry.state.hasInFlightBotOp && !entry.state.queuedBotOpCount;
+  }
+
+  function detachIdleRenderer(entry) {
+    const renderer = entry.renderer;
+    entry.provider = null;
+    entry.renderer = null;
+    entry.providerEpoch += 1;
+    entry.streamCaptures.clear();
+    const closing = renderer.close();
+    entry.state.resetAfterRelease();
+    return closing;
+  }
+
   async function controlNative(entry, req, auth) {
     const { state } = entry;
     if (!auth.canControl || auth.transport === 'system') throw browserError('BROWSER_FORBIDDEN');
@@ -684,18 +702,10 @@ export function createBotBrowserService(options = {}) {
       case 'rendererEgressAuthorize':
         return { allowed: renderer.online() && auth.transport === 'relay', allowedPorts: renderer.ports() };
       case 'rendererDetach':
-        if (renderer.hasTabs() || entry.opening || state.hasInFlightBotOp) return { ok: false };
+        if (!rendererIdle(entry)) return { ok: false };
         await dismissPresentation(entry);
-        if (entry.renderer !== renderer || entry.closing) return { ok: false };
-        // The client closes its own tabs and proxy. Cancel outstanding Host
-        // commands immediately and invalidate the old session and any lease.
-        entry.provider = null;
-        entry.renderer = null;
-        entry.providerEpoch += 1;
-        entry.streamCaptures.clear();
-        const closing = renderer.close();
-        state.resetAfterRelease();
-        await closing;
+        if (entry.renderer !== renderer || !rendererIdle(entry)) return { ok: false };
+        await detachIdleRenderer(entry);
         return { ok: true };
       case 'rendererClose': {
         // Synchronously fence the closing renderer, cached lease/tabs, presentation, and in-flight commands.
@@ -1205,6 +1215,16 @@ export function createBotBrowserService(options = {}) {
     state.expireLeaseIfNeeded();
 
     const action = rawArgs.action;
+
+    // A desktop chat pre-attaches a renderer before opening any tabs. Retire an expired
+    // empty attachment before queuing the operation, since reset cancels the bot queue.
+    const renderer = entry.renderer;
+    if ((action === 'open' || action === 'status') && renderer && !renderer.online() &&
+        rendererIdle(entry) && !state.tabs.length && state.phase === 'bot' && state.canBotOperate &&
+        !entry.presentation && !entry.dismissing && !entry.presentationChanges) {
+      recordClosedRendererId(entry, renderer.rendererId);
+      await detachIdleRenderer(entry);
+    }
 
     if (action === 'status') {
       if (entry.provider && state.phase !== 'taking') {
