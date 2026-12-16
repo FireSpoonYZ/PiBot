@@ -16,25 +16,27 @@ test.after(() => vite.close());
 
 const { ConversationRow } = await vite.ssrLoadModule('/web/src/gbot-ui/ConversationRow.tsx');
 
-function renderRow(props) {
-  return renderToStaticMarkup(
-    createElement(ConversationRow, {
-      title: 'K90主助手',
-      avatar: createElement('span', { className: 'avatar-stub' }),
-      onOpen: () => {},
-      ...props,
-    }),
-  );
+const { LanguageOverride } = await vite.ssrLoadModule('/web/src/ui.tsx');
+
+function renderRow(props, language = 'zh') {
+  const row = createElement(ConversationRow, {
+    title: 'K90主助手',
+    avatar: createElement('span', { className: 'avatar-stub' }),
+    onOpen: () => {},
+    ...props,
+  });
+  return renderToStaticMarkup(createElement(LanguageOverride, { value: language }, row));
 }
 
 test('ConversationRow omits pin icon next to pinned title and hides device label from summary', () => {
-  const html = renderRow({
+  const props = {
     pinned: true,
     deviceLabel: 'Redmi K90 Pro Max',
     preview: '向导已就绪',
     groupLabel: '主 Bot',
     onOpenMenu: () => {},
-  });
+  };
+  const html = renderRow(props);
 
   const head = html.match(/<span class="gbot-conversation-row__head">[\s\S]*?<\/span><span class="gbot-conversation-row__summary">/)?.[0] ?? '';
   assert.ok(head.length > 0, 'expected head before summary');
@@ -50,6 +52,9 @@ test('ConversationRow omits pin icon next to pinned title and hides device label
   // Accessible metadata retains pin state and device identity.
   assert.match(html, /hidden="">[^<]*已置顶[^<]*Redmi K90 Pro Max/);
   assert.match(html, /aria-label="K90主助手 · Redmi K90 Pro Max 的会话操作"/);
+  const english = renderRow(props, 'en');
+  assert.match(english, /hidden="">Pinned, Redmi K90 Pro Max/);
+  assert.match(english, /aria-label="Conversation actions for K90主助手 · Redmi K90 Pro Max"/);
 });
 
 test('ConversationRow falls back to groupLabel when preview is empty and separates status from preview', () => {
