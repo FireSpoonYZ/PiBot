@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import Ajv from 'ajv';
 import deepmerge from 'deepmerge';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import { normalizeBotLastReply } from '../../center-contract/host-events.js';
 import { assertPublicCredentialId } from '../auth.js';
 import { webhookStore } from './webhooks.js';
@@ -1198,6 +1199,7 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
           contextWindow: model.contextWindow,
           maxTokens: model.maxTokens,
           reasoning: model.reasoning,
+          supportedThinkingLevels: getSupportedThinkingLevels(model),
         })));
         models.sort((a, b) => Buffer.compare(Buffer.from(a.modelRef), Buffer.from(b.modelRef)));
         return { defaultModel: store.getModelConfig().global.modelRef ?? null, models, starredModels: store.listModelStars() };

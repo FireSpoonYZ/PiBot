@@ -44,6 +44,7 @@ import {
   publishBotModelConfigChange,
   subscribeBotModelConfigChange,
 } from '../src/bot-settings/modelConfigSync.ts';
+import { registerTopLayer } from '../src/components/ui/overlayStack.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const readRepoFile = (relPath) => readFileSync(path.join(ROOT, relPath), 'utf8');
@@ -874,6 +875,10 @@ test('single-line ellipsis labels in composer enhancements keep descender-safe l
     '.ce-model-trigger',
     '.ce-model-row-title',
     '.ce-model-row-sub',
+    '.ce-model-action-label',
+    '.ce-model-action-value',
+    '.ce-model-subhead-title',
+    '.ce-model-effort-option-title',
     '.ce-text-pill-open',
   ]) {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -886,4 +891,77 @@ test('single-line ellipsis labels in composer enhancements keep descender-safe l
       `${selector} line-height (${lineHeightMatch[1]}) must be >= 1.45 so overflow:hidden does not clip descenders`,
     );
   }
+});
+
+// ---------------------------------------------------------------------------
+// 6. QuickModelEffortPopover two-level thinking flow & regression guards
+// ---------------------------------------------------------------------------
+
+test('QuickModelEffortPopover omits minimal/pills, keeps coarse tap-target order, and handles subview Esc/app-back LIFO', () => {
+  const popover = readRepoFile('web/src/composer-enhancements/QuickModelEffortPopover.tsx');
+  const css = readRepoFile('web/src/composer-enhancements/composer-enhancements.css');
+
+  assert.doesNotMatch(popover, /minimal|极低|极简/i);
+  assert.doesNotMatch(popover, /ce-model-effort-(?:section|head|chips|chip|hint)/);
+  assert.doesNotMatch(css, /\.ce-model-effort-(?:section|head|chips|chip|hint)\b/);
+
+  // Subview top-layer handler must register after useAnchoredPopover so Esc and app-back step back first.
+  const anchoredIdx = popover.indexOf('useAnchoredPopover({');
+  const subviewTopLayerIdx = popover.indexOf("useTopLayerClose(open && view === 'thinking',");
+  assert.ok(anchoredIdx > 0 && subviewTopLayerIdx > anchoredIdx);
+
+  // Coarse-pointer tap-target overrides must follow base min-height rules (prevents 36px cascade override).
+  const actionRowBaseIdx = css.indexOf('.ce-model-action-row {');
+  const effortOptionBaseIdx = css.indexOf('.ce-model-effort-option {');
+  const coarseRowsIdx = css.search(/\.ce-model-action-row,\s*\.ce-model-effort-option\s*\{/);
+  assert.ok(actionRowBaseIdx > 0 && effortOptionBaseIdx > 0);
+  assert.ok(coarseRowsIdx > Math.max(actionRowBaseIdx, effortOptionBaseIdx));
+
+  // Verify nested floating top-layer LIFO for Esc and Android app-back.
+  const listeners = new Map();
+  const fakeWindow = {
+    addEventListener(type, fn) {
+      listeners.set(type, [...(listeners.get(type) ?? []), fn]);
+    },
+    removeEventListener(type, fn) {
+      listeners.set(type, (listeners.get(type) ?? []).filter((item) => item !== fn));
+    },
+  };
+  const fire = (type, extra = {}) => {
+    const ev = { defaultPrevented: false, preventDefault() { ev.defaultPrevented = true; }, stopImmediatePropagation() {}, ...extra };
+    for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
+    return ev.defaultPrevented;
+  };
+
+  withGlobalProps({ window: fakeWindow }, () => {
+    const events = [];
+    let unregMain = () => {};
+    let unregSub = () => {};
+    const pushSub = () => {
+      unregSub = registerTopLayer({
+        current: {
+          kind: 'floating',
+          getElement: () => null,
+          onClose: (reason) => {
+            events.push(`sub:${reason}`);
+            unregSub();
+          },
+        },
+      });
+    };
+    try {
+      unregMain = registerTopLayer({
+        current: { kind: 'floating', getElement: () => null, onClose: (reason) => events.push(`main:${reason}`) },
+      });
+      pushSub();
+      assert.equal(fire('keydown', { key: 'Escape', isComposing: false }), true);
+      pushSub();
+      assert.equal(fire('app-back'), true);
+      assert.equal(fire('app-back'), true);
+      assert.deepEqual(events, ['sub:escape', 'sub:back', 'main:back']);
+    } finally {
+      unregSub();
+      unregMain();
+    }
+  });
 });

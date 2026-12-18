@@ -402,6 +402,13 @@ function sanitizeModelPicker(picker) {
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
       reasoning: Boolean(model.reasoning),
+      ...(Array.isArray(model.supportedThinkingLevels)
+        ? {
+            supportedThinkingLevels: model.supportedThinkingLevels.filter(
+              (level) => typeof level === 'string' && THINKING_LEVELS.has(level),
+            ),
+          }
+        : {}),
     }))
     : [];
   return {

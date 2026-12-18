@@ -16,6 +16,11 @@ import { openCenterManagement } from './CenterGate';
 import type { CenterAdminTab } from './SettingsPanel';
 import type { DesktopIdentity, DesktopPanelApi } from './types';
 import { BotSkillsPage } from '../../../web/src/bot-settings/BotSkillsPage';
+import {
+  INHERIT_THINKING_LEVEL,
+  resolveThinkingLevelState,
+  type BotThinkingChoiceValue,
+} from '../../../web/src/bot-settings/thinkingLevels';
 import { toolModeFromSelection, useBotModelConfig, type ToolMode } from '../../../web/src/bot-settings/useBotModelConfig';
 import { ModelPicker } from '../../../web/src/bot-settings/ModelPicker';
 import { ActionBar, ConfirmDialog, useDirtyForm } from '../../../web/src/components/ui';
@@ -237,7 +242,7 @@ function BotModelSection({
 }) {
   const t = useText();
   const state = useBotModelConfig(api, identity, identity.targetDeviceId, botId);
-  const { config, catalog, loading, saving, error, notice } = state;
+  const { config, catalog, draft, loading, saving, error, notice } = state;
   const [choosingModel, setChoosingModel] = useState(false);
   const overrideRef = config?.overrides.modelRef;
   useLayoutEffect(() => {
@@ -283,33 +288,41 @@ function BotModelSection({
   const globalProvider = providerOfModel(globalEntry, globalRef);
   const globalDisplay = globalEntry?.name || globalRef || t('未设置全局默认', 'No default set');
 
-  const hasBotOverride = Boolean(overrideRef);
+  const draftModelRef = draft.modelRef;
+  const customModelRef = typeof draftModelRef === 'string' && draftModelRef.trim() ? draftModelRef : null;
+  const hasBotOverride = customModelRef !== null;
   const isCustom = choosingModel || hasBotOverride;
 
-  const effectiveRef = config.effective.modelRef ?? globalRef;
+  const effectiveRef = customModelRef ?? (draftModelRef === null ? null : (globalRef ?? config.effective.modelRef ?? null));
   const effectiveEntry = effectiveRef ? models.find((m) => m.modelRef === effectiveRef) : undefined;
   const effectiveProvider = providerOfModel(effectiveEntry, effectiveRef);
   const effectiveDisplay = effectiveEntry?.name || effectiveRef || t('暂未配置可用模型', 'No model configured');
   const effectiveUnavailable = effectiveEntry?.available === false;
-  const supportsReasoning = effectiveEntry ? effectiveEntry.reasoning === true : false;
+  const thinkingState = resolveThinkingLevelState({
+    scope: 'bot',
+    model: effectiveEntry,
+    preference: draft.thinkingLevel,
+    globalPreference: config.global.thinkingLevel,
+    t,
+  });
   // 桌面端仅在两个开关都明确关闭时标记为标准模式。
   const codemodeChoice = config.overrides.codemode === false && config.overrides.codemodeOnly == null
     ? 'inherit' : toolModeFromSelection(config.overrides);
 
   const selectFollowGlobal = () => {
     setChoosingModel(false);
-    if (state.draft.modelRef !== undefined) void save(state.selectModelRef(undefined));
+    if (draft.modelRef !== undefined) void save(state.selectModelRef(undefined));
   };
 
-  const thinkingChoices = [
-    { value: undefined, label: t('跟随默认', 'Default') },
-    { value: 'off', label: t('关闭', 'Off') },
-    { value: 'minimal', label: t('极简', 'Minimal') },
-    { value: 'low', label: t('轻度', 'Low') },
-    { value: 'medium', label: t('均衡', 'Medium') },
-    { value: 'high', label: t('深度', 'High') },
-    { value: 'xhigh', label: t('极致', 'X-High') },
-    { value: 'max', label: t('最大', 'Max') },
+  const thinkingChoices: Array<{ value: BotThinkingChoiceValue; label: string }> = [
+    {
+      value: INHERIT_THINKING_LEVEL,
+      label: `${thinkingState.followGlobal.label} · ${thinkingState.followGlobal.valueLabel}`,
+    },
+    ...thinkingState.options.map((option) => ({
+      value: option.value,
+      label: option.label,
+    })),
   ];
   const toolChoices: Array<{ id: ToolMode; label: string; desc: string }> = [
     { id: 'inherit', label: t('跟随全局设置', 'Global default'), desc: t('使用中心默认的工具调用方式', 'Use the Center tool calling mode') },
@@ -381,7 +394,7 @@ function BotModelSection({
                   catalog={catalog}
                   api={api}
                   identity={identity}
-                  value={overrideRef ?? null}
+                  value={customModelRef}
                   onChange={modelRef => void save(state.selectModelRef(modelRef))}
                   onStarsChange={state.setStarredModels}
                   onOpenCenterAdmin={onOpenCenterAdmin ? () => onOpenCenterAdmin('providers') : undefined}
@@ -390,29 +403,56 @@ function BotModelSection({
             )}
           </details>
 
-          {supportsReasoning && (
+          {thinkingState.visible && (
             <div className="bot-studio-field">
-              <span className="bot-studio-field-label">{t('思考强度', 'Thinking level')}</span>
-              <div className="bot-studio-choices" role="radiogroup" aria-label={t('思考强度', 'Thinking level')}>
-                {thinkingChoices.map((choice) => {
-                  const active = choice.value === undefined
-                    ? config.overrides.thinkingLevel === undefined
-                    : config.overrides.thinkingLevel === choice.value;
-                  return (
-                    <button
-                      key={choice.label}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`bot-studio-choice${active ? ' active' : ''}`}
-                      onClick={() => void save(state.selectThinkingLevel(choice.value))}
-                    >
-                      {choice.label}
-                    </button>
-                  );
-                })}
+              <div className="studio-card-header">
+                <span className="bot-studio-field-label">{t('思考强度', 'Thinking level')}</span>
+                <span className="metadata">
+                  {thinkingState.readOnly
+                    ? `${thinkingState.fixedLabel ?? thinkingState.summaryLabel} · ${t('固定', 'Fixed')}`
+                    : thinkingState.summaryLabel}
+                </span>
               </div>
-              <span className="hint">{t('强度越高，响应越慢。', 'Higher levels take longer.')}</span>
+              {thinkingState.readOnly ? (
+                thinkingState.readOnlyNotice && thinkingState.adaptationNotice ? (
+                  <>
+                    <span className="hint">{thinkingState.readOnlyNotice}</span>
+                    <span className="hint">{thinkingState.adaptationNotice}</span>
+                  </>
+                ) : thinkingState.notice ? (
+                  <span className="hint">{thinkingState.notice}</span>
+                ) : null
+              ) : (
+                <>
+                  <div className="bot-studio-choices" role="radiogroup" aria-label={t('思考强度', 'Thinking level')}>
+                    {thinkingChoices.map((choice) => {
+                      const active = thinkingState.activeChoiceValue === choice.value;
+                      return (
+                        <button
+                          key={choice.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`bot-studio-choice${active ? ' active' : ''}`}
+                          onClick={() => {
+                            if (choice.value === thinkingState.storedChoiceValue) return;
+                            void save(
+                              state.selectThinkingLevel(
+                                choice.value === INHERIT_THINKING_LEVEL ? undefined : choice.value,
+                              ),
+                            );
+                          }}
+                        >
+                          {choice.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="hint">
+                    {thinkingState.notice ?? t('强度越高，响应越慢。', 'Higher levels take longer.')}
+                  </span>
+                </>
+              )}
             </div>
           )}
 

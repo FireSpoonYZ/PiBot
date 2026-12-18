@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { createModels, createProvider } from '@earendil-works/pi-ai/models';
+import { createModels, createProvider, getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import { getApiProvider } from '@earendil-works/pi-ai/compat';
 import { nativeCenterProvider } from './native-center-providers.js';
 import { ANTIGRAVITY_API, ANTIGRAVITY_PROVIDER_ID } from './antigravity-provider.js';
@@ -591,6 +591,7 @@ export function describeModelCatalog(models, defaultModel) {
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
       reasoning: model.reasoning,
+      supportedThinkingLevels: getSupportedThinkingLevels(model),
     });
   }
   entries.sort((a, b) => Buffer.compare(Buffer.from(a.modelRef, 'utf8'), Buffer.from(b.modelRef, 'utf8')));

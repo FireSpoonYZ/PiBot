@@ -569,15 +569,30 @@
 
 .ce-model-close {
   flex: none;
-  min-width: var(--tap-min);
-  min-height: var(--tap-min);
-  padding-inline: var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   color: var(--ink-secondary);
   border: 0;
+  border-radius: var(--radius-sm, 8px);
   background: transparent;
-  font-size: var(--text-sm);
   cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out),
+    color var(--dur-fast, 150ms) var(--ease-out);
 }
+
+@media (hover: hover) and (pointer: fine) {
+  .ce-model-close:hover {
+    background: var(--surface-1);
+    color: var(--ink-primary);
+  }
+}
+
 .ce-model-close:focus-visible {
   outline: 2px solid var(--signal-primary);
   outline-offset: -2px;
@@ -817,23 +832,6 @@
     background-color var(--dur-fast, 150ms) var(--ease-out);
 }
 
-@media (pointer: coarse) {
-  .ce-model-star-btn,
-  .ce-model-search-clear,
-  .ce-popover .ce-popover-close,
-  .ce-model-trigger,
-  .ce-ctx-trigger,
-  .ce-model-more-link,
-  .ce-model-inline-btn {
-    min-width: var(--tap-min);
-    min-height: var(--tap-min);
-  }
-  .ce-model-search input {
-    font-size: var(--text-base);
-    min-height: var(--tap-min);
-  }
-}
-
 .ce-model-star-btn.is-starred {
   color: var(--state-attention);
 }
@@ -859,124 +857,156 @@
   text-align: center;
 }
 
-.ce-model-effort-section {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 10px 12px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--surface-1);
-}
-
-.ce-model-effort-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: var(--text-2xs, 0.6875rem);
-  font-weight: var(--weight-semibold, 600);
-  color: var(--ink-secondary);
-}
-
 .ce-model-save-hint {
-  font-size: var(--text-2xs, 0.6875rem);
+  flex: none;
+  font-size: var(--text-2xs, 0.75rem);
   font-weight: var(--weight-medium, 500);
   color: var(--ink-tertiary);
+  white-space: nowrap;
 }
 
 .ce-model-save-hint.is-ok {
   color: var(--state-live-ink);
 }
 
-.ce-model-effort-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.ce-model-effort-chip {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-full, 999px);
-  background: var(--surface-raised);
-  color: var(--ink-secondary);
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
-  line-height: 1.2;
-  white-space: nowrap;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out),
-    border-color var(--dur-fast, 150ms) var(--ease-out),
-    color var(--dur-fast, 150ms) var(--ease-out);
-}
-
-@media (pointer: coarse) {
-  .ce-model-effort-chip {
-    min-height: var(--tap-min);
-    min-width: var(--tap-min);
-    padding: 0 11px;
-  }
-}
-
-.ce-model-effort-chip.is-active {
-  background: var(--signal-primary);
-  border-color: var(--signal-primary);
-  color: var(--signal-primary-ink);
-  font-weight: var(--weight-semibold, 600);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .ce-model-effort-chip:hover:not(:disabled):not(.is-active) {
-    border-color: var(--border-strong);
-    color: var(--ink-primary);
-  }
-  .ce-model-effort-chip.is-active:hover:not(:disabled) {
-    background: var(--signal-primary-hover);
-    border-color: var(--signal-primary-hover);
-  }
-}
-
-.ce-model-effort-chip:focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
-}
-
-.ce-model-effort-hint {
-  font-size: var(--text-2xs, 0.6875rem);
-  opacity: 0.76;
-}
-
-.ce-model-footer {
+.ce-model-footer-actions {
   flex: none;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
   border-top: 1px solid var(--border-subtle);
   background: var(--surface-overlay);
 }
 
+.ce-model-action-row {
+  flex: none;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out),
+    color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+.ce-model-action-row:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.ce-model-action-row.is-readonly {
+  cursor: default;
+  color: var(--ink-secondary);
+}
+
 .ce-model-more-link {
+  color: var(--ink-secondary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ce-model-action-row:not(.is-readonly):hover:not(:disabled) {
+    background: var(--surface-1);
+  }
+  .ce-model-more-link:hover:not(:disabled) {
+    color: var(--signal-primary);
+  }
+}
+
+.ce-model-action-row:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: -2px;
+}
+
+.ce-model-action-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ce-model-action-label {
+  min-width: 0;
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.5;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ce-model-action-sub {
+  font-size: var(--text-2xs, 0.75rem);
+  font-weight: var(--weight-regular, 400);
+  line-height: 1.45;
+  color: var(--ink-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.ce-model-action-meta {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  min-height: 28px;
-  padding: 0 8px;
+  gap: 4px;
+  max-width: 50%;
+}
+
+.ce-model-action-value {
+  font-size: var(--text-xs, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ce-model-action-chevron {
+  flex: none;
+  color: var(--ink-tertiary);
+}
+
+.ce-model-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 2px 8px;
+}
+
+.ce-model-subhead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-overlay);
+}
+
+.ce-model-subhead-back {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-sm, 8px);
   background: transparent;
   color: var(--ink-secondary);
-  font-size: var(--text-xs, 0.75rem);
-  font-weight: var(--weight-medium, 500);
   cursor: pointer;
   touch-action: manipulation;
   transition:
@@ -985,15 +1015,185 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .ce-model-more-link:hover {
+  .ce-model-subhead-back:hover {
     background: var(--surface-1);
-    color: var(--signal-primary);
+    color: var(--ink-primary);
   }
 }
 
-.ce-model-more-link:focus-visible {
+.ce-model-subhead-back:focus-visible {
   outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+  outline-offset: -2px;
+}
+
+.ce-model-subhead-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1.5;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ce-model-effort-notice {
+  flex: none;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  color: var(--ink-secondary);
+  font-size: var(--text-2xs, 0.75rem);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ce-model-effort-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ce-model-effort-divider {
+  flex: none;
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-subtle);
+}
+
+.ce-model-effort-option {
+  flex: none;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast, 150ms) var(--ease-out),
+    color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+.ce-model-effort-option:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.ce-model-effort-option.is-selected {
+  background: var(--signal-primary-soft);
+  color: var(--signal-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ce-model-effort-option:hover:not(:disabled):not(.is-selected) {
+    background: var(--surface-1);
+  }
+}
+
+.ce-model-effort-option:focus-visible {
+  outline: 2px solid var(--signal-primary);
+  outline-offset: -2px;
+}
+
+.ce-model-effort-option-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ce-model-effort-option-title {
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.5;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ce-model-effort-option.is-selected .ce-model-effort-option-title {
+  font-weight: var(--weight-semibold, 600);
+  color: var(--signal-primary);
+}
+
+.ce-model-effort-option-sub {
+  font-size: var(--text-2xs, 0.75rem);
+  font-weight: var(--weight-regular, 400);
+  line-height: 1.45;
+  color: var(--ink-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.ce-model-effort-option.is-selected .ce-model-effort-option-sub {
+  color: var(--signal-primary);
+  opacity: 0.85;
+}
+
+.ce-model-effort-option-meta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ce-model-effort-option-value {
+  font-size: var(--text-xs, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.ce-model-effort-option.is-selected .ce-model-effort-option-value {
+  color: var(--signal-primary);
+}
+
+.ce-model-effort-option-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--signal-primary);
+}
+
+/* Keep coarse-pointer tap-target overrides after all .ce-model-* base rules so source order never downgrades min-height. */
+@media (pointer: coarse) {
+  .ce-model-star-btn,
+  .ce-model-search-clear,
+  .ce-model-close,
+  .ce-popover .ce-popover-close,
+  .ce-model-trigger,
+  .ce-ctx-trigger,
+  .ce-model-subhead-back,
+  .ce-model-inline-btn {
+    min-width: var(--tap-min);
+    min-height: var(--tap-min);
+  }
+  .ce-model-action-row,
+  .ce-model-effort-option {
+    min-height: var(--tap-min);
+  }
+  .ce-model-search input {
+    font-size: var(--text-base);
+    min-height: var(--tap-min);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1538,8 +1738,10 @@
   .ce-model-trigger-chevron,
   .ce-model-row,
   .ce-model-star-btn,
-  .ce-model-effort-chip,
-  .ce-model-more-link,
+  .ce-model-close,
+  .ce-model-action-row,
+  .ce-model-subhead-back,
+  .ce-model-effort-option,
   .ce-text-pill,
   .ce-text-pill-remove,
   .cf-queue-main,
