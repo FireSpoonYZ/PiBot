@@ -26,6 +26,7 @@ import {
   compareBotDirectoryEntries,
   copyDirectoryBot,
   createBotSyncState,
+  toBotDirectoryEntry,
 } from './bot-directory-sync.js';
 import { createLocalControlAdapter } from './local-control-adapter.js';
 import { openRemoteControl } from './remote-control-client.js';
@@ -1690,33 +1691,6 @@ export function openDesktopClient(options) {
       centerDevice.hostSessionSeq ?? 0,
       botSig,
     ]);
-  }
-
-  function toBotDirectoryEntry(bot, device, online) {
-    const resolvedModel = bot.resolvedModel ?? undefined;
-    const effectiveRef = resolvedModel ? resolvedModel.effectiveModelRef : (bot.modelRef ?? null);
-    const deviceName = device?.displayName || nonEmptyText(bot.deviceName) || bot.deviceId;
-    const platform = nonEmptyText(device?.platform) || nonEmptyText(bot.platform);
-    return {
-      ...bot,
-      role: typeof bot.role === 'string' && bot.role ? bot.role : (typeof bot.name === 'string' ? bot.name : bot.botId),
-      description: bot.description ?? '',
-      cwd: bot.cwd ?? '',
-      modelRef: effectiveRef,
-      ...(resolvedModel ? { resolvedModel } : {}),
-      primaryConversationId: bot.primaryConversationId ?? '',
-      createdAt: bot.createdAt ?? '',
-      isPrimary: Boolean(bot.isPrimary),
-      lastActivityAt: bot.lastActivityAt ?? null,
-      lastPreview: bot.lastPreview ?? null,
-      archivedAt: bot.archivedAt ?? null,
-      deviceName,
-      ...(platform ? { platform } : {}),
-      online: Boolean(online),
-      avatar: bot.avatar ?? null,
-      avatarRevision: bot.avatarRevision ?? 0,
-      cwdRevision: bot.cwdRevision ?? 0,
-    };
   }
 
   function mergeLiveBotsWithCenter(liveBots, device, knownByKey) {

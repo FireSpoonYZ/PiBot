@@ -7,6 +7,7 @@ COPY assets/ assets/
 COPY center-contract/ center-contract/
 COPY host-core/ host-core/
 COPY web/ web/
+COPY desktop/web/src/ desktop/web/src/
 COPY center-web/ center-web/
 RUN npm ci --prefix center-web && npm run --prefix center-web build
 COPY center-server/ center-server/

@@ -2603,6 +2603,19 @@ export interface OpenRelayServerOptions {
   onHostDisconnect?: (deviceId: string) => void;
 }
 
+export type RelayInternalLiveDataFrame =
+  | BotLiveSnapshot
+  | (BotLiveUpdate & { baseSequence: number });
+
+export type RelayInternalLiveEndFrame =
+  | RemoteLiveEnd
+  | { type: 'end'; reason: 'error'; code: string };
+
+export interface RelayInternalLiveWatch {
+  readonly watchId: string;
+  cancel(): void;
+}
+
 export interface RelayServer {
   readonly url: string | null;
   readonly httpServer?: import('node:http').Server;
@@ -2615,6 +2628,15 @@ export interface RelayServer {
     method: K,
     params: RemoteControlMethodMap[K]['params'],
   ): Promise<RemoteControlMethodMap[K]['result']>;
+  live(
+    clientDeviceId: string,
+    targetDeviceId: string,
+    target: { kind: 'primary'; botId: string; googleApproval?: true },
+    handlers: {
+      onFrame: (frame: RelayInternalLiveDataFrame) => boolean | void;
+      onEnd: (frame: RelayInternalLiveEndFrame) => void;
+    },
+  ): RelayInternalLiveWatch;
   close(): Promise<void>;
 }
 

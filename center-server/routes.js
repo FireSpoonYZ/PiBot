@@ -56,7 +56,7 @@ function createRouteAjv() {
 let ajv = createRouteAjv();
 const schemaByRef = new WeakMap();
 const schemaByJson = new Map();
-function checkSchema(schema, value) {
+export function checkSchema(schema, value) {
   let validator = schema && typeof schema === 'object' ? schemaByRef.get(schema) : undefined;
   if (!validator) {
     const cacheKey = JSON.stringify(schema);

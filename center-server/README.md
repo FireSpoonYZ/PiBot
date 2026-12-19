@@ -6,13 +6,22 @@
 
 中心可以用发行镜像部署，也可以从源码构建镜像。部署后在浏览器完成首次初始化和模型配置，再在客户端验证首轮。 [首次部署](../README.md#首次部署并跑通一个-bot) · [中心镜像与诊断](../docs/center-linux-deployment.md)
 
-中心 Dockerfile 使用 Node.js **26.13.0**，按三个包各自的锁文件安装 `center-web`、`center-server` 和 `host-core`。仅开发管理页时，可在仓库根执行 `npm ci --prefix center-web` 和 `npm run center:build`。
+中心 Dockerfile 使用 Node.js **26.13.0**，按锁文件安装根目录、`center-web`、`center-server` 和 `host-core` 的依赖。仅开发网页时，在仓库根依次执行 `npm ci`、`npm ci --prefix center-web` 和 `npm run center:build`。构建会复用 `desktop/web/src/` 的私聊面板和 `web/src/` 的共享组件，运行时只需网页产物 `center-web/dist/`。
+
+## 网页私聊
+
+中心根路径 `/` 默认进入[网页私聊](../README.md#在浏览器中继续私聊)，管理页仍可通过 `/providers`、`/devices` 等原路径访问。浏览器不登记为设备，不接收设备凭据。中心与 Host 建议使用同一发行版，历史、生成和工具执行依赖对应 Host 在线。
+
+- `GET /api/bot-sync` 增量同步 Bot 目录和在线状态。浏览器用设备 ID 与 Bot ID 一起定位对话，已读提示保存在浏览器，不加入设备的个人已读同步组。
+- `POST /api/chat/call` 仅转发私聊所需的操作；插件动作限目标 Bot 已绑定且启用的内置问卷。图片附件通过 Host 传输，普通文件复用中心文件库和现有配额。
+- `POST /api/chat/live` 只观察主私聊，返回 NDJSON 快照与增量，空行是心跳。切换对话、断开连接或退出登录会释放相应的观察流，不会因此停止 Host 已受理的任务。
+- 两条聊天路由均使用同站所有者会话 Cookie 和 CSRF 校验，不接受设备或 MCP 的 Bearer 凭据。中心通过内部 Relay 连接目标 Host，无需为网页新增公网端口。
 
 ## Bot 模型选择与 Star
 
-Windows、Linux、Android 的 Bot 模型页共用 All / Star 选择器。All 显示已启用且凭证已配置（或明确无需凭证）的服务商模型，包括 pi.dev 自动同步和手动添加的模型；显式停用的模型不显示。已知 provider 修改代理地址后仍会同步目录，新增同名 provider 立即应用中心缓存。中心启动及每 24 小时同步一次，失败时继续使用已有目录。
+网页、桌面与 Android 的 Bot 模型页共用 All / Star 选择器。All 显示已启用且凭证已配置（或明确无需凭证）的服务商模型，包括 pi.dev 自动同步和手动添加的模型；显式停用的模型不显示。已知 provider 修改代理地址后仍会同步目录，新增同名 provider 立即应用中心缓存。中心启动及每 24 小时同步一次，失败时继续使用已有目录。
 
-Star 按完整 `provider/modelId` 保存在中心，供该中心的三个客户端和所有 Bot 共用。收藏立即保存，独立于 Bot 模型覆盖的 CAS 保存；取消收藏不改变 Bot 的模型。服务商停用时保留收藏记录，恢复后重新显示。首次打开有可用收藏时默认进入 Star，否则进入 All。
+Star 按完整 `provider/modelId` 保存在中心，供该中心的客户端和所有 Bot 共用。收藏立即保存，独立于 Bot 模型覆盖的 CAS 保存；取消收藏不改变 Bot 的模型。服务商停用时保留收藏记录，恢复后重新显示。首次打开有可用收藏时默认进入 Star，否则进入 All。
 
 设备令牌接口为 `GET /api/host/model-picker` 和 `PUT /api/host/model-stars`；管理接口去掉 `/host`，沿用 owner/CSRF 认证。读取返回模型目录、`starredModels` 和同步状态，不返回凭证或接入地址；写入接受 `{modelRef, starred}`，按单模型幂等更新，返回 `{starredModels}`。收藏不会提升执行配置修订。数据库自动升级到 schema 6，增加 `model_stars` 表；部署时需同时更新中心和客户端。
 

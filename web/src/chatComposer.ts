@@ -219,6 +219,13 @@ const activeAttempts = new Map<string, ActiveAttemptRecord>();
 const attemptListeners = new Map<string, Set<() => void>>();
 const mountedComposers = new Map<string, Set<MountedComposerHandle>>();
 
+/** The browser's ephemeral relay profile cannot be resumed after owner sign-out. */
+export function forgetComposerClient(clientId: string) {
+  const prefix = '[' + JSON.stringify(clientId) + ',';
+  for (const key of drafts.keys()) if (key.startsWith(prefix)) drafts.delete(key);
+  for (const key of activeAttempts.keys()) if (key.startsWith(prefix)) activeAttempts.delete(key);
+}
+
 function subscribeAttemptTarget(targetKey: string, listener: () => void): () => void {
   let set = attemptListeners.get(targetKey);
   if (!set) {
