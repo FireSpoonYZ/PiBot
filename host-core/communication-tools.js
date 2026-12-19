@@ -367,7 +367,7 @@ export function createCommunicationTools({ host, getHarness, getMessageLog, publ
       }),
       tool({
         name: 'get_bot',
-        description: 'Inspect full metadata, workspace cwd, primary/archive status, and last activity of a Bot on the specified device.',
+        description: 'Inspect Bot metadata, workspace cwd, read-only computerUseMode, primary/archive status, and last activity on the specified device.',
         properties: { deviceId: ID_SCHEMA, botId: ID_SCHEMA },
         required: ['deviceId', 'botId'],
         async run(args, _identity, _log, _api, context) {

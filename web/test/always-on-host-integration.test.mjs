@@ -258,6 +258,21 @@ function resumeRequestId(bot, presentation) {
   return `wait-${waitId(bot, presentation).slice(0, 40)}`;
 }
 
+test('computer use is authenticated and Android and archived Bots cannot enable Native', async t => {
+  const f = await hostFixture(t, { extraBots: 1 });
+  const { botId } = f.bot;
+  const url = f.server.url + '/v1/bots/' + botId + '/computer-use';
+  const response = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'native' }) });
+  assert.equal(response.status, 401);
+  await assert.rejects(f.localControl(f.server.deviceId, 'setBotComputerUseMode', { botId, mode: 'native' }),
+    { code: 'CONTROL_UNAVAILABLE' });
+  assert.equal((await f.client.getBot(botId)).computerUseMode, 'shower');
+  const archived = f.peerBots[0].botId;
+  await f.client.archiveBot(archived);
+  await assert.rejects(f.client.setBotComputerUseMode({ botId: archived, mode: 'native' }), { code: 'BOT_ARCHIVED' });
+});
+
 test('real Host rejects archived, missing-image, no-vision submits and missing room reply targets before acceptance', async t => {
   const f = await hostFixture(t, { extraBots: 1 });
   const targetDeviceId = f.server.deviceId;

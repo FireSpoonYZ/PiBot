@@ -94,6 +94,7 @@ const routes = [
   { method: 'GET', key: '/v1/bots/:botId', pattern: /^\/v1\/bots\/([^/]+)\/?$/, params: ['botId'], hasBody: false, handler: getBot },
   { method: 'DELETE', key: '/v1/bots/:botId', pattern: /^\/v1\/bots\/([^/]+)\/?$/, params: ['botId'], hasBody: false, handler: deleteBot },
   { method: 'PUT', key: '/v1/bots/:botId/profile', pattern: /^\/v1\/bots\/([^/]+)\/profile\/?$/, params: ['botId'], hasBody: true, handler: updateBotProfile },
+  { method: 'PUT', key: '/v1/bots/:botId/computer-use', pattern: /^\/v1\/bots\/([^/]+)\/computer-use\/?$/, params: ['botId'], hasBody: true, handler: setBotComputerUseMode },
   { method: 'POST', key: '/v1/bots/:botId/primary', pattern: /^\/v1\/bots\/([^/]+)\/primary\/?$/, params: ['botId'], hasBody: true, handler: setPrimaryBot },
   { method: 'POST', key: '/v1/bots/:botId/archive', pattern: /^\/v1\/bots\/([^/]+)\/archive\/?$/, params: ['botId'], hasBody: true, handler: archiveBot },
   { method: 'POST', key: '/v1/bots/:botId/unarchive', pattern: /^\/v1\/bots\/([^/]+)\/unarchive\/?$/, params: ['botId'], hasBody: true, handler: unarchiveBot },
@@ -452,6 +453,13 @@ async function updateBotProfile(host, runtime, params, body, req, res, ctx) {
   if (ctx.onBotsSync) await ctx.onBotsSync();
   else if (ctx.onBotsChanged) await ctx.onBotsChanged();
   writeControlJson(res, 200, bot);
+}
+
+async function setBotComputerUseMode(host, runtime, params, body, req, res) {
+  assertNoQuery(req);
+  if ('botId' in body) throw invalidArgument('botId must come from the request path');
+  const { params: input } = normalizeControlCall('setBotComputerUseMode', { botId: params.botId, ...body });
+  writeControlJson(res, 200, await runtime.setBotComputerUseMode(input));
 }
 
 async function setPrimaryBot(host, runtime, params, body, req, res) {

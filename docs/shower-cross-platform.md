@@ -363,8 +363,36 @@ inside the owning virtual display before requesting a new frame.
 
 ## Built-in Cua
 
-Cua is a built-in tool family on Windows and Linux only (Android keeps its
-native surface and does not register it). The Host registers exactly one
+Choose **Computer Use** in each Bot's **Tools & Plugins** settings on desktop
+or mobile. The target Host stores the choice on the Bot, not the client or
+model. Existing and new Bots default to `shower`. macOS has no Shower, so this
+default means **Off** there. Android Hosts keep their existing virtual display
+and never register Cua. Only users can grant or revoke Native access through
+the authenticated control API (`setBotComputerUseMode`); the Bot must be idle.
+`get_bot` and authorized `pibot_bot_get` can report the mode, not change it.
+
+**Native** (Windows/Linux x64, macOS Apple Silicon) runs a private
+`cua-driver mcp --direct` process per Bot on the **existing user desktop**.
+The first call starts it, not selecting the mode. It is not a VM, preview or
+sandbox. Bots can see sensitive information and share focus, keyboard and mouse
+with the user and with other Bots. There is no cross-Bot lock. Switching back,
+archiving, deleting or closing the Host stops the Bot's driver, not the user's
+apps. Neither mode retries input or switches to the other on failure. Native
+does not redirect Shower's preview, input, takeover or vault autofill APIs.
+
+The Host needs the logged-in graphical session. Linux uses the Host's display
+and session bus, enabling upstream Wayland support when `WAYLAND_DISPLAY` is set.
+When a lingering systemd user service starts before login without a display,
+the driver startup reads only graphical session variables from the user's
+systemd manager. With no display it fails; it never guesses a display number.
+Window capture, foreground and background input depend on the compositor and
+app. PiBot does not install compositor helpers or grant OS permissions. Users
+must handle portal and macOS Accessibility/Screen Recording prompts themselves.
+On macOS, direct MCP uses the spawning Host's permission identity, not a
+separate CuaDriver.app daemon.
+See [upstream Linux support](https://github.com/trycua/cua/blob/85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19/libs/cua-driver/docs/linux-desktop-validation.md).
+
+**Shower** (Windows/Linux): each Bot sees one
 `cua_<remoteName>` tool per entry of the upstream driver's own inventory —
 one-to-one, no wrapper, no whitelist — so the model-facing surface mirrors what
 `mcp --direct` would offer (window/desktop observation and input, run_steps,
@@ -409,13 +437,13 @@ Every upstream tool is exposed under its upstream semantics, one built-in tool
 per inventory entry — no whitelist and no count-based trimming. Arguments the
 upstream schema itself allows — including Driver-internal parameters such as
 `session` and `screenshot_out_file` — pass through; they select Driver-side
-behaviour, not the Shower route. The model cannot pick a Host/system session:
-trusted actor and Shower sessionId still come from `resolveIdentity` plus
-`manager.status`, and no schema-grown sessionId/action/name/arguments fields
-exist. The driver instance stays bound to its own Shower session, and the only
-desktop target is `primary`. Window targets come from driver values (`pid`,
-`window_id`, `element_token`, `capture_id`); the session is already the
-Bot's dedicated graphics session, so foreground delivery is allowed inside it.
+behaviour, not the mode or Host identity. Both routes verify the current
+Bot's mode using its trusted conversation binding. Only the Shower route
+uses `manager.status` to resolve its sessionId. Its driver stays inside the
+Bot's dedicated graphics session, where foreground delivery is allowed.
+Native uses the real desktop and remains subject to user authorization.
+Window targets come from driver values (`pid`, `window_id`, `element_token`,
+`capture_id`); handles are not transferable across drivers.
 Single model requests stay under the 128 KiB arguments bound.
 
 Observation tools return images only when the current model accepts image

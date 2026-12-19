@@ -1,9 +1,7 @@
 // host-core/cua-tools.js
 // Host 内置 Cua 工具：与固定上游 cua-driver-rs 的 inventory 一对一注册为
-// cua_<remoteName>，在已归属的 ready Shower 会话上透传 tools/call。cua 不创建屏、
-// 不退回主桌面；环境仍由 shower status/create/launch/release 管理（上游自己的
-// launch_app 等在会话内可用）。每次执行作用于可变的真实桌面，故 replay:'unsafe'
-// 且串行执行；中止后不自动重放任何输入。
+// cua_<remoteName>。当前 Bot 只选中用户指定的一套工具，执行前复核真实归属与模式。
+// Shower 必须已有 ready 会话，Native 直连本机桌面；两者不互相回退，不重放输入。
 // inventory 来自 cua-driver.js 对固定二进制的只读 CLI metadata（describe），
 // 与私有子会话内 MCP tools/list 同源；注册发生在 Harness 打开前的 registry 快照，
 // codemode/工具搜索的渐进式发现直接生效，不需要包装器。
@@ -121,24 +119,22 @@ function resultHasImage(result) {
   return false;
 }
 
-// 附加在所有上游描述之后的 Shower 约束提示：不改 inputSchema、不注入会话字段。
-const SESSION_HINT = '\n\n[Shower] 本工具作用于当前聊天已绑定的 ready Shower 图形会话；'
+const SHOWER_HINT = '\n\n[Shower] 本工具作用于当前聊天已绑定的 ready Shower 图形会话；'
   + '先用 shower status/create 准备环境。归属由会话绑定解析，不要传 Host/Shower 的 sessionId；'
-  + '上游自己的 session/screenshot_out_file 等 Driver 内部参数按其语义使用。'
-  + '返回 {content:[{type:"text",text}|{type:"image",data,mimeType}], isError}；'
+  + '上游自己的 session/screenshot_out_file 等 Driver 内部参数按其语义使用。';
+const NATIVE_HINT = '\n\n[Native] 直接操作当前 Host 用户的真实桌面和已打开的应用，不创建虚拟屏。'
+  + '系统授权须由用户完成，不得替用户授权或切换模式。失败时直接报告，不得改用 Shower。';
+const OUTPUT_HINT = '返回 {content:[{type:"text",text}|{type:"image",data,mimeType}], isError}；'
   + '在 codemode 中须显式 text(block.text)/image(block) 将各块传给模型，勿把图片 base64 打印成文本。';
 
-/**
- * 与上游 inventory 一对一的内置 Cua 工具集（Windows 子会话 / Linux 私有 Xvnc；
- * Android 不注册）。异步工厂：启动时对固定 Driver 二进制跑一次只读 metadata
- * inventory（list-tools + describe），资源缺失或 metadata 不合法明确抛错，
- * 不悄悄返回空集、不退回包装器。
- */
-export async function createCuaTools({ host, getHarness, manager }) {
-  const inventory = await loadCuaToolInventory();
+/** The extension selects one fixed backend. Never take a mode or Bot id from tool arguments. */
+export async function createCuaTools({ host, getHarness, manager, nativeCua, inventory = loadCuaToolInventory() }) {
+  const mode = nativeCua ? 'native' : 'shower';
+  const hint = (nativeCua ? NATIVE_HINT : SHOWER_HINT) + OUTPUT_HINT;
+  inventory = await inventory;
   return inventory.map((entry) => defineTool({
     name: 'cua_' + entry.name,
-    description: entry.description + SESSION_HINT,
+    description: entry.description + hint,
     parameters: entry.inputSchema,
     structuredOutputSchema: CUA_RESULT_SCHEMA,
     replay: 'unsafe',
@@ -146,9 +142,18 @@ export async function createCuaTools({ host, getHarness, manager }) {
     async execute(args, api, context) {
       const identity = await resolveIdentity(host, getHarness, api, context);
       const options = { taskId: api.taskId, callId: api.callId, signal: context.abortSignal, source: 'agent' };
-      const status = await manager.status(identity, options);
-      const sessionId = typeof status?.sessionId === 'string' && status.sessionId !== '' ? status.sessionId : null;
-      if (!sessionId) return cuaResult(errorOutput('SHOWER_SESSION_NOT_FOUND', '当前聊天没有图形环境会话；请先 shower create'));
+      const bot = host.getBot(identity.botId);
+      if (!bot || bot.archivedAt || bot.computerUseMode !== mode) {
+        return cuaResult(errorOutput('FORBIDDEN', '当前 Bot 无权在此环境中操作，请确认电脑操控模式'));
+      }
+      let sessionId;
+      if (!nativeCua) {
+        const status = await manager.status(identity, options);
+        sessionId = status?.sessionId;
+        if (typeof sessionId !== 'string' || !sessionId) {
+          return cuaResult(errorOutput('SHOWER_SESSION_NOT_FOUND', '当前聊天没有图形环境会话；请先 shower create'));
+        }
+      }
       let input;
       try {
         input = normalizeCuaToolArguments(args ?? {}, CUA_MAX_REQUEST_BYTES);
@@ -172,12 +177,10 @@ export async function createCuaTools({ host, getHarness, manager }) {
         limits = shot.limits;
         input = clampCuaObserveArguments(entry.name, input, Math.min(shot.limits.maxWidth, shot.limits.maxHeight));
       }
-      const result = await manager.cua(
-        identity,
-        sessionId,
-        { method: 'tools/call', params: { name: entry.name, arguments: input } },
-        options,
-      );
+      const request = { method: 'tools/call', params: { name: entry.name, arguments: input } };
+      const result = nativeCua
+        ? await nativeCua.call(identity.botId, request, options)
+        : await manager.cua(identity, sessionId, request, options);
       const normalized = normalizeCuaResult(result);
       if (resultHasImage(normalized) && limits === null) {
         // 非观察工具也可能回图：非视觉模型在此挡住，图片绝不回传给看不到它的模型。

@@ -198,6 +198,9 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
       const { botId, ...profile } = input;
       return request('PUT', ['v1', 'bots', botId, 'profile'], { ...callOptions(options), body: profile });
     },
+    setBotComputerUseMode({ botId, mode }, options) {
+      return request('PUT', ['v1', 'bots', botId, 'computer-use'], { ...callOptions(options), body: { mode } });
+    },
     setPrimaryBot(botId, options) {
       return request('POST', ['v1', 'bots', botId, 'primary'], { ...callOptions(options), body: {} });
     },

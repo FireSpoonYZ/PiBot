@@ -1,5 +1,5 @@
 // Bot 设置工作台（桌面端）：统一 6 大核心设置项（模型 / 人设 / 技能 / 工具扩展 / 定时任务 / 密码凭据）。
-// 模型采用免密二态即点即存视图，技能由 BotSkillsPage 独立承担，工具扩展仅展示 MCP 与插件。
+// 模型采用免密二态即点即存视图，技能由 BotSkillsPage 独立承担。
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
@@ -916,6 +916,7 @@ function BotSettingsSession({
             deviceId={identity.targetDeviceId}
             botId={botId}
             botName={botName}
+            hostPlatform={hostPlatform}
             onOpenBrowser={onOpenBrowser}
             t={t}
             showTitle={false}

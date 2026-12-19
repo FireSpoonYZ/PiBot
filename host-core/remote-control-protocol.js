@@ -135,6 +135,7 @@ const CONTROL_V2_METHODS = Object.freeze([
   GOOGLE_APPROVAL_ACTION,
   'getServiceStatus',
   'updateBotProfile',
+  'setBotComputerUseMode',
   'setPrimaryBot',
   'archiveBot',
   'unarchiveBot',
@@ -424,6 +425,12 @@ function normalizeControlParams(method, params) {
       if (params.name !== undefined && (typeof params.name !== 'string' || params.name.trim().length < 1 || params.name.trim().length > 120)) throw invalid('name must be 1 to 120 non-blank characters');
       if (params.description !== undefined && (typeof params.description !== 'string' || params.description.length > 2000)) throw invalid('description must be a string of at most 2000 characters');
       return { botId: params.botId, name: params.name, description: params.description };
+    }
+    case 'setBotComputerUseMode': {
+      rejectUnknownFields(params, new Set(['botId', 'mode']), 'params');
+      assertId(params.botId, 'botId');
+      if (params.mode !== 'shower' && params.mode !== 'native') throw invalid('invalid computer use mode');
+      return { botId: params.botId, mode: params.mode };
     }
     case 'getBot':
     case 'setPrimaryBot':

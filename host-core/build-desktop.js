@@ -326,10 +326,6 @@ const NODE_TARGETS = {
   },
 };
 
-// cua-driver-rs ships Windows/Linux builds only; macOS has no bundled Cua desktop
-// backend (host-core/runtime.js registers Cua tools on win32/linux only).
-const CUA_PLATFORMS = new Set(['win32', 'linux']);
-
 const execFileAsync = promisify(execFile);
 
 function invalid(message) {
@@ -1235,6 +1231,7 @@ async function resolveShowerWindowsDir() {
 // (host-core/cua-driver/<platform-arch>/). E_LAUNCHER_CUA_DRIVER points at a
 // prebuilt driver binary whose directory holds the full release file set.
 async function resolveCuaDriverFiles() {
+  const { prepareCuaDriver, assertCuaBinary } = await import('./build-cua-driver.js');
   let releaseSpec;
   try {
     releaseSpec = JSON.parse(readFileSync(CUA_RELEASE_FILE, 'utf8'));
@@ -1262,7 +1259,6 @@ async function resolveCuaDriverFiles() {
     status = 'override';
   } else {
     try {
-      const { prepareCuaDriver } = await import('./build-cua-driver.js');
       const prepared = await prepareCuaDriver();
       dir = prepared.dir;
       status = prepared.status;
@@ -1280,7 +1276,7 @@ async function resolveCuaDriverFiles() {
     assertStrictlyRegularFile(src, `Cua driver file ${entry} in ${dir}`);
     files.push({ dest: `host-core/cua-driver/${key}/${entry}`, src, executable: !entry.endsWith('.h') });
   }
-  assertBinaryHeader(readFileSync(path.join(dir, target.driverName)), process.platform, 'Cua driver binary');
+  assertCuaBinary(readFileSync(path.join(dir, target.driverName)), process.platform);
   const license = isRegularFile(path.join(dir, 'LICENSE')) ? path.join(dir, 'LICENSE') : CUA_LICENSE_SOURCE;
   assertStrictlyRegularFile(license, 'Cua driver LICENSE');
   files.push({ dest: `host-core/cua-driver/${key}/LICENSE`, src: license, executable: false });
@@ -1288,7 +1284,7 @@ async function resolveCuaDriverFiles() {
 }
 
 async function collectHostRuntimeNatives() {
-  const cua = CUA_PLATFORMS.has(process.platform) ? await resolveCuaDriverFiles() : null;
+  const cua = await resolveCuaDriverFiles();
   const searchCache = path.join(CACHE_DIR, 'search-tools');
   const { tools: searchTools } = await prepareSearchTools({ dataRoot: searchCache });
   const searchFiles = [];
@@ -1298,7 +1294,7 @@ async function collectHostRuntimeNatives() {
       searchFiles.push({ dest: toPosixPath(path.relative(searchCache, src)), src, executable: src === tool.path });
     }
   }
-  const files = [...(cua?.files ?? []), ...searchFiles];
+  const files = [...cua.files, ...searchFiles];
   let shower = null;
   if (process.platform === 'win32') {
     shower = await resolveShowerWindowsDir();
@@ -1312,7 +1308,7 @@ async function collectHostRuntimeNatives() {
     files,
     searchFiles,
     searchTools,
-    cua: cua ? { release: cua.release, status: cua.status, licensePath: cua.licensePath } : null,
+    cua: { release: cua.release, status: cua.status, licensePath: cua.licensePath },
     shower: shower ? { status: shower.status } : null,
   };
 }

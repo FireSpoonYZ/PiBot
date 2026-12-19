@@ -57,7 +57,7 @@ flowchart LR
 - **本地工具与隐私边界。** 每台设备的 Bot 绑定本地真实工作目录，内置固定版本的 `rg` / `fd` 搜索与运行时环境，设备令牌和模型凭据由系统加密存储或私有权限文件保护。
 - **后台常驻执行。** 桌面端关闭窗口不中断已受理任务（Linux 基于 `systemd --user` + `linger`，Windows 基于受保护的登录自启动任务，macOS 基于用户 LaunchAgent）。Android 在独立进程运行 UI，由前台服务托管 Node Mobile 子进程。
 - **Bot 看板与跨机群聊。** 桌面与移动端共用「Bot 看板」，汇总所有设备的*需要你（待确认或其他执行失败）*、*工作中*、*待查看*与*空闲*状态。因 Host 停止而中断回复的 Bot，在无待确认事项或排队任务时归入空闲，卡片仍显示中断原因。支持跨设备 Room 群聊协同与 Bot 私聊审阅。
-- **Shower 虚拟屏。** 按会话提供独立虚拟显示空间与 GUI 自动化能力（Linux 私有 Xvnc + 轻量桌面，Windows 交互会话桌面，Android 基于 Shizuku 的虚拟屏）。
+- **按 Bot 选择电脑操控模式。** 默认使用 Shower 虚拟屏（Windows RDP 子会话、Linux 私有 Xvnc、Android Shizuku 虚拟屏）。Windows、Linux 和 macOS 的 Bot 也可由用户开启 Native，直接操作目标电脑的真实桌面和现有应用。macOS 没有 Shower，默认关闭电脑操控。
 - **Bot 学习与 Webhook**。后台自动回顾会话并生成 Skill 建议。通用 JSON Webhook 支持幂等键，可用于 n8n、CI 或外部自动化脚本。
 - **原生剪贴板同步（集成中）。** 基于 Center `/v1/link` 隔离中继与端到端加密（XChaCha20-Poly1305）的跨设备纯文本（≤ 64 KiB）实时同步，采用「一次入组 + 单设备开关」，不保存历史、不同步文件、不接入 Bot 或 MCP。 [剪贴板同步说明](docs/clipboard-sync.md)
 
@@ -125,7 +125,7 @@ Windows 在配对后使用登录任务，Linux 使用 systemd 用户服务，mac
 2. 点击「切换默认模型」选择全局默认值。也可在「设备」页给 Bot 单独指定模型，并确认目标设备已应用配置。
 3. 在客户端打开一个 Bot，发送「请只回复 PIBOT_OK」。收到完整回复即验证了客户端、目标 Host、配置与模型的首轮链路。若某步失败，按层定位。 [故障定位](docs/center-linux-deployment.md#按层定位故障)
 
-Shower 是独立的图形能力。Android 在 Shizuku 管理器启动服务后，到 PiBot「设置 → 通知与后台运行 → Shizuku」授权。 [平台前置与排查](docs/shower-cross-platform.md)
+在目标 Bot 的「工具扩展」（手机端「工具与插件」）→「电脑操控」中选择模式并确认。切换时该 Bot 需在线且空闲。Native 会与用户和其他 Bot 共用桌面与键鼠，可能看到敏感内容或抢占焦点；只给可信的 Bot 开启。系统权限由你授予，CUA 不支持或失败时直接报错，不切换环境。Android Host 仍只使用 Shower：在 Shizuku 管理器启动服务后，到 PiBot「设置 → 通知与后台运行 → Shizuku」授权。 [平台前置与排查](docs/shower-cross-platform.md#built-in-cua)
 
 <details>
 <summary>使用本地 AI Agent 辅助部署</summary>
