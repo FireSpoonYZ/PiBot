@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import {
   Archive,
   ArrowLeft,
+  ArrowUpDown,
   AudioLines,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -45,6 +46,7 @@ import {
   errorText,
   humanizeError,
   useAction,
+  useBotAutoRise,
   useCollapseBotDm,
   useCollapseToolOutput,
   useHideBotDm,
@@ -275,6 +277,7 @@ export function HubSettingsView({
   const [voice, setVoice] = useState<HostVoiceSettings>();
   const [voiceLoaded, setVoiceLoaded] = useState(false);
   const [remoteApiReady, setRemoteApiReady] = useState(false);
+  const [autoRise, setAutoRise] = useBotAutoRise();
   const [hideToolOutput, setHideToolOutput] = useHideToolOutput();
   const [collapseToolOutput, setCollapseToolOutput] = useCollapseToolOutput();
   const [hideBotDm, setHideBotDm] = useHideBotDm();
@@ -1078,6 +1081,12 @@ export function HubSettingsView({
           </Section>
 
           <Section title={t('对话显示', 'Chat display')}>
+            <ListRow
+              leading={<ArrowUpDown />}
+              title={t('Bot 活跃时自动上移', 'Move active bots up')}
+              subtitle={t('收到新回复时移到组内首位。关闭后保持手动顺序。', 'New replies move bots to the top of their group. Turn off to keep manual order.')}
+              trailing={<Switch label={t('Bot 活跃时自动上移', 'Move active bots up')} checked={autoRise} onCheckedChange={setAutoRise} />}
+            />
             <ListRow
               leading={<Code2 />}
               title={t('隐藏工具输出', 'Hide tool output')}

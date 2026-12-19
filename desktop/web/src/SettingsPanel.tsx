@@ -29,6 +29,7 @@ import { GrokBotAvatar } from '../../../web/src/GrokBotAvatar';
 import { botAvatarKey } from '../../../web/src/botAvatarSync';
 import {
   ErrorNotice,
+  useBotAutoRise,
   useCollapseBotDm,
   useCollapseToolOutput,
   useHideBotDm,
@@ -632,6 +633,7 @@ function CustomCaSection({
 export function SettingsPanel(props: SettingsPanelProps) {
   const t = useText();
   const { activeTab, onTabChange, onBack, onOpenCenterAdmin, centerStatus, devices, identity } = props;
+  const [autoRise, setAutoRise] = useBotAutoRise();
   const [hideToolOutput, setHideToolOutput] = useHideToolOutput();
   const [collapseToolOutput, setCollapseToolOutput] = useCollapseToolOutput();
   const [hideBotDm, setHideBotDm] = useHideBotDm();
@@ -867,6 +869,15 @@ export function SettingsPanel(props: SettingsPanelProps) {
               <section className="settings-section">
                 <h4>{t('对话与语音', 'Chat & Speech')}</h4>
                 <div className="settings-row-group">
+                  <label className="settings-row settings-row-link">
+                    <span className="settings-row-label">
+                      <span>{t('Bot 活跃时自动上移', 'Move active bots up')}</span>
+                      <span className="metadata" style={{ display: 'block' }}>
+                        {t('收到新回复时移到组内首位。关闭后保持手动顺序。', 'New replies move bots to the top of their group. Turn off to keep manual order.')}
+                      </span>
+                    </span>
+                    <Switch label={t('Bot 活跃时自动上移', 'Move active bots up')} checked={autoRise} onChange={setAutoRise} />
+                  </label>
                   <label className="settings-row settings-row-link">
                     <span className="settings-row-label">
                       <span>{t('隐藏工具输出', 'Hide Tool Output')}</span>
