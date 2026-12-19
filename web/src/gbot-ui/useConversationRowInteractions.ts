@@ -112,6 +112,8 @@ export function useConversationRowInteractions({
     if (event.button !== 0 || !event.isPrimary) return;
     if (!onOpenMenuRef.current) return;
     if (isFromNestedControl(event)) return;
+    // The grouped list owns the touch hold; release without moving opens its move sheet.
+    if (event.currentTarget.closest('[data-sortable="true"] [data-sort-key]')) return;
 
     cancelPendingPress();
     clearClickSuppression();

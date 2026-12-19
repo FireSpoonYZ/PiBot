@@ -93,16 +93,6 @@ export interface HubContextMenuState {
   room?: ScopeConversation;
 }
 
-export interface HubListEntry {
-  key: string;
-  pinKey: string;
-  pinned: boolean;
-  pinIndex: number;
-  bot?: UnifiedBotItem;
-  room?: ScopeConversation;
-  sortMs: number;
-}
-
 export interface CreateBotAttempt {
   needsSetup?: boolean;
   createdBotId?: string;

@@ -13,7 +13,7 @@ import { botAvatarKey } from '../../web/src/botAvatarSync';
 import { GrokBotAvatar } from '../../web/src/GrokBotAvatar';
 import { InlineBanner } from '../../web/src/components/ui';
 import { ConversationRow } from '../../web/src/gbot-ui/index';
-import { useChatPins } from '../../web/src/gbot-ui/chatPins';
+import { useLegacyPins } from '../../web/src/gbot-ui/chatPins';
 import { useConversationUnread } from '../../web/src/gbot-ui/useConversationUnread';
 import { useText } from '../../web/src/ui';
 import { useNotice } from '../../web/src/notice';
@@ -140,7 +140,7 @@ export default function ChatPage({
 
   const readScope = useMemo(() => new BotReadScope(), [selectedKey]);
 
-  const pins = useChatPins(CHAT_NAMESPACE);
+  const pins = useLegacyPins(CHAT_NAMESPACE);
   const unreadRows = useMemo(
     () =>
       botList.map((bot) => ({

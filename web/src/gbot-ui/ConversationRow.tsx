@@ -20,7 +20,6 @@ export interface ConversationRowProps {
   offline?: boolean;
   selected?: boolean;
   unread?: boolean;
-  pinned?: boolean;
   onOpen: () => void;
   onOpenMenu?: (position: ConversationMenuPosition) => void;
   className?: string;
@@ -68,7 +67,6 @@ export function ConversationRow({
   offline,
   selected = false,
   unread = false,
-  pinned = false,
   onOpen,
   onOpenMenu,
   className,
@@ -81,7 +79,6 @@ export function ConversationRow({
   const subtitle = preview?.trim() || category;
   const status = offline === false ? undefined : connectionLabel;
   const description = [
-    pinned && t('已置顶', 'Pinned'),
     unread && t('未读', 'Unread'),
     deviceLabel,
     category !== subtitle && category,
@@ -98,7 +95,6 @@ export function ConversationRow({
         className,
       )}
       data-active={selected || undefined}
-      data-pinned={pinned || undefined}
       data-offline={offline || undefined}
       data-unread={unread || undefined}
       {...interactions}

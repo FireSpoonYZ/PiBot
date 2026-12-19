@@ -17,6 +17,8 @@ import {
   Clock,
   Cpu,
   FileText,
+  FolderInput,
+  FolderPlus,
   Globe,
   History,
   Image as ImageIcon,
@@ -27,8 +29,6 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
-  Pin,
-  PinOff,
   Plus,
   Puzzle,
   RefreshCw,
@@ -217,7 +217,10 @@ import {
   useScopeConversations,
 } from '../../../web/src/gbot-ui/index';
 import type { ConversationMenuItem } from '../../../web/src/gbot-ui/ConversationContextMenu';
-import { useChatPins } from '../../../web/src/gbot-ui/chatPins';
+import { useLegacyPins } from '../../../web/src/gbot-ui/chatPins';
+import { botChatKey, roomChatKey, canGroup } from '../../../web/src/gbot-ui/botGroups';
+import { BotGroupButton, BotGroupDialogs, BotGroupList } from '../../../web/src/gbot-ui/BotGroupList';
+import { useBotGroups } from '../../../web/src/gbot-ui/useBotGroups';
 import {
   freezeGroupCreateAttempt,
   groupCreateInput,
@@ -229,7 +232,6 @@ import {
 import { readCreateBotAttempt, remoteCreateBotOwner } from '../../../web/src/hub/createBotAttempt';
 import { useCreateBotAttempts, useCreateAttempts } from '../../../web/src/gbot-ui/useCreateAttempts';
 import { describeCreateFailure, dispatchCreate } from '../../../web/src/connection/createOutcome';
-import { SortablePinnedChat } from '../../../web/src/gbot-ui/SortablePinnedChat';
 import { useConversationUnread } from '../../../web/src/gbot-ui/useConversationUnread';
 import { useVisibleReply } from '../../../web/src/gbot-ui/useVisibleReply';
 import type { ReadPoint } from '../../../web/src/gbot-ui/readingState';
@@ -519,14 +521,6 @@ export function remainingArchiveDays(archivedAt: string | null | undefined): num
   return expiresAt === null ? ARCHIVE_RETENTION_DAYS : Math.max(0, Math.ceil((expiresAt - Date.now()) / MS_PER_DAY));
 }
 
-function botPinKey(deviceId: string, botId: string): string {
-  return `bot:${deviceId}:${botId}`;
-}
-
-function roomPinKey(scopeId: string): string {
-  return `room:${scopeId}`;
-}
-
 export interface BotChatsArchiveBridge {
   archivedBots: BotDirectoryEntry[];
   devices: DevicesDirectoryItem[];
@@ -554,7 +548,7 @@ function botSortTimestamp(b: Pick<BotRecord, 'lastActivityAt' | 'createdAt'>): n
 
 function compareBotActivity(a: BotDirectoryEntry, b: BotDirectoryEntry): number {
   return botSortTimestamp(b) - botSortTimestamp(a) ||
-    botPinKey(a.deviceId, a.botId).localeCompare(botPinKey(b.deviceId, b.botId));
+    botChatKey(a).localeCompare(botChatKey(b));
 }
 
 function sessionKey(id: DesktopIdentity | null): string {
@@ -2394,6 +2388,7 @@ export function PrimaryChatPane({
   onBotUpdated,
   onBotDeleted,
   onLiveActivity,
+  botGroupButton,
   onOpenPrivateChats,
   onOpenSendRecords,
   onOpenCenterAdmin,
@@ -2452,6 +2447,7 @@ export function PrimaryChatPane({
   onBotUpdated: (patch: Partial<DesktopBotDirectoryEntry> & { botId: string }) => void;
   onBotDeleted: (botId: string) => void;
   onLiveActivity?: () => void;
+  botGroupButton?: ReactNode;
   /** 打开该 Bot 参与的私聊列表（只读，默认不选对话）。 */
   onOpenPrivateChats?: (bot: BotRecord) => void;
   onOpenSendRecords?: (target: SendRecordsTarget) => void;
@@ -5328,6 +5324,7 @@ export function PrimaryChatPane({
         </button>
 
         <div className="chat-header-actions">
+          {botGroupButton}
           {otherAttentionBots.length > 0 && onJumpToAttentionBot ? (
             <button
               type="button"
@@ -6142,8 +6139,8 @@ export function BotChats({
   const initialCache = useMemo(() => readDirectoryCache(profileKey), [profileKey]);
   const lastChat = useMemo(() => readLastChat(profileKey), [profileKey]);
   const restoreRef = useRef({ profileKey: '', restored: false });
-  const chatPins = useChatPins(profileKey || 'default');
-  const { pinnedKeys, isPinned, togglePin, reorderPins, removePin, error: pinsError } = chatPins;
+  const legacyPins = useLegacyPins(profileKey || 'default');
+  const { removePin } = legacyPins;
 
   const [directoryBots, setBots] = useState<DesktopBotDirectoryEntry[]>(() => initialCache?.bots ?? []);
   const [directoryDevices, setDevices] = useState<DevicesDirectoryItem[]>(() => initialCache?.devices ?? []);
@@ -6741,25 +6738,6 @@ export function BotChats({
     [directoryDevices, bots, currentDeviceId],
   );
 
-  const filteredBots = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return bots.filter((b) => {
-      if (deviceFilter !== 'all' && b.deviceId !== deviceFilter) return false;
-      if (!q) return true;
-      const hay = `${b.role} ${b.description} ${b.botId} ${b.deviceId} ${b.lastPreview ?? ''}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [bots, query, deviceFilter]);
-
-  const { primaryBots, regularBots } = useMemo(() => {
-    const primary = filteredBots
-      .filter((b) => !b.archivedAt && b.isPrimary && b.deviceId === currentDeviceId)
-      .sort(compareBotActivity);
-    // Regular bots are sorted once alongside rooms, after pins are separated.
-    const regular = filteredBots.filter((b) => !b.archivedAt && !(b.isPrimary && b.deviceId === currentDeviceId));
-    return { primaryBots: primary, regularBots: regular };
-  }, [filteredBots, currentDeviceId]);
-
   const allArchivedBots = useMemo(
     () => bots.filter((b) => Boolean(b.archivedAt)).sort(compareBotActivity),
     [bots],
@@ -6791,6 +6769,31 @@ export function BotChats({
     markDeleted: markGroupDeleted,
   } = useScopeConversations(scopeSources, pageActive && !boardActive, 'room');
   const hasOnlineGroupSource = scopeSources.some(source => source.api.transportConnected);
+  // Disconnect clears the broker connection, but the cached list still belongs to the active profile.
+  const listProfile = !currentDeviceId && identity?.kind === 'relay'
+    ? api.snapshot?.state.profiles.find(profile => profile.id === identity.profileId) : undefined;
+  const listDeviceId = currentDeviceId || (identity?.kind === 'local' ? identity.targetDeviceId
+    : listProfile?.kind === 'relay' ? listProfile.deviceId : '');
+  const botGroups = useBotGroups(
+    profileReady ? profileKey : null, boardBots, listDeviceId, groupItems, legacyPins, chatWorkspaceActive,
+  );
+  const { forgetChat, error: listStorageError } = botGroups;
+
+  const { primaryBots, regularBots } = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const matchingGroups = new Set(q ? botGroups.layout.groups
+      .filter(group => botGroups.nameOf(group).toLowerCase().includes(q)).flatMap(group => group.keys) : []);
+    const filtered = boardBots.filter(b => {
+      if (b.archivedAt || (deviceFilter !== 'all' && b.deviceId !== deviceFilter)) return false;
+      if (!q) return true;
+      const hay = [b.role, b.description, b.botId, b.deviceId, b.lastPreview].join(' ').toLowerCase();
+      return hay.includes(q) || (canGroup(b, listDeviceId) && matchingGroups.has(botChatKey(b)));
+    });
+    return {
+      primaryBots: filtered.filter(b => b.isPrimary && b.deviceId === listDeviceId).sort(compareBotActivity),
+      regularBots: filtered.filter(b => canGroup(b, listDeviceId)),
+    };
+  }, [boardBots, query, deviceFilter, listDeviceId, botGroups.layout, t]);
 
   useEffect(() => {
     if (!profileKey || !profileReady || !workspaceActive || boardActive || !loaded || initialBotId) return;
@@ -6860,69 +6863,6 @@ export function BotChats({
         .includes(q);
     });
   }, [groupItems, query, deviceFilter]);
-
-  type HubMixedRow =
-    | { kind: 'bot'; chatKey: string; bot: BotDirectoryEntry; ts: number; pinned: boolean }
-    | { kind: 'group'; chatKey: string; group: (typeof groupRows)[number]; ts: number; pinned: boolean };
-
-  // 置顶项按 pinnedKeys 固定顺序排在上方（不随消息时间变）；未置顶项按最近活动时间排序。
-  // 本机主 Bot 固定排在置顶项之前；远端主 Bot 支持置顶与混排。
-  const { pinnedRows, unpinnedRows, visiblePinnedKeys } = useMemo(() => {
-    const pinnedByKey = new Map<string, HubMixedRow>();
-    const unpinned: HubMixedRow[] = [];
-    for (const bot of regularBots) {
-      const chatKey = botPinKey(bot.deviceId, bot.botId);
-      const canPin = !(bot.isPrimary && bot.deviceId === currentDeviceId) && !bot.archivedAt;
-      const pinned = canPin && isPinned(chatKey);
-      const row: HubMixedRow = {
-        kind: 'bot',
-        chatKey,
-        bot,
-        ts: botSortTimestamp(bot),
-        pinned,
-      };
-      if (pinned) pinnedByKey.set(chatKey, row);
-      else unpinned.push(row);
-    }
-    for (const group of groupRows) {
-      const chatKey = roomPinKey(group.scope.scope.scopeId);
-      const pinned = isPinned(chatKey);
-      const ts = group.lastActivityAt ? Date.parse(group.lastActivityAt) || 0 : 0;
-      const row: HubMixedRow = {
-        kind: 'group',
-        chatKey,
-        group,
-        ts,
-        pinned,
-      };
-      if (pinned) pinnedByKey.set(chatKey, row);
-      else unpinned.push(row);
-    }
-    const pinnedList: HubMixedRow[] = [];
-    for (const key of pinnedKeys) {
-      const matched = pinnedByKey.get(key);
-      if (matched) pinnedList.push(matched);
-    }
-    unpinned.sort((a, b) => b.ts - a.ts || a.chatKey.localeCompare(b.chatKey));
-    return {
-      pinnedRows: pinnedList,
-      unpinnedRows: unpinned,
-      visiblePinnedKeys: pinnedList.map((r) => r.chatKey),
-    };
-  }, [regularBots, groupRows, pinnedKeys, isPinned, currentDeviceId]);
-
-  // 搜索或设备筛选激活时，仅替换可见置顶项在 pinnedKeys 中的相对槽位，不丢失不可见置顶项。
-  const handleReorderPinned = useCallback(
-    (nextVisibleKeys: string[]) => {
-      const visibleSet = new Set(nextVisibleKeys);
-      let idx = 0;
-      const merged = pinnedKeys.map((k) =>
-        visibleSet.has(k) ? (nextVisibleKeys[idx++] ?? k) : k,
-      );
-      reorderPins(merged);
-    },
-    [pinnedKeys, reorderPins],
-  );
 
   const selectedBot = profileReady && selected
     ? bots.find((b) => b.deviceId === selected.deviceId && b.botId === selected.botId) ?? null
@@ -7013,13 +6953,13 @@ export function BotChats({
   );
   const unreadRows = useMemo(() => [
     ...bots.filter(bot => !bot.archivedAt).map(bot => ({
-      key: botPinKey(bot.deviceId, bot.botId),
+      key: botChatKey(bot),
       lastMessageAt: bot.lastPreview?.trim() ? bot.lastActivityAt : null,
       primaryConversationId: bot.primaryConversationId,
       lastReply: bot.lastReply,
     })),
     ...groupItems.map(group => ({
-      key: roomPinKey(group.scope.scope.scopeId),
+      key: roomChatKey(group.scope.scope.scopeId),
       lastMessageAt: group.lastActivityAt,
       messageId: group.lastMessageId,
     })),
@@ -7028,18 +6968,21 @@ export function BotChats({
   const canCollapseList = !singleColumn || Boolean(stage || (scopedApi && selectedBot));
   const listCollapsed = singleColumn ? canCollapseList && narrowCollapsed : wideCollapsed;
   const stageVisible = !singleColumn || listCollapsed;
+  useEffect(() => {
+    if (query.trim() || listCollapsed) botGroups.setEditing(false);
+  }, [query, listCollapsed, botGroups.setEditing]);
   useLayoutEffect(() => {
     setNarrowCollapsed(true);
   }, [selected, stage, quoteFileRequest]);
   const viewingBotKey = chatWorkspaceActive && stageVisible && !stage && scopedApi && selectedBot && !selectedBot.archivedAt
-    ? botPinKey(selectedBot.deviceId, selectedBot.botId)
+    ? botChatKey(selectedBot)
     : null;
   const { unread, unreadAfter, points, confirmed, markViewed, markRoomHistoryViewed: onRoomHistoryViewed, onDmRows } = useConversationUnread(
-    profileReady && profileKey ? profileKey : null, unreadRows, online ? api : undefined, chatPins,
+    profileReady && profileKey ? profileKey : null, unreadRows, online ? api : undefined, legacyPins,
   );
   useEffect(() => {
     for (const bot of bots) {
-      if (!bot.lastReply || !confirmed.has(botPinKey(bot.deviceId, bot.botId))) continue;
+      if (!bot.lastReply || !confirmed.has(botChatKey(bot))) continue;
       const key = botBoardKey(profileKey, bot.deviceId, bot.botId);
       const result = board.records.get(key)?.item;
       if (result?.conversationId === bot.primaryConversationId && result.lastResult?.id === String(bot.lastReply.entryId)) {
@@ -7338,7 +7281,7 @@ export function BotChats({
         deleted = true;
         if (sessionRef.current !== localSess) return;
         seq.current += 1;
-        removePin(botPinKey(targetBot.deviceId, targetBot.botId));
+        forgetChat(botChatKey(targetBot));
         setSelected((cur) =>
           cur && cur.deviceId === targetBot.deviceId && cur.botId === targetBot.botId ? null : cur,
         );
@@ -7360,7 +7303,7 @@ export function BotChats({
         if (!deleted) scope.resume();
       }
     },
-    [api, identity, removePin, triggerLoadBots, refreshGroups, readScopeFor, canManageBot, t],
+    [api, identity, forgetChat, triggerLoadBots, refreshGroups, readScopeFor, canManageBot, t],
   );
 
   const openArchivedBotHistory = useCallback((targetBot: BotDirectoryEntry) => {
@@ -7471,7 +7414,7 @@ export function BotChats({
       const latest = await wApi.call(wIdentity, 'getScopeState', { scopeId });
       if (sessionKey(wApi.identity) !== localSess) return;
       if (latest.scope.deletedAt) {
-        removePin(roomPinKey(scopeId));
+        forgetChat(roomChatKey(scopeId));
         markGroupDeleted(scopeId);
         setStage((cur) => {
           if (cur && cur.kind === 'scope' && cur.scopeId === scopeId) {
@@ -7559,7 +7502,7 @@ export function BotChats({
         },
       });
       if (sessionKey(wApi.identity) !== localSess) return;
-      removePin(roomPinKey(scopeId));
+      forgetChat(roomChatKey(scopeId));
       markGroupDeleted(scopeId);
       setStage((cur) => {
         if (cur && cur.kind === 'scope' && cur.scopeId === scopeId) {
@@ -7639,29 +7582,11 @@ export function BotChats({
     return devices.find((d) => d.deviceId === deviceId)?.online ?? false;
   }
 
-  function renderChatListItem(chatKey: string, pinned: boolean, rowNode: ReactNode) {
-    return (
-      <li key={chatKey}>
-        {pinned ? (
-          <SortablePinnedChat
-            chatKey={chatKey}
-            keys={visiblePinnedKeys}
-            onReorder={handleReorderPinned}
-          >
-            {rowNode}
-          </SortablePinnedChat>
-        ) : (
-          rowNode
-        )}
-      </li>
-    );
-  }
-
-  function renderGroupRow(g: (typeof groupRows)[number], pinned: boolean) {
+  function renderGroupRow(g: (typeof groupRows)[number]) {
     const scopeId = g.scope.scope.scopeId;
-    const chatKey = roomPinKey(scopeId);
+    const chatKey = roomChatKey(scopeId);
     const isSelected = stage?.kind === 'scope' && stage.scopeId === scopeId;
-    const rowNode = (
+    return (
       <ConversationRow
         className="hub-bot-row"
         title={g.title}
@@ -7669,8 +7594,7 @@ export function BotChats({
         timestamp={g.lastActivityAt}
         selected={isSelected}
         unread={unread.has(chatKey)}
-        pinned={pinned}
-        groupLabel={t('群聊', 'Group')}
+        groupLabel={t('群聊', 'Group chat')}
         avatar={
           <ConversationGroupAvatar members={g.scope.scope.members} bots={bots} size={40} />
         }
@@ -7685,11 +7609,10 @@ export function BotChats({
         onOpenMenu={(position) => openContextMenu(position, { kind: 'group', group: g })}
       />
     );
-    return renderChatListItem(chatKey, pinned, rowNode);
   }
 
-  function renderBotRow(b: BotDirectoryEntry, pinned: boolean) {
-    const chatKey = botPinKey(b.deviceId, b.botId);
+  function renderBotRow(b: BotDirectoryEntry) {
+    const chatKey = botChatKey(b);
     const isSelected =
       !stage && selected?.deviceId === b.deviceId && selected.botId === b.botId;
     const unknown = centerInterrupted || statusUnknown(b.deviceId);
@@ -7697,7 +7620,7 @@ export function BotChats({
     const activityIso = b.lastActivityAt || b.createdAt;
     const device = b.deviceName || deviceNameOf(b.deviceId);
     const preview = plainPreview(b.lastPreview, t) || b.description?.trim();
-    const rowNode = (
+    return (
       <ConversationRow
         className="hub-bot-row"
         title={b.role}
@@ -7705,7 +7628,6 @@ export function BotChats({
         timestamp={activityIso}
         selected={isSelected}
         unread={unread.has(chatKey)}
-        pinned={pinned}
         groupLabel={b.isPrimary ? t('主 Bot', 'Primary bot') : undefined}
         deviceLabel={devices.length > 1 || b.isPrimary || !preview || offline ? device : undefined}
         offline={offline}
@@ -7731,11 +7653,6 @@ export function BotChats({
         onOpenMenu={(position) => openContextMenu(position, { kind: 'bot', bot: b })}
       />
     );
-    return renderChatListItem(chatKey, pinned, rowNode);
-  }
-
-  function renderConversationRow(row: HubMixedRow) {
-    return row.kind === 'bot' ? renderBotRow(row.bot, row.pinned) : renderGroupRow(row.group, row.pinned);
   }
 
   const contextMenuItems = useMemo<ConversationMenuItem[] | undefined>(() => {
@@ -7743,8 +7660,6 @@ export function BotChats({
     if (menu.target.kind === 'group') {
       const g = menu.target.group;
       const scopeId = g.scope.scope.scopeId;
-      const pinKey = roomPinKey(scopeId);
-      const pinned = isPinned(pinKey);
       const authorityApi = resolveRoomApi(g.scope, 'members');
       const canDeleteGroup = Boolean(online && authorityApi && authorityApi.transportConnected);
       return [
@@ -7763,15 +7678,6 @@ export function BotChats({
           },
         },
         {
-          key: 'toggle-pin',
-          label: pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin'),
-          icon: pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />,
-          onSelect: () => {
-            setMenu(null);
-            togglePin(pinKey);
-          },
-        },
-        {
           key: 'delete-group',
           label: t('解散并删除群聊', 'Dissolve and delete group'),
           icon: <Trash2 size={15} aria-hidden="true" />,
@@ -7785,10 +7691,7 @@ export function BotChats({
       ];
     }
     const b = menu.target.bot;
-    const isArchived = Boolean(b.archivedAt);
-    const canPin = !(b.isPrimary && b.deviceId === currentDeviceId) && !isArchived;
-    const pinKey = botPinKey(b.deviceId, b.botId);
-    const pinned = isPinned(pinKey);
+    const key = botChatKey(b);
     const items: ConversationMenuItem[] = [
       {
         key: 'view-profile',
@@ -7808,16 +7711,12 @@ export function BotChats({
         },
       },
     ];
-    // 本机主 Bot 已固定在顶部。
-    if (canPin) {
+    if (botGroups.groupFor(key)) {
       items.push({
-        key: 'toggle-pin',
-        label: pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin'),
-        icon: pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />,
-        onSelect: () => {
-          setMenu(null);
-          togglePin(pinKey);
-        },
+        key: 'bot-group',
+        label: t('移动到分组', 'Move to group'),
+        icon: <FolderInput size={15} aria-hidden="true" />,
+        onSelect: () => botGroups.openMove(key),
       });
     }
     items.push({
@@ -7831,7 +7730,7 @@ export function BotChats({
     });
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [menu, isPinned, online, resolveRoomApi, togglePin, devices, currentDeviceId, t]);
+  }, [menu, online, resolveRoomApi, devices, botGroups, t]);
 
   const deleteGroupModal = activeModal?.kind === 'deleteGroup' ? activeModal.state : null;
   const groupToDissolve = deleteGroupModal?.latestScope ?? deleteGroupModal?.initialScope;
@@ -7959,8 +7858,18 @@ export function BotChats({
       onSelect: openCreateBot,
     },
     {
+      key: 'create-bot-group',
+      label: t('新建分组', 'New bot group'),
+      icon: <FolderPlus size={18} aria-hidden="true" />,
+      disabled: !botGroups.scope,
+      onSelect: () => {
+        setQuery('');
+        botGroups.setPanel({ kind: 'edit' });
+      },
+    },
+    {
       key: 'create-group',
-      label: t('创建群聊', 'Create group'),
+      label: t('创建群聊', 'Create group chat'),
       icon: <Users size={16} aria-hidden="true" />,
       disabled: !identity || !directoryReady,
       onSelect: () => openModal({ kind: 'createGroup' }),
@@ -8000,12 +7909,12 @@ export function BotChats({
         </button>
       }
     />
-  ) : pinsError ? (
+  ) : listStorageError ? (
     <InlineBanner
       compact
       tone="attention"
       className="hub-sidebar-banner"
-      title={pinsError}
+      title={listStorageError}
     />
   ) : !online && !centerInterrupted ? (
     <InlineBanner
@@ -8035,19 +7944,25 @@ export function BotChats({
               <span>{t('目录待更新', 'Retry sync')}</span>
             </button>
           ) : null}
+          {loaded && botGroups.scope && !query.trim() && (
+            <button type="button" className="bot-group-arrange" aria-pressed={botGroups.editing}
+              onClick={() => botGroups.setEditing(!botGroups.editing)}>
+              {botGroups.editing ? t('完成', 'Done') : t('整理', 'Organize')}
+            </button>
+          )}
           <PopoverMenu
             align="end"
             side="bottom"
-            ariaLabel={t('新建 Bot 或群聊', 'Create bot or group')}
+            ariaLabel={t('新建 Bot、分组或群聊', 'Create bot, folder, or group chat')}
             items={sidebarAddMenuItems}
             trigger={({ triggerProps }) => (
               <button
                 {...triggerProps}
                 type="button"
                 className="icon-button hub-top-add-btn"
-                disabled={!identity || !directoryReady}
-                aria-label={t('新建 Bot 或群聊', 'Create bot or group')}
-                title={t('新建 Bot 或创建群聊', 'Create bot or group')}
+                disabled={!identity || !profileReady}
+                aria-label={t('新建 Bot、分组或群聊', 'Create bot, folder, or group chat')}
+                title={t('新建 Bot、分组或群聊', 'Create bot, folder, or group chat')}
               >
                 <Plus size={20} aria-hidden="true" />
               </button>
@@ -8073,8 +7988,8 @@ export function BotChats({
             ref={searchInputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('搜索对话', 'Search chats')}
-            aria-label={t('搜索 Bot 或群聊', 'Search bots or groups')}
+            placeholder={t('搜索对话或分组', 'Search chats or groups')}
+            aria-label={t('搜索 Bot、分组或群聊', 'Search bots, groups, or group chats')}
           />
           {query ? (
             <button
@@ -8113,7 +8028,7 @@ export function BotChats({
           {singleColumn && botDeletionNotice && <div className="status" role="status">{botDeletionNotice}</div>}
           {primaryBots.length > 0 && (
             <ul className="hub-bot-list" aria-label={t('主 Bot', 'Primary bots')}>
-              {primaryBots.map(bot => renderBotRow(bot, false))}
+              {primaryBots.map(bot => <li key={botChatKey(bot)}>{renderBotRow(bot)}</li>)}
             </ul>
           )}
           {!query && missingPrimaryDevices.map(device => (
@@ -8135,24 +8050,24 @@ export function BotChats({
             !botsError && <div className="status" role="status">{loading ? t('加载中…', 'Loading…') : t('目录尚未读取。', 'Directory not loaded yet.')}</div>
           ) : (
             <>
-              {pinnedRows.length > 0 && (
-                <>
-                  <h2 className="hub-list-label"><Pin size={14} aria-hidden="true" />{t('置顶', 'Pinned')}</h2>
-                  <ul className="hub-bot-list">{pinnedRows.map(renderConversationRow)}</ul>
-                </>
-              )}
-              {unpinnedRows.length > 0 && (
-                <>
-                  {(primaryBots.length > 0 || pinnedRows.length > 0) && <h2 className="hub-list-label">{t('最近', 'Recent')}</h2>}
-                  <ul className="hub-bot-list">{unpinnedRows.map(renderConversationRow)}</ul>
-                </>
-              )}
+              <div className="hub-bot-list">
+                <BotGroupList
+                  model={botGroups}
+                  bots={regularBots}
+                  rooms={groupRows}
+                  searching={Boolean(query.trim())}
+                  active={chatWorkspaceActive && !listCollapsed}
+                  unread={unread}
+                  renderBot={renderBotRow}
+                  renderRoom={renderGroupRow}
+                />
+              </div>
               {groupsLoading ? <div className="status" role="status">{t('群聊加载中…', 'Loading groups…')}</div> : null}
               {!groupsLoading && !botsError && !groupsError && !primaryBots.length && !regularBots.length && !groupRows.length && (
                 <div className="empty-state">
                   {query || deviceFilter !== 'all'
-                    ? t('没有匹配的 Bot 或群聊', 'No matching bots or groups')
-                    : t('点 ＋ 新建 Bot 或群聊', 'Use + to create a bot or group')}
+                    ? t('没有匹配的会话', 'No matching conversations')
+                    : t('点 ＋ 新建 Bot 或群聊', 'Use + to create a bot or group chat')}
                 </div>
               )}
             </>
@@ -8244,7 +8159,7 @@ export function BotChats({
               quoteFileRequest={stage.kind === 'scope' ? quoteFileRequest : null}
               onQuoteFileConsumed={onQuoteFileConsumed}
               onDeleted={() => {
-                removePin(roomPinKey(stage.scopeId));
+                forgetChat(roomChatKey(stage.scopeId));
                 markGroupDeleted(stage.scopeId);
                 setRoomSettingsOpen(false);
                 setStage(null);
@@ -8275,6 +8190,7 @@ export function BotChats({
             directoryUnknown={statusUnknown(selectedBot.deviceId)}
             centerApi={api}
             bot={selectedBot}
+            botGroupButton={<BotGroupButton model={botGroups} bot={selectedBot} />}
             knownBots={scopeKnownBots}
             readScope={readScopeFor(selectedBot.deviceId, selectedBot.botId)}
             initialClearedThroughEntryId={clearedCutoffsRef.current.get(cutoffKey) ?? 0}
@@ -8321,9 +8237,8 @@ export function BotChats({
             }}
             onBotUpdated={(patch) => {
               const targetDeviceId = selectedBot.deviceId;
-              // 远端 Bot 设为主后仍保留 pin；仅本机 Bot 升主或 Bot 归档时移除 pin。
               if (patch.archivedAt || (patch.isPrimary && targetDeviceId === currentDeviceId)) {
-                removePin(botPinKey(targetDeviceId, patch.botId));
+                removePin(botChatKey({ deviceId: targetDeviceId, botId: patch.botId }));
               }
               setBots((old) =>
                 old.map((b) => {
@@ -8338,7 +8253,7 @@ export function BotChats({
             onBotDeleted={(deletedBotId) => {
               const targetDeviceId = selectedBot.deviceId;
               seq.current += 1;
-              removePin(botPinKey(targetDeviceId, deletedBotId));
+              forgetChat(botChatKey({ deviceId: targetDeviceId, botId: deletedBotId }));
               setSelected(null);
               setBotDeletionNotice(t(`「${selectedBot.role}」已删除`, `${selectedBot.role} deleted`));
               setBots((old) =>
@@ -8682,6 +8597,7 @@ export function BotChats({
         </Dialog.Portal>
       </Dialog.Root>
 
+      <BotGroupDialogs key={botGroups.scope} model={botGroups} />
       <ConversationContextMenu
         position={menu ? { x: menu.x, y: menu.y } : null}
         onClose={() => setMenu(null)}

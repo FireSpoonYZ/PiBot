@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type UIEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject, type UIEvent } from 'react';
 import {
   ArrowLeft,
   ChevronUp,
@@ -208,6 +208,7 @@ export interface ChatScreenProps {
   onPopoverChange(name: ChatPopover, open: boolean): void;
   onBack(): void;
   onOpenBotProfile(bot: MobileBotItem): void;
+  botGroupButton?: ReactNode;
   onUnarchiveBot(bot: MobileBotItem): void;
   onOpenClearConfirm(): void;
 
@@ -384,6 +385,7 @@ export function ChatScreen({
   onPopoverChange,
   onBack,
   onOpenBotProfile,
+  botGroupButton,
   onUnarchiveBot,
   onOpenClearConfirm,
   chatSearchOpen,
@@ -1817,7 +1819,6 @@ export function ChatScreen({
       aria-hidden={!visible || undefined}
       style={visible ? undefined : { display: 'none' }}
     >
-      {/* Floating Top Header Bar: single 44px identity trigger + ConnectionStatusPopover + PopoverMenu */}
       <header className="grok-chat-floating-header">
         <button
           type="button"
@@ -1864,6 +1865,7 @@ export function ChatScreen({
           onOpenSettings={onOpenCenterSettings}
         />
 
+        {botGroupButton}
         <PopoverMenu
           open={visible && popover === 'more'}
           onOpenChange={open => onPopoverChange('more', open)}
