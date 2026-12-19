@@ -279,7 +279,11 @@ import {
   trimBodyPartsForSend,
   type DesktopMainFileDropEvent,
 } from './centerFilesApi';
-import { useMainDropZone, useUploadProgressStripState } from './useCenterFilesHooks';
+import {
+  useMainDropZone,
+  useUploadProgressStripState,
+  useWebFileDropZone,
+} from './useCenterFilesHooks';
 import type { QuoteFileRequest } from './App';
 import './BotChats.css';
 
@@ -393,9 +397,22 @@ function describeClearError(
 const ARCHIVE_RETENTION_DAYS = 14;
 /** 与 BotChats.css 并排断点一致：≥1200px 抽屉并排非模态，<1200px 浮层模态。 */
 const INSPECTOR_COMPACT_QUERY = '(max-width: 1199px)';
-const SINGLE_COLUMN_QUERY = '(max-width: 679px)';
+export const SINGLE_COLUMN_QUERY = '(max-width: 679px)';
 
-function useCompactLayout(query: string): boolean {
+export function plainPreview(raw: string | null | undefined, t: ReturnType<typeof useText>): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/```[\s\S]*?```/g, t(' [代码] ', ' [Code] '))
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/^#+\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || undefined;
+}
+
+export function useCompactLayout(query: string): boolean {
   const [compact, setCompact] = useState(
     () => typeof window !== 'undefined' && window.matchMedia(query).matches,
   );
@@ -1489,13 +1506,14 @@ type SendNotice = {
   showRecordAction?: boolean;
 };
 
-function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, queueOnly, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, hasAttempt, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, popover, onPopoverChange, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
+function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTransport = null, onPickCenterFiles, onUploadCenterFiles, onClickEditorFile, uploadItems = [], onCancelUpload, onDismissUpload, dropHover = false, files, onRemoveFile, attachments, onRemoveAttachment, attachmentFetcher, onPickImage, hasNativeClipboardImage = false, pastedTextAttachments = [], onAddPastedText, onRemovePastedText, canPick, onPick, sendState, queueOnly, offlineSendHint, webChat = false, receiptBusy, sendError, sendNotice, onSend, canSend, disabled, isPreLlm, isLlmRunning, canSteer = false, isStopping, canStop, stopDisabled, onStop, stopButtonRef, hasAttempt, turnAdmission, onRetryTurnAdmission, onRestoreTurnAdmission, canRestoreTurnAdmission = false, canCancelTurnAdmission = false, allowTypedCommands, onInsertSlash, onRunSlash, popover, onPopoverChange, skills, onOpenSendRecord, queuedItems, queueBusy, onRecallQueued, onRecallAllQueued, onDiscardQueued, onSteerQueued, isEditingTurn = false, onCancelEditTurn, hasQuoteReply = false, onCancelQuoteReply, hasDockedQuestionnaire = false, bottomLeftControl, bottomRightControl, extraDockItems }: {
   editorRef: RefObject<FileMentionEditorHandle | null>;
   text: string;
   bodyParts: readonly BodyPart[];
   onChangeBodyParts: (nextParts: BodyPart[], plainText: string) => void;
   filesTransport?: CenterFilesTransport | null;
   onPickCenterFiles?: () => void;
+  onUploadCenterFiles?: (files: File[]) => void;
   onClickEditorFile?: (ref: CenterFileRefPart) => void;
   uploadItems?: readonly CenterFileUploadProgress[];
   onCancelUpload?: (taskId: string) => void;
@@ -1515,6 +1533,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   onPick: () => void;
   sendState: 'idle' | 'sending';
   queueOnly: boolean;
+  offlineSendHint?: string;
+  webChat?: boolean;
   receiptBusy: boolean;
   sendError: string | null;
   /** 发送受理与斜杠命令的提示。 */
@@ -1650,15 +1670,17 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
   }
 
   const footerStatus = receiptBusy ? '' : (sendNotice?.text ?? '');
-  const footerHint = queueOnly && !isEditingTurn
-    ? t('消息将存入待发列表', 'Messages will be queued locally')
-    : isEditingTurn
-      ? t('Enter 重新发送 · Shift+Enter 换行 · Esc 取消编辑', 'Enter resend · Shift+Enter newline · Esc cancel')
-      : canSteer
-        ? t(`Enter 排队 · ${steerModLabel}+Enter 立即插入 · Shift+Enter 换行`, `Enter queue · ${steerModLabel}+Enter steer · Shift+Enter newline`)
-        : isLlmRunning
-          ? t('Enter 排队 · Shift+Enter 换行', 'Enter queue · Shift+Enter newline')
-          : '';
+  const footerHint = offlineSendHint
+    ? offlineSendHint
+    : queueOnly && !isEditingTurn
+      ? t('消息将存入待发列表', 'Messages will be queued locally')
+      : isEditingTurn
+        ? t('Enter 重新发送 · Shift+Enter 换行 · Esc 取消编辑', 'Enter resend · Shift+Enter newline · Esc cancel')
+        : canSteer
+          ? t(`Enter 排队 · ${steerModLabel}+Enter 立即插入 · Shift+Enter 换行`, `Enter queue · ${steerModLabel}+Enter steer · Shift+Enter newline`)
+          : isLlmRunning
+            ? t('Enter 排队 · Shift+Enter 换行', 'Enter queue · Shift+Enter newline')
+            : '';
   const footerRecordAction = sendState === 'idle' && sendNotice?.showRecordAction &&
     !sendError
     ? onOpenSendRecord
@@ -1697,7 +1719,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
       disabled: disabled || !onPickImage || attachments.length >= IMAGE_MAX_COUNT,
       onSelect: () => onPickImage?.(),
     });
-    if (canPick) {
+    if (!webChat && canPick) {
       items.push({
         key: 'pick-file',
         label: t('引用本机路径（不上传）', 'Local path (no upload)'),
@@ -1707,7 +1729,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
         onSelect: onPick,
       });
     }
-    if (!canPick && !isEditingTurn) {
+    if (!webChat && !canPick && !isEditingTurn) {
       items.push({
         key: 'local-path-note',
         label: t('仅本机可引用本地路径', 'Local paths require a local bot'),
@@ -1718,7 +1740,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
       });
     }
     return items;
-  }, [filesTransport, onPickCenterFiles, canPick, disabled, onPick, attachments.length, onPickImage, isEditingTurn, t]);
+  }, [webChat, filesTransport, onPickCenterFiles, canPick, disabled, onPick, attachments.length, onPickImage, isEditingTurn, t]);
 
   const dockItems = useMemo<ConditionDockItem[]>(() => {
     const items: ConditionDockItem[] = [...(extraDockItems ?? [])];
@@ -1974,7 +1996,8 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
             submitOnEnter={false}
             onKeyDown={onKeyDown}
             onPaste={handleEditorPaste}
-            onPickUpload={filesTransport && onPickCenterFiles ? onPickCenterFiles : undefined}
+            onPickUpload={filesTransport?.pickAndUpload && onPickCenterFiles ? onPickCenterFiles : undefined}
+            onUploadFiles={filesTransport?.uploadFiles && onUploadCenterFiles ? onUploadCenterFiles : undefined}
             onClickFile={onClickEditorFile}
             onPasteImages={onPickImage}
           />
@@ -2035,7 +2058,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
               onClick={() => onSend('followUp')}
               disabled={receiptBusy || disabled || !canSend || isPreLlm || isStopping}
               aria-label={isEditingTurn ? t('重新发送', 'Resend') : queueOnly ? t('存入待发列表', 'Queue locally') : t('发送', 'Send')}
-              title={isEditingTurn ? t('Enter 重新发送 · Esc 取消编辑', 'Enter resend · Esc cancel') : queueOnly ? footerHint : t('Enter 发送 · Shift+Enter 换行', 'Enter send · Shift+Enter newline')}
+              title={offlineSendHint ?? (isEditingTurn ? t('Enter 重新发送 · Esc 取消编辑', 'Enter resend · Esc cancel') : queueOnly ? footerHint : t('Enter 发送 · Shift+Enter 换行', 'Enter send · Shift+Enter newline'))}
             >
               <SendButtonIcon busy={false} size={16} />
             </button>
@@ -2359,7 +2382,7 @@ interface InspectorPage {
   Icon: LucideIcon;
 }
 
-function PrimaryChatPane({
+export function PrimaryChatPane({
   api: historyApi,
   directoryUnknown,
   centerApi,
@@ -2413,6 +2436,7 @@ function PrimaryChatPane({
   onQuoteFileConsumed,
   otherAttentionBots = [],
   onJumpToAttentionBot,
+  webChat = false,
 }: {
   api: DesktopPanelApi;
   directoryUnknown: boolean;
@@ -2471,6 +2495,8 @@ function PrimaryChatPane({
   onQuoteFileConsumed?: (seq: number) => void;
   otherAttentionBots?: readonly CrossBotAttentionItem[];
   onJumpToAttentionBot?: (target: CrossBotAttentionItem) => void;
+  /** 纯浏览器网页聊天模式（默认 false 保留桌面端行为）。 */
+  webChat?: boolean;
 }) {
   const t = useText();
   const notice = useNotice();
@@ -2483,7 +2509,10 @@ function PrimaryChatPane({
   const readsActive = readScope.isCurrent(readRevision);
   const onBotDeletedRef = useRef(onBotDeleted);
   onBotDeletedRef.current = onBotDeleted;
-  const online = api.transportConnected && readsActive;
+  const connectedToCenter = centerApi.identity?.kind === 'relay' && centerApi.transportConnected && !centerInterrupted;
+  const online = api.transportConnected && readsActive && (!webChat || connectedToCenter);
+  // Unlike desktop, the web client has no persistent offline queue.
+  const webOfflineBlocked = webChat && !online;
   const historyOnline = historyApi.transportConnected && readsActive;
   /** 目标离线时带设备/Bot 上下文；其余错误原样 code: message。 */
   const tErr = (e: unknown): string =>
@@ -2500,7 +2529,8 @@ function PrimaryChatPane({
   const [lastSendRecordId, setLastSendRecordId] = useState<string>();
   const [slashBusy, setSlashBusy] = useState<SlashCommandName | null>(null);
   const lockedRef = useRef(false);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab | null>(null);
+  const [requestedTab, setInspectorTab] = useState<InspectorTab | null>(null);
+  const inspectorTab = webChat && requestedTab !== 'raw' ? null : requestedTab;
   const browserOpen = inspectorTab === 'browser';
   const inspectorWorkspaceVisible = pageActive && chatWorkspaceActive;
   const inspectorWorkspaceVisibleRef = useRef(inspectorWorkspaceVisible);
@@ -2525,9 +2555,6 @@ function PrimaryChatPane({
   const [popover, setPopover] = useChatPopover();
   const contextReqSeqRef = useRef(0);
   const [botSkills, setBotSkills] = useState<SlashSkillItem[]>([]);
-  const connectedToCenter = Boolean(
-    centerApi.identity?.kind === 'relay' && centerApi.transportConnected && !centerInterrupted,
-  );
   /** 本聊天最新的 Host 准入状态（Host-queued 回执中的 admission）；null 表示无等待项。 */
   const [turnAdmission, setTurnAdmission] = useState<TurnAdmissionView | null>(null);
   const lastEditedAdmissionRef = useRef<{
@@ -2628,7 +2655,7 @@ function PrimaryChatPane({
     async (installationId: string, input: QuestionnaireSubmitPayload): Promise<unknown> => {
       const originScope = transientScopeRef.current;
       const current = api.identity;
-      if (isArchived || !identity || !current || !api.transportConnected ||
+      if (isArchived || webOfflineBlocked || !identity || !current || !api.transportConnected ||
         current.profileId !== identity.profileId || current.targetDeviceId !== identity.targetDeviceId ||
         current.kind !== identity.kind || current.generation !== identity.generation) {
         throw Object.assign(new Error('NOT_CONNECTED: 没有活动连接身份'), { code: 'NOT_CONNECTED' });
@@ -2648,7 +2675,7 @@ function PrimaryChatPane({
       }
       return reply?.result;
     },
-    [api, identity, isArchived, bot.botId, emitTransientEvent],
+    [api, identity, isArchived, webOfflineBlocked, bot.botId, emitTransientEvent],
   );
 
   // Private prompts are tied to this Host generation and never queued or sent as chat.
@@ -2656,6 +2683,7 @@ function PrimaryChatPane({
     method: M,
     input: RemoteControlMethodMap[M]['params'],
   ) => {
+    if (webChat) return Promise.reject({ code: 'UNSUPPORTED' });
     const current = api.identity;
     if (isArchived || !identity || !current || !api.transportConnected ||
       current.profileId !== identity.profileId || current.targetDeviceId !== identity.targetDeviceId ||
@@ -2663,7 +2691,7 @@ function PrimaryChatPane({
       return Promise.reject({ code: 'NOT_CONNECTED' });
     }
     return api.call(identity, method, input);
-  }, [api, identity, isArchived]);
+  }, [api, identity, isArchived, webChat]);
   const submitVaultUnlock = useCallback(
     async (input: VaultUnlockSubmitPayload) => {
       const originScope = transientScopeRef.current;
@@ -2710,9 +2738,9 @@ function PrimaryChatPane({
     try { if (browserPlacementKey) localStorage.setItem(browserPlacementKey, placement); } catch { /* retain in memory */ }
   };
   const nativeBrowser = useMemo(
-    () => identity && isTauri() && !isArchived && /Windows|Linux/.test(navigator.userAgent)
+    () => !webChat && identity && isTauri() && !isArchived && /Windows|Linux/.test(navigator.userAgent)
       ? desktopNativeBrowser(api, identity, bot.botId) : undefined,
-    [api, identity, bot.botId, isArchived],
+    [webChat, api, identity, bot.botId, isArchived],
   );
   const [localBrowser, setLocalBrowser] = useState<DesktopNativeBrowser>();
   useEffect(() => {
@@ -2733,12 +2761,12 @@ function PrimaryChatPane({
     [nativeBrowser, browserPlacement, fallbackCallBrowser],
   );
   const subscribeBrowserFrames = useMemo(() => {
-    if (!browserConnectionKind || !browserProfileId || !browserDeviceId || browserGeneration === undefined) return;
+    if (webChat || !browserConnectionKind || !browserProfileId || !browserDeviceId || browserGeneration === undefined) return;
     return createBrowserFrameSubscriber(api, {
       kind: browserConnectionKind, profileId: browserProfileId,
       targetDeviceId: browserDeviceId, generation: browserGeneration,
     }, bot.botId);
-  }, [api, bot.botId, browserProfileId, browserDeviceId, browserGeneration, browserConnectionKind]);
+  }, [webChat, api, bot.botId, browserProfileId, browserDeviceId, browserGeneration, browserConnectionKind]);
   const selectGoogleAccount = useCallback(
     async (selection: {
       email: string;
@@ -2756,8 +2784,8 @@ function PrimaryChatPane({
     [composer, t],
   );
   const googleSetupBridge = useMemo(
-    () => (!isArchived ? createGoogleSetupDesktopBridge() : null),
-    [isArchived],
+    () => (!webChat && !isArchived ? createGoogleSetupDesktopBridge() : null),
+    [webChat, isArchived],
   );
   const googleContext = useMemo<GoogleChatCardContext>(
     () => ({
@@ -2845,7 +2873,7 @@ function PrimaryChatPane({
 
   const refreshContextStatus = useCallback(async () => {
     const current = api.identity;
-    if (!current || !api.transportConnected || !readsActive || isArchived) {
+    if (!current || !api.transportConnected || !readsActive || webOfflineBlocked || isArchived) {
       return;
     }
     const reqSeq = ++contextReqSeqRef.current;
@@ -2862,7 +2890,7 @@ function PrimaryChatPane({
         setContextLoading(false);
       }
     }
-  }, [api, bot.botId, isArchived, readsActive, sess]);
+  }, [api, bot.botId, isArchived, readsActive, sess, webOfflineBlocked]);
 
   useEffect(() => {
     if (!pageActive || !online || isArchived || !identity) return;
@@ -2940,7 +2968,7 @@ function PrimaryChatPane({
     mountedRef.current && sessionKey(historyApi.identity) === sess && readScope.isCurrent(readRevision), [historyApi, sess, readScope, readRevision]);
 
   async function handleSetPrimary() {
-    if (!identity || !online || manageInFlightRef.current || isPrimary || isArchived) return;
+    if (webChat || !identity || !online || manageInFlightRef.current || isPrimary || isArchived) return;
     manageInFlightRef.current = true;
     setManageAction('setPrimary');
     setManageError(null);
@@ -2964,7 +2992,7 @@ function PrimaryChatPane({
   }
 
   async function handleArchive() {
-    if (!identity || !online || manageInFlightRef.current || isPrimary || isArchived) return;
+    if (webChat || !identity || !online || manageInFlightRef.current || isPrimary || isArchived) return;
     manageInFlightRef.current = true;
     setManageAction('archive');
     setManageError(null);
@@ -2997,7 +3025,7 @@ function PrimaryChatPane({
   }
 
   async function handleUnarchive() {
-    if (!identity || !online || manageInFlightRef.current || !isArchived) return;
+    if (webChat || !identity || !online || manageInFlightRef.current || !isArchived) return;
     manageInFlightRef.current = true;
     setManageAction('unarchive');
     setManageError(null);
@@ -3021,7 +3049,7 @@ function PrimaryChatPane({
   }
 
   async function handleDelete() {
-    if (!identity || !online || manageInFlightRef.current || isPrimary) return;
+    if (webChat || !identity || !online || manageInFlightRef.current || isPrimary) return;
     manageInFlightRef.current = true;
     setManageAction('delete');
     setManageError(null);
@@ -3078,7 +3106,7 @@ function PrimaryChatPane({
       : null;
   const [editorPreviewFile, setEditorPreviewFile] = useState<CenterFileRecord | null>(null);
   const uploadStrip = useUploadProgressStripState(
-    pageActive && chatWorkspaceActive && !isArchived && Boolean(filesTransport),
+    !webChat && pageActive && chatWorkspaceActive && !isArchived && Boolean(filesTransport),
   );
   const composerSessionSeqRef = useRef(0);
   const activeComposerCtxRef = useRef({
@@ -3144,6 +3172,7 @@ function PrimaryChatPane({
       if (uploaded.length === 0) return;
       const cur = activeComposerCtxRef.current;
       const sameTarget =
+        mountedRef.current &&
         origin !== null &&
         cur.active &&
         !cur.locked &&
@@ -3170,25 +3199,80 @@ function PrimaryChatPane({
     [notice, t],
   );
 
+  const runCenterFilesUpload = useCallback(
+    (
+      run: (onProgress: (p: CenterFileUploadProgress) => void) => Promise<CenterFileRecord[]>,
+      skipped: readonly string[] = [],
+    ) => {
+      if (lockedRef.current || isArchived || activeComposerCtxRef.current.locked) return;
+      const origin = {
+        ...activeComposerCtxRef.current,
+        composerSessionSeq: composerSessionSeqRef.current,
+      };
+      void run(uploadStrip.upsert)
+        .then((uploaded) => {
+          insertUploadedFilesIfSameContext(origin, uploaded, skipped);
+        })
+        .catch((e) => {
+          const err = toError(e);
+          if (err.code === 'CANCELLED' || err.code === 'UPLOAD_CANCELLED') return;
+          const cur = activeComposerCtxRef.current;
+          if (mountedRef.current && cur.sess === origin.sess && cur.botId === origin.botId) {
+            setSendError(t('上传文件到中心失败：', 'Upload to Center failed: ') + err.message);
+          } else {
+            notice.notify({
+              id: 'chat-files-upload-error',
+              tone: 'error',
+              title: t('上传文件到中心失败', 'Upload to Center failed'),
+              detail: err.message,
+            });
+          }
+        });
+    },
+    [insertUploadedFilesIfSameContext, isArchived, notice, t, uploadStrip.upsert],
+  );
+
+  const uploadCenterFiles = useCallback(
+    (files: readonly File[], skipped: readonly string[] = []) => {
+      if (lockedRef.current || isArchived || activeComposerCtxRef.current.locked) return;
+      if (files.length === 0) {
+        if (skipped.length > 0) {
+          insertUploadedFilesIfSameContext(
+            {
+              ...activeComposerCtxRef.current,
+              composerSessionSeq: composerSessionSeqRef.current,
+            },
+            [],
+            skipped,
+          );
+        }
+        return;
+      }
+      if (!filesTransport?.uploadFiles) return;
+      const transport = filesTransport;
+      runCenterFilesUpload((onProgress) => transport.uploadFiles!([...files], onProgress), skipped);
+    },
+    [filesTransport, insertUploadedFilesIfSameContext, isArchived, runCenterFilesUpload],
+  );
+
   const pickCenterFiles = useCallback(() => {
-    if (!filesTransport?.pickAndUpload || lockedRef.current || isArchived) return;
-    const origin = {
-      ...activeComposerCtxRef.current,
-      composerSessionSeq: composerSessionSeqRef.current,
-    };
-    void filesTransport
-      .pickAndUpload(uploadStrip.upsert)
-      .then((uploaded) => {
-        if (!mountedRef.current) return;
-        insertUploadedFilesIfSameContext(origin, uploaded);
-      })
-      .catch((e) => {
-        if (!mountedRef.current) return;
-        const err = toError(e);
-        if (err.code === 'CANCELLED') return;
-        setSendError(t('上传文件到中心失败：', 'Upload to Center failed: ') + err.message);
-      });
-  }, [filesTransport, insertUploadedFilesIfSameContext, isArchived, uploadStrip.upsert]);
+    if (lockedRef.current || isArchived || activeComposerCtxRef.current.locked) return;
+    if (filesTransport?.pickAndUpload) {
+      const transport = filesTransport;
+      runCenterFilesUpload((onProgress) => transport.pickAndUpload!(onProgress));
+      return;
+    }
+    if (filesTransport?.uploadFiles && typeof document !== 'undefined') {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = true;
+      input.onchange = () => {
+        const picked = Array.from(input.files ?? []);
+        if (picked.length > 0) uploadCenterFiles(picked);
+      };
+      input.click();
+    }
+  }, [filesTransport, isArchived, runCenterFilesUpload, uploadCenterFiles]);
 
   const handleChatDropEvent = useCallback(
     (ev: DesktopMainFileDropEvent) => {
@@ -3218,9 +3302,10 @@ function PrimaryChatPane({
     [insertUploadedFilesIfSameContext, notice, t],
   );
 
-  const { dropHover: chatDropHover } = useMainDropZone({
+  const { dropHover: nativeDropHover } = useMainDropZone({
     containerRef: stageRef,
     active:
+      !webChat &&
       pageActive &&
       chatWorkspaceActive &&
       transcriptVisible &&
@@ -3230,6 +3315,25 @@ function PrimaryChatPane({
     target: 'chat',
     onDropEvent: handleChatDropEvent,
   });
+
+  const { dropHover: webDropHover } = useWebFileDropZone({
+    container: stageEl,
+    active:
+      webChat &&
+      pageActive &&
+      chatWorkspaceActive &&
+      transcriptVisible &&
+      !isArchived &&
+      !inspectorTab &&
+      !composer.attempt &&
+      sendState === 'idle' &&
+      connectedToCenter &&
+      Boolean(filesTransport?.uploadFiles),
+    preventWindowNavigation: webChat && pageActive && chatWorkspaceActive,
+    onDropFiles: uploadCenterFiles,
+  });
+
+  const chatDropHover = webChat ? webDropHover : nativeDropHover;
 
   useEffect(() => {
     if (!quoteFileRequest) return;
@@ -3350,14 +3454,14 @@ function PrimaryChatPane({
   function pickImage(input?: File[] | 'clipboard') {
     const pastedFiles = Array.isArray(input) ? input : undefined;
     if (pastedFiles && pastedFiles.length === 0) return;
-    if (input === 'clipboard' && !api.pickImages) return;
+    if (input === 'clipboard' && (webChat || !api.pickImages)) return;
     const nativeSource: DesktopImagePickSource | null =
-      input === 'clipboard' ? 'clipboard' : pastedFiles ? null : api.pickImages ? 'files' : null;
+      webChat ? null : input === 'clipboard' ? 'clipboard' : pastedFiles ? null : api.pickImages ? 'files' : null;
     const errorPrefix = nativeSource === 'clipboard' ? t('粘贴图片失败：', 'Could not paste the image: ') : t('选择图片失败：', 'Could not select images: ');
     const frozenIdentity = identity;
     const frozenEditEntryId = activeEditing?.entryId ?? null;
     const composerKey = composer.key;
-    if (!frozenIdentity || directoryUnknown || lockedRef.current || isArchived || imageUploading || editSubmitting) return;
+    if (!frozenIdentity || directoryUnknown || webOfflineBlocked || lockedRef.current || isArchived || imageUploading || editSubmitting) return;
     if (frozenEditEntryId === null && !composerKey) return;
     const baseAttachments = activeEditing ? activeEditing.attachments : composer.attachments;
     setImageUploadSession(sess);
@@ -3592,7 +3696,7 @@ function PrimaryChatPane({
   }
 
   async function submitEditedTurn() {
-    if (!identity || !activeEditing || !canEditTurns || imageUploading || lockedRef.current) return;
+    if (!identity || !activeEditing || !canEditTurns || webOfflineBlocked || imageUploading || lockedRef.current) return;
     const stillEditing = () => isCurrentSession() && currentEditRef.current === activeEditing &&
       activeEditing.entryId > cutoffRef.current;
     if (!stillEditing()) return;
@@ -3688,7 +3792,7 @@ function PrimaryChatPane({
   }
 
   async function handleSend(delivery: TurnDeliveryMode = 'followUp') {
-    if (directoryUnknown) return;
+    if (directoryUnknown || webOfflineBlocked) return;
     if (activeEditing) {
       await submitEditedTurn();
       return;
@@ -3848,7 +3952,7 @@ function PrimaryChatPane({
    */
   async function retryTurnAdmission() {
     const current = api.identity;
-    if (!current || !failedRequestId || !api.transportConnected || sendState !== 'idle' || lockedRef.current || isArchived) return;
+    if (!current || !failedRequestId || !api.transportConnected || webOfflineBlocked || sendState !== 'idle' || lockedRef.current || isArchived) return;
     const currentAdmission = () => isCurrentSession() && chatAdmissionRef.current?.requestId === failedRequestId
       ? chatAdmissionRef.current : null;
     if (currentAdmission()?.phase !== 'failed') return;
@@ -3889,7 +3993,7 @@ function PrimaryChatPane({
   async function restoreFailedTurnAdmission() {
     const current = api.identity;
     const targetRequestId = effectiveTurnAdmission?.phase === 'failed' ? effectiveTurnAdmission.requestId : undefined;
-    if (!current || !api.transportConnected || !targetRequestId || queueBusy || sendState !== 'idle' || lockedRef.current || isArchived) {
+    if (!current || !api.transportConnected || webOfflineBlocked || !targetRequestId || queueBusy || sendState !== 'idle' || lockedRef.current || isArchived) {
       return;
     }
     if (composer.attempt) {
@@ -4051,7 +4155,13 @@ function PrimaryChatPane({
     try {
       const result = await fetchBotHistoryPages<AnyRawEntry>(async (cursor, limit, chunked) => {
         if (!isCurrentSession()) return null;
-        return historyApi.call(identity, 'history', { botId: bot.botId, limit, cursor, googleApproval: true, ...(chunked ? { chunked: true } : {}) });
+        return historyApi.call(identity, 'history', {
+          botId: bot.botId,
+          limit,
+          cursor,
+          ...(webChat ? {} : { googleApproval: true }),
+          ...(chunked ? { chunked: true } : {}),
+        });
       }, {
         cursor: tail?.cursor,
         cutoff: startCutoff,
@@ -4141,7 +4251,7 @@ function PrimaryChatPane({
         if (flight.dirty && isCurrentSession()) void loadRawLatest(flight.full ? 'full' : 'tail');
       }
     }
-  }, [historyApi, applyCutoff, bot.botId, identity, isCurrentSession, rawTailKey, readRevision, readScope, sess]);
+  }, [historyApi, applyCutoff, bot.botId, identity, isCurrentSession, rawTailKey, readRevision, readScope, sess, webChat]);
 
   /**
    * 首次进入、重连与手动重试走完整读取；这里只保留 loading 标记，失败错误由 loadRawLatest
@@ -4310,7 +4420,9 @@ function PrimaryChatPane({
         setLiveError(null);
         setLiveEnded(false);
       }
-      const target = { kind: 'primary', botId: bot.botId, googleApproval: true } as const;
+      const target = webChat
+        ? ({ kind: 'primary', botId: bot.botId } as const)
+        : ({ kind: 'primary', botId: bot.botId, googleApproval: true } as const);
       try {
         const h = historyApi.observe(identity, target, (ev) => {
           if (disposed || settled || !isCurrentSession()) return;
@@ -4402,10 +4514,10 @@ function PrimaryChatPane({
       clearRetryTimer();
       closeHandle();
     };
-  }, [historyApi, applyCutoff, clearRetryTimer, sess, bot.botId, watchTick, historyOnline, pageActive, isArchived, loadRawLatest, isCurrentSession, readScope]);
+  }, [historyApi, applyCutoff, clearRetryTimer, sess, bot.botId, watchTick, historyOnline, pageActive, isArchived, loadRawLatest, isCurrentSession, readScope, webChat]);
 
   async function stopTask() {
-    if (!identity || stopping || !api.transportConnected) return;
+    if (!identity || stopping || !api.transportConnected || webOfflineBlocked) return;
     const target = captureQueueTarget(identity, 'stop');
     setSendError(null);
     setStoppingSession(sess);
@@ -4486,7 +4598,7 @@ function PrimaryChatPane({
 
   // 重连/切换后被动刷新 Host 准入状态；离线保留最后显示，不自动请求。
   useEffect(() => {
-    if (identity && api.transportConnected) void refreshTurnAdmission();
+    if (identity && api.transportConnected && !webOfflineBlocked) void refreshTurnAdmission();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, identity, online, bot.botId]);
 
@@ -4509,6 +4621,7 @@ function PrimaryChatPane({
   });
 
   useEffect(() => {
+    if (webChat) return;
     function onInspector() {
       if (!inspectorWorkspaceVisibleRef.current || primaryShortcutBlockedRef.current || hasBlockingWorkbenchOverlay()) return;
       const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -4522,7 +4635,7 @@ function PrimaryChatPane({
     return () => {
       window.removeEventListener('botchats:toggle-inspector', onInspector);
     };
-  }, []);
+  }, [webChat]);
 
   useEffect(() => {
     if (!searchOpen) setChatSearch('');
@@ -4713,7 +4826,11 @@ function PrimaryChatPane({
   void avatarVersion; // 头像保存后 bump：重新计算 key 下各 GrokBotAvatar preset
 
   const statusText = !online
-    ? (directoryUnknown || centerInterrupted ? t('设备状态待确认', 'Device status unknown') : t('离线', 'Offline'))
+    ? (webChat && (centerInterrupted || !centerApi.transportConnected)
+        ? t('中心连接已断开', 'Center disconnected')
+        : directoryUnknown || centerInterrupted
+          ? t('设备状态待确认', 'Device status unknown')
+          : t('离线', 'Offline'))
     : livePaused
       ? (liveRecovering
           ? t('实时进度已暂停，正在自动同步…', 'Live updates paused, syncing…')
@@ -4730,6 +4847,7 @@ function PrimaryChatPane({
   const showActivity = !online || (!isArchived && (livePaused || isSendingMessage || (live && activity.phase !== 'idle')));
 
   function openInspector(tab: InspectorTab, trigger?: HTMLElement | null) {
+    if (webChat && tab !== 'raw') return;
     const opener = trigger ?? (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setInspectorTab((cur) => {
       if (cur === tab) return null;
@@ -4754,14 +4872,15 @@ function PrimaryChatPane({
   const inspectorPage = inspectorPages.find(page => page.id === inspectorTab);
   const isProfilePage = inspectorTab === 'profile';
   const isManagementPage = inspectorTab === 'management';
-  const pendingBrowserTakeover = !livePaused && online && !isArchived && live?.busy
+  const pendingBrowserTakeover = !webChat && !livePaused && online && !isArchived && live?.busy
     ? (live.tools
         ?.map(tool => (tool.status === 'running' ? readToolPresentation(tool.presentation) : null))
         .find(pres => pres?.kind === 'google-browser-takeover') ?? null)
     : null;
   const isUploading = imageUploading || uploadStrip.items.some((item) => item.status === 'uploading');
   const awaitingSecurityApproval = Boolean(
-    !livePaused &&
+    !webChat &&
+      !livePaused &&
       (pendingBrowserTakeover ||
         (online &&
           !isArchived &&
@@ -4820,18 +4939,22 @@ function PrimaryChatPane({
       checked: density === 'compact',
       onSelect: toggleDensity,
     },
-    {
-      key: 'browser',
-      label: pendingBrowserTakeover ? t('浏览器 · 待接管', 'Browser · Takeover') : t('Bot 浏览器', 'Bot browser'),
-      icon: <Globe size={16} />,
-      onSelect: () => openInspector('browser', moreMenuButtonRef.current),
-    },
-    {
-      key: 'shower',
-      label: t('虚拟桌面', 'Virtual desktop'),
-      icon: <Monitor size={16} />,
-      onSelect: () => openInspector('shower', moreMenuButtonRef.current),
-    },
+    ...(webChat
+      ? []
+      : [
+          {
+            key: 'browser',
+            label: pendingBrowserTakeover ? t('浏览器 · 待接管', 'Browser · Takeover') : t('Bot 浏览器', 'Bot browser'),
+            icon: <Globe size={16} />,
+            onSelect: () => openInspector('browser', moreMenuButtonRef.current),
+          },
+          {
+            key: 'shower',
+            label: t('虚拟桌面', 'Virtual desktop'),
+            icon: <Monitor size={16} />,
+            onSelect: () => openInspector('shower', moreMenuButtonRef.current),
+          },
+        ]),
     {
       key: 'raw-history',
       label: t('诊断与原始记录', 'Diagnostics & raw history'),
@@ -4852,6 +4975,7 @@ function PrimaryChatPane({
   }
 
   function requestConfirmation(kind: 'archive' | 'delete' | 'clear', trigger: HTMLElement | null) {
+    if (webChat && kind !== 'clear') return;
     confirmTriggerRef.current = trigger;
     setManageError(null);
     setConfirmation(kind);
@@ -5126,6 +5250,18 @@ function PrimaryChatPane({
   ]);
   const example = t('帮我梳理今天的待办事项。', 'Help me organize today’s tasks.');
   const modelSummary = formatBotModelSummary(bot as DesktopBotDirectoryEntry, { connectedToCenter, t });
+  const canCenterFilesUpload = Boolean(
+    filesTransport &&
+    (!webChat || connectedToCenter) &&
+    (filesTransport.pickAndUpload || filesTransport.uploadFiles),
+  );
+  const webOfflineSendHint = !webOfflineBlocked ? undefined
+    : directoryUnknown || !connectedToCenter
+      ? t('连接状态待确认，草稿已保留。', 'Checking connection. Your draft is kept.')
+      : t('目标离线，草稿已保留，恢复在线后可发送', 'Target offline. Draft kept — send once back online.');
+  const headerAction = webChat
+    ? t('前往中心设备管理', 'Manage device and bot in Center')
+    : t('打开 Bot 设置', 'Open bot settings');
 
   return (
     <div className="chat-stage" ref={setStageRef}>
@@ -5142,7 +5278,7 @@ function PrimaryChatPane({
             onClick={onExpandSidebar}
             aria-label={t('展开会话列表', 'Expand conversation list')}
             aria-expanded={false}
-            title={t(`展开会话列表（${SHORTCUT_MOD_LABEL}B）`, `Expand conversation list (${SHORTCUT_MOD_LABEL}B)`)}
+            title={webChat ? t('展开会话列表', 'Expand conversation list') : t(`展开会话列表（${SHORTCUT_MOD_LABEL}B）`, `Expand conversation list (${SHORTCUT_MOD_LABEL}B)`)}
           >
             <PanelLeftOpen size={16} aria-hidden="true" />
           </button>
@@ -5160,20 +5296,21 @@ function PrimaryChatPane({
         <button
           type="button"
           className="chat-header-pill"
-          onClick={(event) => openInspector('profile', event.currentTarget)}
-          aria-label={[bot.role, isArchived && t('已归档', 'Archived'), deviceName, showActivity && statusText, t('打开 Bot 设置', 'Open bot settings')].filter(Boolean).join(' ')}
-          aria-haspopup="dialog"
-          aria-expanded={inspectorDialogOpen}
-          title={t(`${bot.role} · ${deviceName} · ${statusText} · Bot 设置（${SHORTCUT_MOD_LABEL}.）`, `${bot.role} · ${deviceName} · ${statusText} · Bot settings (${SHORTCUT_MOD_LABEL}.)`)}
+          onClick={event => webChat ? onOpenCenterAdmin?.('devices') : openInspector('profile', event.currentTarget)}
+          aria-label={[bot.role, isArchived && t('已归档', 'Archived'), deviceName, showActivity && statusText, headerAction].filter(Boolean).join(' ')}
+          aria-haspopup={webChat ? undefined : 'dialog'}
+          aria-expanded={webChat ? undefined : inspectorDialogOpen}
+          title={`${bot.role} · ${deviceName} · ${statusText} · ${headerAction}${webChat ? '' : ` (${SHORTCUT_MOD_LABEL}.)`}`}
         >
           <GrokBotAvatar
+            preset={webChat && 'avatar' in bot ? bot.avatar ?? undefined : undefined}
             botKey={botAvatarKey(bot)}
             roleName={bot.role}
             isPrimary={isPrimary && !isArchived}
             starBadge={isPrimary && !isArchived}
             platformBadge={devicePlatform}
             busy={!livePaused && liveBusy}
-            reflecting={Boolean(!livePaused && live?.learning?.active)}
+            reflecting={Boolean(!webChat && !livePaused && live?.learning?.active)}
             offline={!online && !directoryUnknown && !centerInterrupted}
             size={40}
           />
@@ -5289,18 +5426,30 @@ function PrimaryChatPane({
           }
         />
       ) : null}
-      {!online && !directoryUnknown && readsActive && !centerInterrupted ? (
+      {webChat && readsActive && (centerInterrupted || !centerApi.transportConnected) ? (
+        <InlineBanner
+          compact
+          tone="attention"
+          role="status"
+          className="chat-top-banner"
+          title={t('与中心连接已断开', 'Disconnected from Center')}
+          detail={t('草稿与已加载记录已保留；恢复连接后可继续发送。', 'Your draft and loaded history are preserved; you can send again once reconnected.')}
+        />
+      ) : !online && !directoryUnknown && readsActive && !centerInterrupted ? (
         <InlineBanner
           compact
           tone="attention"
           role="status"
           className="chat-top-banner"
           title={identity ? t(`${deviceName}（${bot.role}）当前离线`, `${deviceName} (${bot.role}) is offline`) : t('当前连接已断开', 'Disconnected')}
-          detail={t('正在显示最后同步的只读记录；恢复在线后可继续发送。', 'Showing last synced read-only history; you can send again once back online.')}
+          detail={webChat
+            ? t('设备恢复在线后可读取历史并发送消息。', 'History and sending will be available when the device reconnects.')
+            : t('正在显示最后同步的只读记录；恢复在线后可继续发送。', 'Showing last synced read-only history; you can send again once back online.')}
         />
       ) : null}
 
       <ChatTranscript
+        webChat={webChat}
         entries={rawItems}
         live={live}
         livePaused={livePaused}
@@ -5311,7 +5460,7 @@ function PrimaryChatPane({
         activity={transcriptActivity}
         submissionPending={receiptBusy || acceptedPendingPreparing || stopping}
         awaitingAnswer={Boolean(!livePaused && (awaitingAnswer || activeQuestionnaire))}
-        awaitingSecurityApproval={awaitingSecurityApproval}
+        awaitingSecurityApproval={webChat ? false : awaitingSecurityApproval}
         isUploading={isUploading}
         transientEvent={transientEvent}
         avatarKey={botAvatarKey(bot)}
@@ -5336,14 +5485,14 @@ function PrimaryChatPane({
         scopeKey={toolScopeKey}
         disabled={!online}
         onSubmitQuestionnaire={submitQuestionnaire}
-        onSubmitVaultUnlock={submitVaultUnlock}
-        onRespondGoogleApproval={inspectorWorkspaceVisible ? respondGoogleApproval : undefined}
-        googleContext={googleContext}
+        onSubmitVaultUnlock={webChat ? undefined : submitVaultUnlock}
+        onRespondGoogleApproval={!webChat && inspectorWorkspaceVisible ? respondGoogleApproval : undefined}
+        googleContext={webChat ? undefined : googleContext}
         attachmentFetcher={attachmentFetcher}
         loading={historyOnline && rawLoading}
         error={historyOnline ? (rawError || (!liveRecovering ? liveError : null)) : null}
         onRetry={handleManualResync}
-        onOpenLearnedSkills={() => openInspector('skills')}
+        onOpenLearnedSkills={webChat ? undefined : () => openInspector('skills')}
         canEditTurns={canEditTurns}
         editingEntryId={activeEditing?.entryId ?? null}
         onEditTurn={startEditTurn}
@@ -5391,17 +5540,19 @@ function PrimaryChatPane({
                 {bot.archivedAt ? t(` · 归档于 ${formatTime(bot.archivedAt)}`, ` · archived ${formatTime(bot.archivedAt)}`) : ''}
               </span>
             </div>
-            <div className="archived-readonly-actions">
-              <button
-                type="button"
-                className="primary-button"
-                disabled={!online || manageBusy}
-                onClick={() => void handleUnarchive()}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                {manageAction === 'unarchive' ? t('恢复中…', 'Restoring…') : t('恢复 Bot', 'Restore bot')}
-              </button>
-            </div>
+            {!webChat ? (
+              <div className="archived-readonly-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={!online || manageBusy}
+                  onClick={() => void handleUnarchive()}
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  {manageAction === 'unarchive' ? t('恢复中…', 'Restoring…') : t('恢复 Bot', 'Restore bot')}
+                </button>
+              </div>
+            ) : null}
           </footer>
         </>
       ) : (
@@ -5412,7 +5563,8 @@ function PrimaryChatPane({
           bodyParts={composerBodyParts}
           onChangeBodyParts={onChangeBodyParts}
           filesTransport={filesTransport}
-          onPickCenterFiles={filesTransport?.pickAndUpload ? pickCenterFiles : undefined}
+          onPickCenterFiles={canCenterFilesUpload ? pickCenterFiles : undefined}
+          onUploadCenterFiles={filesTransport?.uploadFiles && (!webChat || connectedToCenter) ? uploadCenterFiles : undefined}
           onClickEditorFile={filesTransport ? handleClickEditorFile : undefined}
           uploadItems={uploadStrip.items}
           onCancelUpload={filesTransport?.cancelUpload ? (taskId) => void filesTransport.cancelUpload?.(taskId) : undefined}
@@ -5423,20 +5575,22 @@ function PrimaryChatPane({
           attachments={composerAttachments}
           onRemoveAttachment={removeAttachment}
           attachmentFetcher={attachmentFetcher}
-          onPickImage={directoryUnknown ? undefined : pickImage}
-          hasNativeClipboardImage={Boolean(api.pickImages)}
+          onPickImage={directoryUnknown || webOfflineBlocked ? undefined : pickImage}
+          hasNativeClipboardImage={!webChat && Boolean(api.pickImages)}
           pastedTextAttachments={activeEditing ? [] : pastedTextAttachments}
           onAddPastedText={activeEditing ? undefined : addPastedTextAttachment}
           onRemovePastedText={activeEditing ? undefined : composer.removePastedText}
-          canPick={!isArchived && !activeEditing && identity?.kind === 'local'}
+          canPick={!webChat && !isArchived && !activeEditing && identity?.kind === 'local'}
           onPick={pickFile}
           sendState={sendState}
-          queueOnly={!online && !directoryUnknown}
+          queueOnly={!webChat && !online && !directoryUnknown}
+          offlineSendHint={webOfflineSendHint}
+          webChat={webChat}
           receiptBusy={receiptBusy}
           sendError={sendError}
           sendNotice={sendNotice}
           onSend={(delivery) => void handleSend(delivery)}
-          canSend={!directoryUnknown && (
+          canSend={!directoryUnknown && !webOfflineBlocked && (
             activeEditing
               ? canEditTurns &&
                 !imageUploading &&
@@ -5503,8 +5657,12 @@ function PrimaryChatPane({
               botId={bot.botId}
               fallbackBot={bot as DesktopBotDirectoryEntry}
               connectedToCenter={connectedToCenter}
-              disabled={isArchived || directoryUnknown}
-              onOpenFullSettings={() => openInspector('model')}
+              disabled={isArchived || directoryUnknown || (webChat && !connectedToCenter)}
+              onOpenFullSettings={
+                webChat
+                  ? (onOpenCenterAdmin ? () => onOpenCenterAdmin('providers') : undefined)
+                  : () => openInspector('model')
+              }
               onModelSwitched={(prevName, nextName) => {
                 notice.notify({
                   id: `quick-model-switched:${bot.botId}`,
@@ -5656,14 +5814,16 @@ function PrimaryChatPane({
                 {isProfilePage || inspectorPage ? inspectorTitle : `${bot.role} · ${inspectorTitle}`}
               </Dialog.Title>
               <Dialog.Description className="sr-only">
-                {t(`管理 ${deviceName} 上的 ${bot.role}。`, `Manage ${bot.role} on ${deviceName}.`)}
+                {webChat
+                  ? t(`查看 ${deviceName} 上 ${bot.role} 的原始历史记录。`, `Inspect raw history for ${bot.role} on ${deviceName}.`)
+                  : t(`管理 ${deviceName} 上的 ${bot.role}。`, `Manage ${bot.role} on ${deviceName}.`)}
               </Dialog.Description>
               <button
                 type="button"
                 className="icon-button"
                 onClick={() => setInspectorTab(null)}
-                aria-label={t('关闭工作台', 'Close inspector')}
-                title={t(`关闭工作台（${SHORTCUT_MOD_LABEL}.）`, `Close inspector (${SHORTCUT_MOD_LABEL}.)`)}
+                aria-label={webChat ? t('关闭诊断与原始记录', 'Close diagnostics and raw history') : t('关闭工作台', 'Close inspector')}
+                title={webChat ? t('关闭诊断与原始记录', 'Close diagnostics and raw history') : t(`关闭工作台（${SHORTCUT_MOD_LABEL}.）`, `Close inspector (${SHORTCUT_MOD_LABEL}.)`)}
               >
                 <X size={16} aria-hidden="true" />
               </button>
@@ -5671,7 +5831,7 @@ function PrimaryChatPane({
             <div className="inspector-body" ref={inspectorBodyRef} onScroll={(event) => {
               if (isProfilePage) profileScrollRef.current = event.currentTarget.scrollTop;
             }}>
-              <div className="inspector-section" hidden={!isProfilePage && !isManagementPage}>
+              {!webChat && <div className="inspector-section" hidden={!isProfilePage && !isManagementPage}>
                 <p className="metadata inspector-device">{bot.role} · {deviceName}</p>
                 <div className="bot-avatar-studio" hidden={!isProfilePage}>
                   <BotAvatarStudio
@@ -5776,7 +5936,7 @@ function PrimaryChatPane({
                     {managementError}
                   </section>
                 ) : null}
-              </div>
+              </div>}
               {settingsTab ? (
                 <BotSettings
                   api={api}
@@ -7505,7 +7665,7 @@ export function BotChats({
       <ConversationRow
         className="hub-bot-row"
         title={g.title}
-        preview={plainPreview(g.lastPreview) || t(`${g.scope.scope.members.length} 位成员`, `${g.scope.scope.members.length} members`)}
+        preview={plainPreview(g.lastPreview, t) || t(`${g.scope.scope.members.length} 位成员`, `${g.scope.scope.members.length} members`)}
         timestamp={g.lastActivityAt}
         selected={isSelected}
         unread={unread.has(chatKey)}
@@ -7528,19 +7688,6 @@ export function BotChats({
     return renderChatListItem(chatKey, pinned, rowNode);
   }
 
-  function plainPreview(raw: string | null | undefined): string | undefined {
-    if (!raw) return undefined;
-    const cleaned = raw
-      .replace(/```[\s\S]*?```/g, t(' [代码] ', ' [Code] '))
-      .replace(/`([^`]+)`/g, '$1')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/__([^_]+)__/g, '$1')
-      .replace(/^#+\s+/gm, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return cleaned || undefined;
-  }
-
   function renderBotRow(b: BotDirectoryEntry, pinned: boolean) {
     const chatKey = botPinKey(b.deviceId, b.botId);
     const isSelected =
@@ -7549,7 +7696,7 @@ export function BotChats({
     const offline = !unknown && !(b.online && online);
     const activityIso = b.lastActivityAt || b.createdAt;
     const device = b.deviceName || deviceNameOf(b.deviceId);
-    const preview = plainPreview(b.lastPreview) || b.description?.trim();
+    const preview = plainPreview(b.lastPreview, t) || b.description?.trim();
     const rowNode = (
       <ConversationRow
         className="hub-bot-row"

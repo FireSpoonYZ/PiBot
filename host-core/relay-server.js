@@ -43,6 +43,8 @@ import {
   NO_LIVE_EXTENSIONS,
   LIVE_EXTENSIONS_HEADER,
   LIVE_EXTENSIONS_HEADER_WIRE,
+  normalizeLiveExtensions,
+  normalizeLiveTarget,
   parseLiveExtensionsHeader,
   formatLiveExtensionsHeader,
   intersectLiveExtensions,
@@ -57,6 +59,15 @@ const DEFAULT_PORT = 8790;
 const DEFAULT_LISTEN_HOST = '127.0.0.1';
 const MAX_CONNECTIONS = 256;
 const WS_OPEN = 1; // WebSocket.OPEN
+
+// In-process Center client live extensions: allows primary chat state lanes
+// while keeping native Google approval, browser takeover and scope directory off.
+const INTERNAL_LIVE_EXTENSIONS = normalizeLiveExtensions({
+  durableWaits: true,
+  hostSources: true,
+  centerFiles: true,
+  primaryDelta: true,
+});
 
 // Only authenticated host connections that negotiated scopeProtocol:1 may send
 // these fixed business frames; anything else closes REVOKED without routing.
@@ -645,6 +656,7 @@ export async function openRelayServer(options = {}) {
   // are never added to allConns, so heartbeat/registry scans and socket close
   // cleanup do not apply; relay close() fails every pending call explicitly.
   const internalPending = new Map(); // callId -> {resolve, reject}
+  const internalLiveWatches = new Map(); // watchId -> {watchId, client, targetDeviceId, onFrame, onEnd, closed}
   const internalClients = new Map(); // deviceId -> conn-shaped client
 
   function internalResultError(code, outcome) {
@@ -661,14 +673,51 @@ export async function openRelayServer(options = {}) {
       send(text, cb) {
         let frame = null;
         try { frame = JSON.parse(text); } catch { frame = null; }
-        const pending = frame !== null ? internalPending.get(frame.callId) : undefined;
-        if (pending !== undefined) {
-          internalPending.delete(frame.callId);
-          if (frame.ok === true) pending.resolve(frame.result);
-          else pending.reject(internalResultError(frame.code, frame.outcome));
+        let delivered = true;
+        if (frame !== null) {
+          if (frame.type === 'control-result') {
+            const pending = internalPending.get(frame.callId);
+            if (pending !== undefined) {
+              internalPending.delete(frame.callId);
+              if (frame.ok === true) pending.resolve(frame.result);
+              else pending.reject(internalResultError(frame.code, frame.outcome));
+            }
+          } else if (frame.type === 'live-frame') {
+            const watch = internalLiveWatches.get(frame.watchId);
+            if (watch !== undefined && !watch.closed) {
+              if (frame.targetDeviceId !== watch.targetDeviceId) {
+                delivered = false;
+              } else {
+                try {
+                  if (watch.onFrame(frame.frame) === false) delivered = false;
+                } catch {
+                  delivered = false;
+                }
+              }
+              if (!delivered) {
+                watch.closed = true;
+                internalLiveWatches.delete(frame.watchId);
+              }
+            }
+          } else if (frame.type === 'live-end') {
+            const watch = internalLiveWatches.get(frame.watchId);
+            if (watch !== undefined && !watch.closed) {
+              watch.closed = true;
+              internalLiveWatches.delete(frame.watchId);
+              if (frame.targetDeviceId === watch.targetDeviceId) {
+                const endFrame = frame.code === undefined
+                  ? { type: 'end', reason: frame.reason }
+                  : { type: 'end', reason: frame.reason, code: frame.code };
+                try { watch.onEnd(endFrame); } catch { /* callback must not break routing */ }
+              }
+            }
+          }
         }
         if (typeof cb === 'function') {
           try { cb(); } catch { /* delivery callback must not break routing */ }
+        }
+        if (!delivered) {
+          throw new Error('internal live consumer rejected frame');
         }
       },
       ping() {},
@@ -692,7 +741,7 @@ export async function openRelayServer(options = {}) {
         role: 'client',
         controlProtocol: 2,
         scopeProtocol: 0,
-        liveExtensions: NO_LIVE_EXTENSIONS,
+        liveExtensions: INTERNAL_LIVE_EXTENSIONS,
         helloTimer: null,
         alive: true,
         dead: false,
@@ -733,6 +782,64 @@ export async function openRelayServer(options = {}) {
     });
     placeControlCall(client, callId, targetDeviceId, normalized.method, normalized.params);
     return promise;
+  }
+
+  // In-process primary live watch: reuses routeLiveOpen/routeLiveCancel target
+  // checks, quotas, peerUsable checks, opening deadlines and extension projection.
+  function internalLive(clientDeviceId, targetDeviceId, target, handlers) {
+    if (closed) throw internalResultError('DISCONNECTED', 'not-sent');
+    if (!handlers || typeof handlers.onFrame !== 'function' || typeof handlers.onEnd !== 'function') {
+      throw invalid('internal live requires onFrame and onEnd callbacks');
+    }
+    assertId(clientDeviceId, 'clientDeviceId');
+    assertId(targetDeviceId, 'targetDeviceId');
+    const normalizedTarget = normalizeLiveTarget(target);
+    if (normalizedTarget.kind !== 'primary') {
+      throw invalid('internal live only supports primary targets');
+    }
+    let device = null;
+    try { device = registry.get(clientDeviceId); } catch { device = null; }
+    if (device === null || device.revokedAt !== null) {
+      throw internalResultError('REVOKED', 'not-sent');
+    }
+    const client = internalClient(clientDeviceId);
+    if (client.dead) {
+      throw internalResultError('DISCONNECTED', 'not-sent');
+    }
+    client.version = device.credentialVersion;
+    const watchId = randomUUID();
+    if (liveRoutes.findByClientWatch(client, watchId) || internalLiveWatches.has(watchId)) {
+      throw internalResultError('INVALID_ARGUMENT', 'not-sent');
+    }
+    const watch = {
+      watchId,
+      client,
+      targetDeviceId,
+      onFrame: handlers.onFrame,
+      onEnd: handlers.onEnd,
+      closed: false,
+    };
+    internalLiveWatches.set(watchId, watch);
+    routeLiveOpen(client, {
+      type: 'live-open',
+      watchId,
+      targetDeviceId,
+      target: normalizedTarget,
+    });
+    if (!watch.closed && !liveRoutes.findByClientWatch(client, watchId)) {
+      watch.closed = true;
+      internalLiveWatches.delete(watchId);
+      try { watch.onEnd({ type: 'end', reason: 'error', code: 'DISCONNECTED' }); } catch { /* ignore */ }
+    }
+    return {
+      watchId,
+      cancel() {
+        if (watch.closed) return;
+        watch.closed = true;
+        internalLiveWatches.delete(watchId);
+        routeLiveCancel(client, { type: 'live-cancel', watchId });
+      },
+    };
   }
 
   // ---- Module 14 live observation routing ----
@@ -896,8 +1003,7 @@ export async function openRelayServer(options = {}) {
     }, noop)) {
       // Backpressured client cannot receive the stream: cancel the host and
       // terminate rather than queue unboundedly or silently drop frames.
-      liveRoutes.remove(record.routeId);
-      if (peerUsable(record.host)) {
+      if (liveRoutes.remove(record.routeId) && peerUsable(record.host)) {
         writeFrame(record.host.ws, {
           type: 'live-cancel',
           routeId: record.routeId
@@ -1370,6 +1476,15 @@ export async function openRelayServer(options = {}) {
           pending.reject(internalResultError('DISCONNECTED', 'unconfirmed'));
         }
         internalPending.clear();
+        const activeInternalWatches = [...internalLiveWatches.values()];
+        internalLiveWatches.clear();
+        for (const watch of activeInternalWatches) {
+          if (watch.closed) continue;
+          watch.closed = true;
+          try {
+            watch.onEnd({ type: 'end', reason: 'error', code: 'DISCONNECTED' });
+          } catch { /* callback must not break relay close */ }
+        }
         for (const conn of internalClients.values()) conn.dead = true;
         internalClients.clear();
         for (const socket of upgradeSockets) {
@@ -1497,6 +1612,8 @@ export async function openRelayServer(options = {}) {
     // In-process control call: same whitelist/identity/timeouts as a
     // remote client conn. Rejects with an Error carrying {code, outcome}.
     call: internalCall,
+    // In-process primary live watch: reuses routeLiveOpen/routeLiveCancel.
+    live: internalLive,
     close
   };
 }

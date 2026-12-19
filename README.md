@@ -26,7 +26,7 @@
 ```mermaid
 flowchart LR
   subgraph Center["中心服务器 (Docker)"]
-    CW["管理后台 / API / Relay (/v1/link)"]
+    CW["网页私聊 / 管理后台 / API / Relay (/v1/link)"]
   end
 
   subgraph Win["Windows 节点"]
@@ -47,6 +47,7 @@ flowchart LR
   CW <-->|HTTPS / WSS| WH
   CW <-->|HTTPS / WSS| LH
   CW <-->|HTTPS / WSS| AH
+  Browser["浏览器"] <-->|HTTPS| CW
   WC <--> CW
   LC <--> CW
   AC <--> CW
@@ -54,6 +55,7 @@ flowchart LR
 
 ### 核心特性
 
+- **[网页私聊](#在浏览器中继续私聊)。** 登录中心网站即可接着电脑或手机上的对话聊天。浏览器无需安装客户端或配对，任务仍在 Bot 所在设备上执行。
 - **本地工具与隐私边界。** 每台设备的 Bot 绑定本地真实工作目录，内置固定版本的 `rg` / `fd` 搜索与运行时环境，设备令牌和模型凭据由系统加密存储或私有权限文件保护。
 - **后台常驻执行。** 桌面端关闭窗口不中断已受理任务（Linux 基于 `systemd --user` + `linger`，Windows 基于受保护的登录自启动任务，macOS 基于用户 LaunchAgent）。Android 在独立进程运行 UI，由前台服务托管 Node Mobile 子进程。
 - **Bot 看板与跨机群聊。** 桌面与移动端共用「Bot 看板」，汇总所有设备的*需要你（待确认或其他执行失败）*、*工作中*、*待查看*与*空闲*状态。因 Host 停止而中断回复的 Bot，在无待确认事项或排队任务时归入空闲，卡片仍显示中断原因。支持跨设备 Room 群聊协同与 Bot 私聊审阅。
@@ -62,6 +64,16 @@ flowchart LR
 - **原生剪贴板同步（集成中）。** 基于 Center `/v1/link` 隔离中继与端到端加密（XChaCha20-Poly1305）的跨设备纯文本（≤ 64 KiB）实时同步，采用「一次入组 + 单设备开关」，不保存历史、不同步文件、不接入 Bot 或 MCP。 [剪贴板同步说明](docs/clipboard-sync.md)
 
 ---
+
+## 在浏览器中继续私聊
+
+用新版浏览器打开中心的 HTTPS 根地址，选择「口令登录」，或用已绑定的手机扫码确认。登录后默认显示「对话」。按 Bot 或设备名搜索，选中 Bot 即可读取同一份私聊历史。点列表左下角的「管理设置」进入原管理后台，点「返回聊天」即可继续。手机上先展开会话列表。
+
+- **发消息。** 可以发送文字和图片。点「添加附件」上传文件，或直接把文件拖入对话；输入 `@` 可引用已有的中心文件。支持查看流式回复、停止生成、引用消息、查看工具调用和回答问卷。
+- **断线时。** 目标 Host 需要保持在线。连接中断时可以继续写草稿，恢复后需手动发送。若不确定上次是否送达，先在「发送记录」中核对结果。草稿和发送记录仅留在当前页面内存中，刷新、关闭网页或退出后不保留；已送达的对话仍由 Host 保存。
+- **回复通知。** 点列表底部的铃铛并允许浏览器通知。网页打开但在后台或窗口失焦时，收到新回复会尝试提醒。浏览器或系统可能限制后台通知，关闭网页后没有推送。
+
+网页沿用中心管理会话，不是只读或访客入口。浏览器不运行 Host，也不提供群聊和语音输入。首次使用、还没有在线 Bot 时，请先按下文配对至少一台运行 Host 的设备。
 
 ## 首次部署并跑通一个 Bot
 
@@ -81,7 +93,7 @@ docker compose -f compose.yaml -f compose.https.yaml up -d
 docker compose -f compose.yaml -f compose.https.yaml ps
 ```
 
-已有 HTTPS 反向代理时，使用 `docker compose up -d`（或在 Ubuntu / Debian 直接执行 `sudo apt install ./PiBot-<VERSION>-center-linux-amd64.deb`），将全部路径转发到 `127.0.0.1:8080`，并为 `/v1/link` 传递 WebSocket Upgrade、为 SSE 关闭代理缓冲。 [DEB 部署与 Nginx 示例](docs/center-linux-deployment.md#使用-deb-包在-ubuntu--debian-直接部署)
+已有 HTTPS 反向代理时，使用 `docker compose up -d`（或在 Ubuntu / Debian 直接执行 `sudo apt install ./PiBot-<VERSION>-center-linux-amd64.deb`），将全部路径转发到 `127.0.0.1:8080`，并为 `/v1/link` 传递 WebSocket Upgrade、为 SSE 和网页聊天流关闭代理缓冲。 [DEB 部署与 Nginx 示例](docs/center-linux-deployment.md#使用-deb-包在-ubuntu--debian-直接部署)
 
 ### 2. 初始化中心
 
@@ -104,7 +116,7 @@ curl -fsS --max-time 10 https://center.example.com/api/health
 | macOS 13.5+（Apple Silicon） | `PiBot-<version>-macos-arm64.dmg` | 打开 DMG，把 PiBot 拖到「应用程序」。安装包未经 Apple 公证，首次打开需在「系统设置 › 隐私与安全性」中选择「仍要打开」 |
 | Android 13+（ARM64） | `PiBot-<version>-android-arm64.apk` | 在手机上安装，或在已授权设备上用 `adb install -r "./PiBot-<version>-android-arm64.apk"` 覆盖同签名应用，命令中填实际版本号 |
 
-在「中心管理 → 设备 → 配对设备」生成一次性配对码。**配对码 10 分钟内有效，关闭窗口不会作废。** 不再使用时，在设备页顶部点击「作废配对码」。使用私有 CA 时，先在设备页的「更多操作 → 私有 CA 证书」核对并保存证书，再生成配对码。
+在网页的「管理设置 → 设备 → 配对设备」生成一次性配对码。**配对码 10 分钟内有效，关闭窗口不会作废。** 不再使用时，在设备页顶部点击「作废配对码」。使用私有 CA 时，先在设备页的「更多操作 → 私有 CA 证书」核对并保存证书，再生成配对码。
 
 - **桌面端**：打开 PiBot，粘贴配对码即可连接。已配对的电脑重装客户端后会用本机 Host 身份连接；主动断开过中心时，点「用本机身份连接」。
 - **Android**：打开 PiBot，点「扫码配对 / 登录」扫描二维码，或直接粘贴配对码。首次扫码需要相机权限。
@@ -123,7 +135,7 @@ Windows 在配对后使用登录任务，Linux 使用 systemd 用户服务，mac
 
 1. 打开中心的「模型」页，配置服务商和凭据，确认服务商与目标模型已启用。
 2. 点击「切换默认模型」选择全局默认值。也可在「设备」页给 Bot 单独指定模型，并确认目标设备已应用配置。
-3. 在客户端打开一个 Bot，发送「请只回复 PIBOT_OK」。收到完整回复即验证了客户端、目标 Host、配置与模型的首轮链路。若某步失败，按层定位。 [故障定位](docs/center-linux-deployment.md#按层定位故障)
+3. 在网页点「返回聊天」，或打开已安装的客户端。选择一个在线 Bot，发送「请只回复 PIBOT_OK」。收到完整回复即验证了客户端、目标 Host、配置与模型的首轮链路。若某步失败，按层定位。 [故障定位](docs/center-linux-deployment.md#按层定位故障)
 
 Shower 是独立的图形能力。Android 在 Shizuku 管理器启动服务后，到 PiBot「设置 → 通知与后台运行 → Shizuku」授权。 [平台前置与排查](docs/shower-cross-platform.md)
 
@@ -179,7 +191,7 @@ $serial = '<已授权设备序列号>'
 
 | 目录 | 职责 |
 | --- | --- |
-| [`center-server/`](center-server/)、[`center-web/`](center-web/)、[`center-contract/`](center-contract/) | 中心服务端、管理后台前端与共享协议契约 |
+| [`center-server/`](center-server/)、[`center-web/`](center-web/)、[`center-contract/`](center-contract/) | 中心服务端、网页私聊与管理后台、共享协议契约 |
 | [`host-core/`](host-core/) | 多端通用 Host 核心、客户端 Broker、工具集、受管能力与固定 Pi SDK 集成 |
 | [`desktop/`](desktop/) | Windows / Linux / macOS Tauri 桌面客户端、`pibot-host` 启动器与 NSIS / DEB 安装包钩子 |
 | [`mobile/`](mobile/)、[`web/src/`](web/src/) | Android Tauri 外壳与多端共享 React / TypeScript 界面 |
@@ -195,7 +207,7 @@ $serial = '<已授权设备序列号>'
 | 目标 | 构建入口 |
 | --- | --- |
 | 中心镜像 | 在仓库根运行 `sh scripts/center-build.sh`，得到 `pibot-center:local`。 [部署本地镜像](docs/center-linux-deployment.md#从源码构建中心镜像) |
-| 仅中心前端 | `npm ci --prefix center-web`，随后运行 `npm run center:build`，产物在 `center-web/dist/` |
+| 仅中心前端 | 在仓库根执行 `npm ci` 和 `npm ci --prefix center-web`，随后运行 `npm run center:build`，产物在 `center-web/dist/` |
 | 桌面 NSIS / DEB / macOS | `npm ci` 和 `npm ci --prefix host-core`，随后运行 `npm run desktop:build -- --bundles nsis`、`--bundles deb` 或（Apple Silicon Mac 上）`--bundles app,dmg`。请先安装对应平台的编译依赖。 [桌面构建](desktop/README.md#构建) |
 | Android APK | 准备 JDK 21、Android Platform 36、NDK、CMake 和 Rust target，安装 npm 依赖并运行 Node Mobile 准备脚本，再执行 `:app:assembleDebug`。 [Android 完整构建命令](mobile/README.md#构建与先决条件) |
 

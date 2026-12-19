@@ -630,4 +630,5 @@ export function createCenterApi(transport: CenterTransport) {
 
 export type CenterApi = ReturnType<typeof createCenterApi>;
 
+export { t as centerText };
 export type { SetupStatus, SetupRequest };
