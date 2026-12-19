@@ -1640,7 +1640,6 @@ export function BotSchedulesScreen({
                           ...prev,
                           repeat: 'weekly',
                           weekdays: [1, 2, 3, 4, 5],
-                          deleteAfterRun: false,
                         }));
                       } else if (val === 'weekends-sat-sun') {
                         setScheduleCustomWeekdays(false);
@@ -1648,7 +1647,6 @@ export function BotSchedulesScreen({
                           ...prev,
                           repeat: 'weekly',
                           weekdays: [6, 7],
-                          deleteAfterRun: false,
                         }));
                       } else if (val === 'weekly') {
                         setScheduleCustomWeekdays(true);
@@ -1656,16 +1654,10 @@ export function BotSchedulesScreen({
                           ...prev,
                           repeat: 'weekly',
                           weekdays: prev.weekdays.length > 0 ? prev.weekdays : [1],
-                          deleteAfterRun: false,
                         }));
                       } else {
                         setScheduleCustomWeekdays(false);
-                        const mode = val as BotScheduleDraft['repeat'];
-                        setScheduleDraft(prev => ({
-                          ...prev,
-                          repeat: mode,
-                          deleteAfterRun: mode === 'once' ? prev.deleteAfterRun : false,
-                        }));
+                        setScheduleDraft(prev => ({ ...prev, repeat: val as BotScheduleDraft['repeat'] }));
                       }
                     }}
                   >
@@ -1786,7 +1778,7 @@ export function BotSchedulesScreen({
             </ReservedSlot>
           </div>
 
-          {/* Reminder & Lifecycle Section */}
+          {/* Reminder Section */}
           <div className="grok-field-section">
             <h3 className="grok-section-label">{t('执行选项', 'Run options')}</h3>
             <section className="grok-card-group">
@@ -1811,17 +1803,6 @@ export function BotSchedulesScreen({
                     checked={scheduleDraft.vibrate}
                     onCheckedChange={checked => setScheduleDraft(prev => ({ ...prev, vibrate: checked }))}
                     aria-label={t('震动提醒', 'Vibrate')}
-                  />
-                </div>
-              )}
-
-              {scheduleDraft.repeat === 'once' && (
-                <div className="grok-card-row no-active">
-                  <span className="grok-row-label">{t('触发后自动删除任务', 'Delete After Run')}</span>
-                  <Switch
-                    checked={scheduleDraft.deleteAfterRun}
-                    onCheckedChange={checked => setScheduleDraft(prev => ({ ...prev, deleteAfterRun: checked }))}
-                    aria-label={t('触发后自动删除任务', 'Delete After Run')}
                   />
                 </div>
               )}

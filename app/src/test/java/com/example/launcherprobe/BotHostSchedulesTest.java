@@ -353,6 +353,49 @@ public class BotHostSchedulesTest {
         assertEquals("queued", runs.getJSONObject(2).getString("status"));
     }
 
+    private String plannedStepKind() throws Exception {
+        Class<?> connClass = Class.forName("com.example.launcherprobe.BotHostSchedules$Connection");
+        Constructor<?> ctor = connClass.getDeclaredConstructor(BotHostManager.class, BotHostProcess.class, String.class);
+        ctor.setAccessible(true);
+        Object step = call("planStepLocked", new Class<?>[] {connClass}, ctor.newInstance(null, null, "device-a"));
+        if (step == null) return null;
+        Field inflight = step.getClass().getDeclaredField("inflight");
+        inflight.setAccessible(true);
+        Field kind = inflight.getType().getDeclaredField("kind");
+        kind.setAccessible(true);
+        return (String) kind.get(inflight.get(step));
+    }
+
+    @Test public void onceIsRemovedBeforeAdmissionButItsSnapshotCanStillBeSubmitted() throws Exception {
+        JSONObject once = run().put("id", "schedule-a").put("revision", 1).put("repeat", "once")
+                .put("enabled", true).put("nextRunAt", 1L).put("deleteAfterRun", false);
+        JSONObject paused = new JSONObject(once.toString()).put("id", "paused").put("enabled", false);
+        JSONObject serialized = new JSONObject().put("version", 1).put("runs", new JSONArray())
+                .put("tasks", new JSONArray().put(once).put(paused));
+        Object state = call("parseState", new Class<?>[] {String.class}, serialized.toString());
+        Class<?> stateClass = state.getClass();
+        call("dispatchDueLocked", new Class<?>[] {stateClass, boolean.class}, state, false);
+        SQLiteDatabase db = (SQLiteDatabase) call("db", new Class<?>[0]);
+        Class<?>[] saveTypes = {SQLiteDatabase.class, stateClass};
+        call("save", saveTypes, db, state);
+        JSONArray tasks = schedules.applyUi("device-a", "bot-a", "primary-a", new JSONObject().put("action", "list"))
+                .get().getJSONArray("tasks");
+        assertEquals(1, tasks.length());
+        assertEquals("paused", tasks.getJSONObject(0).getString("id"));
+        assertEquals("getScheduleFence", plannedStepKind());
+
+        Field runsField = stateClass.getDeclaredField("runs");
+        runsField.setAccessible(true);
+        JSONObject snapshot = ((JSONArray) runsField.get(state)).getJSONObject(0);
+        apply(snapshot, "getScheduleFence", envelope(fence(7)));
+        assertTrue(pending(snapshot).getJSONObject("input").getString("text").contains("original occurrence"));
+        call("save", saveTypes, db, state);
+        assertEquals("getSubmission", plannedStepKind());
+        apply(snapshot, "getSubmission", envelope(JSONObject.NULL));
+        call("save", saveTypes, db, state);
+        assertEquals("submit", plannedStepKind());
+    }
+
     @Test public void planStepLockedClosesArmedRunOfDeletedTaskAfterMissingLookup() throws Exception {
         JSONObject armedRun = armed().put("status", "unconfirmed").put("submitted", true);
         JSONObject serialized = new JSONObject().put("version", 1).put("tasks", new JSONArray())
@@ -362,27 +405,13 @@ public class BotHostSchedulesTest {
         Object state = call("parseState", new Class<?>[] {String.class}, serialized.toString());
         call("save", new Class<?>[] {SQLiteDatabase.class, stateClass}, db, state);
 
-        Class<?> connClass = Class.forName("com.example.launcherprobe.BotHostSchedules$Connection");
-        Constructor<?> connCtor = connClass.getDeclaredConstructor(
-                BotHostManager.class, BotHostProcess.class, String.class);
-        connCtor.setAccessible(true);
-        Object conn = connCtor.newInstance(null, null, "device-a");
-
         // Before an authoritative missing lookup, still reconcile with getSubmission first.
-        Object firstStep = call("planStepLocked", new Class<?>[] {connClass}, conn);
-        assertNotNull(firstStep);
-        Field inflightField = firstStep.getClass().getDeclaredField("inflight");
-        inflightField.setAccessible(true);
-        Object inflight = inflightField.get(firstStep);
-        Field kindField = inflight.getClass().getDeclaredField("kind");
-        kindField.setAccessible(true);
-        assertEquals("getSubmission", kindField.get(inflight));
+        assertEquals("getSubmission", plannedStepKind());
 
         // Once missing is proven, deleted task closes as skipped_offline rather than submitting.
         apply(armedRun, "getSubmission", envelope(JSONObject.NULL));
         assertTrue(mayRetry(armedRun));
-        Object secondStep = call("planStepLocked", new Class<?>[] {connClass}, conn);
-        assertNull(secondStep);
+        assertNull(plannedStepKind());
 
         Object loaded = call("load", new Class<?>[] {SQLiteDatabase.class}, db);
         Field runsField = stateClass.getDeclaredField("runs");

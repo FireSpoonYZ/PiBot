@@ -244,7 +244,7 @@ final class BotHostSchedules {
             try {
                 inTx(db -> {
                     State st = load(db);
-                    markMissedLocked(st);
+                    dispatchDueLocked(st, true);
                     save(db, st);
                     scheduleAlarmsLocked(st);
                     save(db, st);
@@ -566,6 +566,10 @@ final class BotHostSchedules {
             Iterator<String> keys = input.keys();
             while (keys.hasNext()) {
                 String key = keys.next();
+                if ("deleteAfterRun".equals(key)) {
+                    strictBoolean(input, key, false);
+                    continue;
+                }
                 if ("action".equals(key) || "id".equals(key) || "revision".equals(key)) continue;
                 merged.put(key, input.get(key));
             }
@@ -812,15 +816,7 @@ final class BotHostSchedules {
         try {
             inTx(db -> {
                 State st = load(db);
-                long now = System.currentTimeMillis();
-                ZoneId zone = ZoneId.systemDefault();
-                for (int i = 0; i < st.tasks.length(); i++) {
-                    JSONObject task = st.tasks.getJSONObject(i);
-                    if (!task.optBoolean("enabled", true)) continue;
-                    long due = task.optLong("nextRunAt");
-                    if (due <= 0 || due > now) continue;
-                    dispatchOccurrence(st, task, due, now, zone);
-                }
+                dispatchDueLocked(st, false);
                 save(db, st);
                 scheduleAlarmsLocked(st);
                 save(db, st);
@@ -832,29 +828,8 @@ final class BotHostSchedules {
         drive(c);
     }
 
-    /** 到期 occurrence：持久化带不可变快照的 run 并推进 nextRunAt（once 禁用）。 */
-    private void dispatchOccurrence(State st, JSONObject task, long due, long now, ZoneId zone)
-            throws JSONException {
-        String taskId = task.optString("id");
-        long revision = task.optLong("revision");
-        JSONObject run = newRun(taskId, task, due, revision);
-        if (activeRunCount(st) >= MAX_ACTIVE_RUNS) {
-            run.put("status", "skipped_capacity").put("reason", "capacity")
-                    .put("finishedAt", now).put("submitted", true);
-        } else {
-            run.put("status", "dispatching").put("submitted", false);
-        }
-        st.runs.put(run);
-        trimRuns(st);
-        if ("once".equals(task.optString("repeat"))) {
-            task.put("enabled", false).put("nextRunAt", 0L);
-        } else {
-            task.put("nextRunAt", nextAfter(task, now, zone));
-        }
-    }
-
-    /** bind 对账：已过期 occurrence 记 skipped_offline 并推进重复规则；不补执行。 */
-    private void markMissedLocked(State st) throws JSONException {
+    /** 快照与单次定义的移除在同一事务提交；离线错过只记跳过，不补执行。 */
+    private void dispatchDueLocked(State st, boolean offline) throws JSONException {
         long now = System.currentTimeMillis();
         ZoneId zone = ZoneId.systemDefault();
         for (int i = 0; i < st.tasks.length(); i++) {
@@ -863,12 +838,19 @@ final class BotHostSchedules {
             long due = task.optLong("nextRunAt");
             if (due <= 0 || due > now) continue;
             JSONObject run = newRun(task.optString("id"), task, due, task.optLong("revision"));
-            run.put("status", "skipped_offline").put("reason", "offline")
-                    .put("finishedAt", now).put("submitted", true);
+            if (offline || activeRunCount(st) >= MAX_ACTIVE_RUNS) {
+                run.put("status", offline ? "skipped_offline" : "skipped_capacity")
+                        .put("reason", offline ? "offline" : "capacity")
+                        .put("finishedAt", now).put("submitted", true);
+            } else {
+                run.put("status", "dispatching").put("submitted", false);
+            }
             st.runs.put(run);
             trimRuns(st);
             if ("once".equals(task.optString("repeat"))) {
-                task.put("enabled", false).put("nextRunAt", 0L);
+                run.put("consumedOnce", true);
+                st.tasks.remove(i);
+                i--;
             } else {
                 task.put("nextRunAt", nextAfter(task, now, zone));
             }
@@ -890,7 +872,7 @@ final class BotHostSchedules {
             inTx(db -> {
                 State st = load(db);
                 neutralizeNeverAttempted(st);
-                markMissedLocked(st);
+                dispatchDueLocked(st, true);
                 save(db, st);
                 scheduleAlarmsLocked(st);
                 save(db, st);
@@ -942,7 +924,11 @@ final class BotHostSchedules {
         }
     }
 
-    /** 事务内规划：round-robin 扫描；定义已删且从未尝试的 run 在同一事务内闭环。 */
+    private static boolean taskDeleted(State st, JSONObject run) {
+        return !Boolean.TRUE.equals(run.opt("consumedOnce")) && findTask(st, run.optString("taskId")) == null;
+    }
+
+    /** 事务内规划：round-robin 扫描；手动删除的定义不再补交。 */
     private Step planStepLocked(Connection c) {
         try {
             return inTx(db -> {
@@ -959,7 +945,7 @@ final class BotHostSchedules {
                     String runId = run.optString("id");
                     if (ACTIVE_RUNS.contains(status) && pendingHandoff(run) != null) {
                         boolean retry = missingRunIds.contains(runId);
-                        if (retry && findTask(st, run.optString("taskId")) == null) {
+                        if (retry && taskDeleted(st, run)) {
                             // 查询已证实 Host 未受理且定义已删：闭环跳过，不再补交。
                             run.put("status", "skipped_offline").put("reason", "task_deleted")
                                     .put("finishedAt", System.currentTimeMillis()).put("submitted", true);
@@ -981,7 +967,7 @@ final class BotHostSchedules {
                             }
                             continue;
                         }
-                        if (findTask(st, run.optString("taskId")) == null) {
+                        if (taskDeleted(st, run)) {
                             // 定义已删且从未尝试发送：按离线错过终态闭环，不发送。
                             run.put("status", "skipped_offline").put("reason", "task_deleted")
                                     .put("finishedAt", System.currentTimeMillis()).put("submitted", true);
@@ -1093,7 +1079,6 @@ final class BotHostSchedules {
             inflight = null;
             if (conn != step.inflight.connection) return; // 换代：旧 settle 直接返回，新代 reconcile 负责驱动
         }
-        final boolean[] deletedRef = {false};
         final boolean[] vibrateRef = {false};
         final boolean[] handoffReadyRef = {false};
         String status = null;
@@ -1116,8 +1101,6 @@ final class BotHostSchedules {
                         || ("getSubmission".equals(step.inflight.kind) && missingRunIds.contains(step.inflight.runId));
                 if ("done".equals(run.optString("status"))) {
                     vibrateRef[0] = run.optBoolean("vibrate", false);
-                    deletedRef[0] = finishDoneLocked(st, run); // 终态先持久化
-                    save(db, st);
                 }
                 return run.optString("status");
             });
@@ -1133,18 +1116,6 @@ final class BotHostSchedules {
         }
         if (stillCurrent) {
             vibrateShort();
-        }
-        if (deletedRef[0]) {
-            try {
-                inTx(db -> {
-                    State st = load(db);
-                    scheduleAlarmsLocked(st); // 删除引起闹钟重算
-                    save(db, st);
-                    return null;
-                });
-            } catch (Throwable failure) {
-                log("reschedule-after-delete-failed");
-            }
         }
         if (status != null && ACTIVE_RUNS.contains(status) && !handoffReadyRef[0]) {
             scheduleRetry(step.inflight.connection);
@@ -1287,23 +1258,6 @@ final class BotHostSchedules {
             run.put("status", status);
         }
         run.put("submitted", true).put("updatedAt", now);
-    }
-
-    /** done 终态处理（事务内）：仅当现定义 owner/revision 匹配 run 快照才 deleteAfterRun；振动由 settle 在 commit 后执行。 */
-    private boolean finishDoneLocked(State st, JSONObject run) throws JSONException {
-        boolean deleted = false;
-        JSONObject task = findTask(st, run.optString("taskId"));
-        if (task != null && task.optLong("revision") == run.optLong("revision")
-                && ownerEq(task, run)) {
-            if (run.optBoolean("deleteAfterRun", false)) {
-                int index = indexOfTask(st, null, run.optString("taskId"));
-                if (index >= 0) {
-                    st.tasks.remove(index);
-                    deleted = true;
-                }
-            }
-        }
-        return deleted;
     }
 
     private static Throwable unwrap(Throwable t) {
@@ -1589,7 +1543,7 @@ final class BotHostSchedules {
             if (input.has("monthDay")) copyField(input, task, "monthDay");
             task.put("alarmMode", strictEnum(input, "alarmMode", "alarmClock", "exact", "alarmClock"));
             task.put("vibrate", strictBoolean(input, "vibrate", false));
-            task.put("deleteAfterRun", strictBoolean(input, "deleteAfterRun", false));
+            strictBoolean(input, "deleteAfterRun", false); // 兼容旧客户端，但不再保存此选项。
             validateTaskFields(task);
             task.put("nextRunAt", nextAfter(task, now, zone));
             return task;
@@ -1647,8 +1601,6 @@ final class BotHostSchedules {
         }
         Object vibrateRaw = task.opt("vibrate");
         if (vibrateRaw != null && !(vibrateRaw instanceof Boolean)) throw new IllegalArgumentException("vibrate 必须是布尔值");
-        Object deleteRaw = task.opt("deleteAfterRun");
-        if (deleteRaw != null && !(deleteRaw instanceof Boolean)) throw new IllegalArgumentException("deleteAfterRun 必须是布尔值");
         if (task.has("weekday")) {
             Object raw = task.opt("weekday");
             if (!(raw instanceof Number) || ((Number) raw).doubleValue() != ((Number) raw).intValue()) {
@@ -1713,11 +1665,6 @@ final class BotHostSchedules {
                 && owner.conversationId.equals(stored.optString("conversationId"));
     }
 
-    private static boolean ownerEq(JSONObject a, JSONObject b) {
-        return ownerMatches(a, new Owner(ownerOf(b).optString("deviceId"),
-                ownerOf(b).optString("botId"), ownerOf(b).optString("conversationId")));
-    }
-
     private static String ownerBotId(JSONObject value) {
         return ownerOf(value).optString("botId");
     }
@@ -1734,11 +1681,10 @@ final class BotHostSchedules {
             run.put("revision", revision);
             run.put("occurrence", occurrence);
             run.put("requestId", stableRequestId(taskId, revision, occurrence));
-            // 不可变 occurrence 快照：提交/振动/删除不依赖后续编辑的 live 定义。
+            // 提交和振动都使用快照，单次任务触发后不再有定义。
             run.put("prompt", task.optString("prompt"));
             run.put("skills", task.has("skills") ? new JSONArray(task.getJSONArray("skills").toString()) : new JSONArray());
             run.put("vibrate", task.optBoolean("vibrate", false));
-            run.put("deleteAfterRun", task.optBoolean("deleteAfterRun", false));
             JSONObject owner = new JSONObject();
             JSONObject taskOwner = ownerOf(task);
             owner.put("deviceId", taskOwner.optString("deviceId"));
@@ -1843,7 +1789,7 @@ final class BotHostSchedules {
         JSONObject dto = new JSONObject();
         dto.put("skills", task.has("skills") ? task.getJSONArray("skills") : new JSONArray());
         String[] keys = {"id", "revision", "enabled", "title", "prompt", "skills", "repeat", "time", "date",
-                "weekday", "weekdays", "monthDay", "alarmMode", "vibrate", "deleteAfterRun", "nextRunAt", "sourceTaskId",
+                "weekday", "weekdays", "monthDay", "alarmMode", "vibrate", "nextRunAt", "sourceTaskId",
                 "createdAt", "updatedAt"};
         for (String key : keys) {
             if (task.has(key)) dto.put(key, task.get(key));

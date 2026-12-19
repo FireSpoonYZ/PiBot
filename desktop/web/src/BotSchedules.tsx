@@ -14,6 +14,7 @@ import {
   buildScheduleSaveAction,
   loadScheduleEditDetail,
   parseScheduleTaskDetail,
+  scheduleOnceRefresh,
   scheduleRuleFields, scheduleValidationMessage, type ScheduleDraftValidationIssue,
 } from '../../../web/src/scheduleEditing.ts';
 import { useText } from '../../../web/src/ui';
@@ -61,7 +62,7 @@ const REPEAT_PRESETS: ReadonlyArray<{ value: string; zh: string; en: string; wee
 function formatRepeatLabel(task: ScheduleTaskItem, t: TextFn): string {
   switch (task.repeat) {
     case 'once':
-      return task.deleteAfterRun ? t('单次执行后删除', 'Once, then delete') : t('单次执行', 'Once');
+      return t('单次执行', 'Once');
     case 'daily':
       return t('每天', 'Every day');
     case 'statutoryWorkday':
@@ -175,7 +176,6 @@ export function BotSchedules({
     monthDay: 1,
     alarmMode: 'exact',
     vibrate: false,
-    deleteAfterRun: false,
   });
 
   // BotSettingsSession is already keyed by profile, transport, target device and bot.
@@ -234,6 +234,11 @@ export function BotSchedules({
   }, [loadSchedules]);
 
   useEffect(() => {
+    if (!online || !hostClock || editing) return;
+    return scheduleOnceRefresh(tasks, hostClock, loadSchedules);
+  }, [online, hostClock, editing, tasks, loadSchedules]);
+
+  useEffect(() => {
     if (!editing || !hostClock || !online) return;
     setPreviewSample(Date.now());
     const timer = setInterval(() => setPreviewSample(Date.now()), 15_000);
@@ -258,22 +263,17 @@ export function BotSchedules({
     const preset = REPEAT_PRESETS.find((o) => o.value === val);
     if (preset?.weekdays) {
       setCustomWeekdays(false);
-      setDraft((prev) => ({ ...prev, repeat: 'weekly', weekdays: preset.weekdays!, deleteAfterRun: false }));
+      setDraft((prev) => ({ ...prev, repeat: 'weekly', weekdays: preset.weekdays! }));
     } else if (val === 'weekly') {
       setCustomWeekdays(true);
       setDraft((prev) => ({
         ...prev,
         repeat: 'weekly',
         weekdays: prev.weekdays.length > 0 ? prev.weekdays : [1],
-        deleteAfterRun: false,
       }));
     } else {
       setCustomWeekdays(false);
-      setDraft((prev) => ({
-        ...prev,
-        repeat: val as ScheduleRepeat,
-        deleteAfterRun: val === 'once' ? prev.deleteAfterRun : false,
-      }));
+      setDraft((prev) => ({ ...prev, repeat: val as ScheduleRepeat }));
     }
   }
 
@@ -303,7 +303,6 @@ export function BotSchedules({
       monthDay: 1,
       alarmMode: hostPlatform === 'android' ? 'alarmClock' : 'exact',
       vibrate: showReminders,
-      deleteAfterRun: false,
     });
     setEditBaseline(null);
     setCustomWeekdays(false);
@@ -691,54 +690,38 @@ export function BotSchedules({
             </div>
           </div>
 
-          {showReminders || draft.repeat === 'once' ? (
+          {showReminders ? (
             <details className="bot-sched-disclosure">
               <summary>
                 <ChevronRight size={13} className="bot-sched-disclosure-chevron" aria-hidden="true" />
                 <span>
                   {t('更多安排', 'More options')}
-                  {showReminders && draft.alarmMode === 'alarmClock' ? t(' · 系统闹钟', ' · Android alarm') : null}
-                  {draft.repeat === 'once' && draft.deleteAfterRun ? t(' · 执行后删除', ' · Delete after running') : null}
+                  {draft.alarmMode === 'alarmClock' ? t(' · 系统闹钟', ' · Android alarm') : null}
                 </span>
               </summary>
               <div className="bot-sched-group bot-sched-disclosure-body">
-                {showReminders ? (
-                  <>
-                    <div className="bot-sched-row">
-                      <span className="bot-sched-row-label">{t('使用 Android 系统闹钟', 'Use Android alarm clock')}</span>
-                      <Switch
-                        checked={draft.alarmMode === 'alarmClock'}
-                        aria-label={t('使用 Android 系统闹钟', 'Use Android alarm clock')}
-                        disabled={busy}
-                        onCheckedChange={() =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            alarmMode: prev.alarmMode === 'alarmClock' ? 'exact' : 'alarmClock',
-                          }))
-                        }
-                      />
-                    </div>
-                    {draft.alarmMode === 'alarmClock' ? (
-                      <div className="bot-sched-row">
-                        <span className="bot-sched-row-label">{t('任务完成时震动（设备支持时）', 'Vibrate when finished (if supported)')}</span>
-                        <Switch
-                          checked={draft.vibrate}
-                          aria-label={t('任务完成时震动（设备支持时）', 'Vibrate when finished (if supported)')}
-                          disabled={busy}
-                          onCheckedChange={() => setDraft((prev) => ({ ...prev, vibrate: !prev.vibrate }))}
-                        />
-                      </div>
-                    ) : null}
-                  </>
-                ) : null}
-                {draft.repeat === 'once' ? (
+                <div className="bot-sched-row">
+                  <span className="bot-sched-row-label">{t('使用 Android 系统闹钟', 'Use Android alarm clock')}</span>
+                  <Switch
+                    checked={draft.alarmMode === 'alarmClock'}
+                    aria-label={t('使用 Android 系统闹钟', 'Use Android alarm clock')}
+                    disabled={busy}
+                    onCheckedChange={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        alarmMode: prev.alarmMode === 'alarmClock' ? 'exact' : 'alarmClock',
+                      }))
+                    }
+                  />
+                </div>
+                {draft.alarmMode === 'alarmClock' ? (
                   <div className="bot-sched-row">
-                    <span className="bot-sched-row-label">{t('触发后自动删除任务', 'Delete automatically after running')}</span>
+                    <span className="bot-sched-row-label">{t('任务完成时震动（设备支持时）', 'Vibrate when finished (if supported)')}</span>
                     <Switch
-                      checked={draft.deleteAfterRun}
-                      aria-label={t('触发后自动删除任务', 'Delete automatically after running')}
+                      checked={draft.vibrate}
+                      aria-label={t('任务完成时震动（设备支持时）', 'Vibrate when finished (if supported)')}
                       disabled={busy}
-                      onCheckedChange={() => setDraft((prev) => ({ ...prev, deleteAfterRun: !prev.deleteAfterRun }))}
+                      onCheckedChange={() => setDraft((prev) => ({ ...prev, vibrate: !prev.vibrate }))}
                     />
                   </div>
                 ) : null}

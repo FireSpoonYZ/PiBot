@@ -151,6 +151,9 @@ test('schedule-protocol and remote-control-protocol validate scheduleTask calls 
   assert.equal(validCreate.params.botId, 'bot-alpha');
   assert.equal(validCreate.params.input.action, 'create');
   assert.equal(validCreate.params.input.date, '2028-01-01');
+  const legacy = { ...validCreate.params.input, deleteAfterRun: false };
+  assert.deepEqual(normalizeScheduleTaskInput(legacy), validCreate.params.input);
+  assert.throws(() => normalizeScheduleTaskInput({ ...legacy, deleteAfterRun: 'false' }), { code: 'INVALID_ARGUMENT' });
 
   assert.throws(
     () =>
@@ -289,6 +292,10 @@ test('createScheduleManager (Node SQLite): multi-bot CRUD, CAS, and durable one-
     await assert.rejects(() => schedules.execute(primaryBot, { ...dated, date: '2026-01-01' }), /已过/);
     const missed = await schedules.execute(primaryBot, { ...dated, date: '2028-02-28' });
     const created = await schedules.execute(primaryBot, dated);
+    const paused = await schedules.execute(primaryBot, { ...dated, title: '手动暂停' });
+    await schedules.execute(primaryBot, {
+      action: 'setEnabled', id: paused.task.id, revision: paused.task.revision, enabled: false,
+    });
     const due = epochMs(created.timeZone, 2028, 2, 29, 20, 0);
     assert.equal(created.task.nextRunAt, due);
 
@@ -304,7 +311,7 @@ test('createScheduleManager (Node SQLite): multi-bot CRUD, CAS, and durable one-
     schedules.start();
     const restored = await schedules.execute(primaryBot, { action: 'list' });
     assert.equal(restored.tasks.find(task => task.id === created.task.id).date, dated.date);
-    assert.equal(restored.tasks.find(task => task.id === missed.task.id).latestRun.status, 'skipped_offline');
+    assert.ok(!restored.tasks.some(task => task.id === missed.task.id));
     t.mock.timers.tick(999);
     assert.equal(submitted.length, 0);
     t.mock.timers.tick(1);
@@ -312,13 +319,11 @@ test('createScheduleManager (Node SQLite): multi-bot CRUD, CAS, and durable one-
     assert.equal(submitted[0].botId, primaryBot.botId);
 
     const afterRun = await schedules.execute(primaryBot, { action: 'list' });
-    const executed = afterRun.tasks.find(task => task.id === created.task.id);
-    assert.equal(executed.latestRun.occurrence, due);
-    assert.equal(executed.enabled, false);
-    assert.equal(executed.nextRunAt, 0);
+    assert.deepEqual(afterRun.tasks.map(task => task.id), [paused.task.id]);
+    assert.equal(afterRun.tasks[0].enabled, false);
     await assert.rejects(() => schedules.execute(primaryBot, {
-      action: 'setEnabled', id: executed.id, revision: executed.revision, enabled: true,
-    }), /已过/);
+      action: 'get', id: created.task.id,
+    }), { code: 'NOT_FOUND' });
     t.mock.timers.tick(24 * 60 * 60 * 1_000);
     assert.equal(submitted.length, 1);
   } finally {
@@ -406,6 +411,7 @@ test('schedule_task tool: works for non-primary Bot, room/dm contexts, and cross
       schedules,
       collaboration,
     });
+    assert.ok(!Object.hasOwn(scheduleTool.parameters.properties, 'deleteAfterRun'));
 
     // 1. Non-primary Bot (secondBot) creates its own task in primary chat (conversationId=101)
     const res1 = await scheduleTool.execute(

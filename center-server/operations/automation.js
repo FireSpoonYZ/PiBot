@@ -46,7 +46,6 @@ const SCHEDULE_MUTABLE_KEYS = [
   'monthDay',
   'alarmMode',
   'vibrate',
-  'deleteAfterRun',
 ];
 const SCHEDULE_CREATE_FIELDS = new Set(['deviceId', 'botId', ...SCHEDULE_MUTABLE_KEYS]);
 const SCHEDULE_UPDATE_FIELDS = new Set(['deviceId', 'botId', 'id', 'revision', ...SCHEDULE_MUTABLE_KEYS]);
