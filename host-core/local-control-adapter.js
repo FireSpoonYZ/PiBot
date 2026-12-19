@@ -241,6 +241,7 @@ const METHOD_HANDLERS = new Map([
   ['listBots', (control, params, signal) => control.listBots({ signal })],
   ['createBot', (control, params, signal) => control.createBot(params, { signal })],
   ['updateBotProfile', (control, params, signal) => control.updateBotProfile(params, { signal })],
+  ['setBotComputerUseMode', (control, params, signal) => control.setBotComputerUseMode(params, { signal })],
   ['setPrimaryBot', (control, params, signal) => control.setPrimaryBot(params.botId, { signal })],
   ['archiveBot', (control, params, signal) => control.archiveBot(params.botId, { signal })],
   ['unarchiveBot', (control, params, signal) => control.unarchiveBot(params.botId, { signal })],

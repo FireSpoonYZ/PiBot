@@ -79,19 +79,21 @@ Wayland 下窗口位置由合成器控制，支持情况取决于桌面环境；
 
 ## 各平台的当前差异
 
+「Bot 设置 → 工具扩展 → 电脑操控」按目标设备上的 Bot 保存。Windows 和 Linux 默认使用 Shower。选择 Native 并确认后，该 Bot 通过 CUA 操作当前桌面。用户和多个 Bot 能同时操作同一个窗口，可能互相干扰。失败不重试、不切换环境；「虚拟桌面」预览始终只显示 Shower。详见 [CUA 模式和授权](../docs/shower-cross-platform.md#built-in-cua)。
+
 **Linux** 使用 DEB 中的 `/usr/bin/pibot-host` 和 systemd 用户单元，首次配置固定实际 Host home 与 XDG 配置目录，启用 linger。配置文件和服务在用户身份下使用；受限 root helper 只登记调用用户的 UID、Host home 与 XDG 路径，供包升级找到正确目标。
 
 覆盖安装前，DEB 的 preinst 保存用户服务启用和运行状态，再停止服务。安装后为已登记且已配置的 Host 启用并启动用户服务。失败时保留修复依据。安装回退使用原状态快照。卸载移除产品服务，保留用户业务数据与 linger。非默认 `XDG_CONFIG_HOME` 按实际目录登记。 [升级行为](../docs/releasing.md#桌面覆盖升级身份)
 
 **Windows** 当前仍复用受保护的登录任务与原用户 Host home，设置页明确显示“登录后自动运行”。`perMachine` 安装目录、固定 native helper、原所有者和虚拟屏凭据校验保留。SCM、专用虚拟服务账户、跨账户 UAC 与用户会话代理仍在[未完成清单](../docs/open-source-release-progress.md)，当前不能在无人登录时启动 Host。
 
-Windows 图形能力只在所属用户交互会话中使用。Host 核心启动不再主动等待 Shower 授权；图形能力在实际需要时申请。设置页保留显式虚拟屏凭据配置。
+Windows 图形能力只在所属用户交互会话中使用。Host 启动仍会准备 Windows Shower 子会话授权，设置页保留虚拟屏凭据配置。Native 操作本身不创建或连接 RDP 子会话。
 
 **macOS** 使用 `PiBot.app/Contents/MacOS/pibot-host` 和用户 LaunchAgent `~/Library/LaunchAgents/io.github.firespoonyz.pibot.host.plist`（`gui/<uid>` 域）。与 Windows 相同，Host 只在用户登录后运行，设置页显示“登录后自动运行”。supervisor 异常退出后由 launchd 按 10 秒节流重启。停止服务时 supervisor 以 0 退出，同时卸载本次会话中的登录项任务，避免启动失败的 Host 被反复拉起；下次启动服务或重新登录时再加载。只有 launchd 确认任务已不在（`launchctl print` 返回“无此服务”），停止才算成功并在结果中带 `launchdLoaded: false`；卸载被拒绝、任务仍在或状态无法查询时，停止返回 `STOP_FAILED`。自启动开关只决定下次登录是否加载登录项，不停止正在运行的 Host。启动服务时，已登记且有效的登录项经 launchd（`bootstrap`/`kickstart`）运行；没有有效登录项，或 launchd 拒绝启动（例如在「系统设置 › 通用 › 登录项」中关闭了 PiBot 的后台运行）时，直接启动启动器并在结果中附带提示。
 
 登录项记录 App 的实际路径。移动或替换 `PiBot.app` 后，设置页提示需要重新启用，点击后按新位置重写并重新加载登录项，原本运行的 Host 从新位置继续运行。从 Gatekeeper 的临时随机位置（App Translocation）运行时拒绝登记，需先把 App 拖到「应用程序」再打开。
 
-macOS 暂不提供 Shower 虚拟屏与 Cua 桌面工具：Host 不注册这些工具，界面也不显示虚拟屏入口。安装包只做 ad-hoc 签名、未经 Apple 公证，首次打开需在「系统设置 › 隐私与安全性」中选择“仍要打开”。每次更新的 ad-hoc 签名不同，Host 访问「文稿」「桌面」等受保护目录的系统授权在更新后可能需要重新允许；Host 自身数据位于 Application Support，不受影响。
+macOS 无 Shower 虚拟屏，默认关闭电脑操控。Native 由用户在各 Bot 的「工具扩展 → 电脑操控」单独确认，通过 CUA 操作登录用户的桌面，辅助功能和屏幕录制权限须由用户自行授予。安装包只做 ad-hoc 签名、未经 Apple 公证，首次打开需在「系统设置 › 隐私与安全性」中选择“仍要打开”。每次更新的 ad-hoc 签名不同，Host 访问「文稿」「桌面」等受保护目录的系统授权在更新后可能需要重新允许；Host 自身数据位于 Application Support，不受影响。
 
 卸载时先在设置页「服务诊断与维护」中移除服务，再把 `PiBot.app` 移到废纸篓。Host 与客户端数据保留在下文的数据目录中，需要时手动删除。
 
@@ -191,7 +193,7 @@ npm run desktop:build -- --bundles nsis
 
 ### macOS Apple Silicon
 
-macOS 客户端为实验性发布项：CI 由独立的 [`desktop-macos.yml`](../.github/workflows/desktop-macos.yml) 在 `macos-15`（Apple Silicon）runner 上构建，失败不阻断 Windows/Linux 构建，也不阻断其他平台的发布。本机构建需要 Xcode 或 Command Line Tools；资源准备会下载固定的 Node `darwin-arm64` 与 rg/fd，并编译 `pibot-host`。macOS 不打包 Cua 驱动与 Shower 组件。
+macOS 客户端为实验性发布项：CI 由独立的 [`desktop-macos.yml`](../.github/workflows/desktop-macos.yml) 在 `macos-15`（Apple Silicon）runner 上构建，失败不阻断 Windows/Linux 构建，也不阻断其他平台的发布。本机构建需要 Xcode 或 Command Line Tools；资源准备会下载固定的 Node `darwin-arm64` 与 rg/fd，并编译 `pibot-host`。macOS 打包固定版本的 Cua 通用二进制，不打包 Shower 组件。
 
 ```sh
 npm run desktop:build -- --bundles app,dmg

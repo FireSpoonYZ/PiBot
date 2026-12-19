@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // host-core/build-cua-driver.js: prepares the built-in Cua driver
-// (cua-driver-rs) binaries for the current Windows/Linux x64 host.
+// (cua-driver-rs) binaries for the current Windows/Linux x64 or macOS arm64 host.
 //
 // It downloads the pinned upstream release archive (hash-verified, cached),
 // extracts it, checks the required file set and binary header, and atomically
@@ -127,7 +127,22 @@ async function runExec(command, args, options = {}) {
   }
 }
 
-function assertBinaryHeader(buffer, platform, label) {
+export function assertCuaBinary(buffer, platform) {
+  const label = 'Cua driver binary';
+  if (platform === 'darwin') {
+    // Official binary archives are universal; an operator build may be thin arm64.
+    const arm64 = (offset) => offset + 8 <= buffer.length &&
+      buffer.readUInt32LE(offset) === 0xfeedfacf && buffer.readUInt32LE(offset + 4) === 0x0100000c;
+    if (arm64(0)) return;
+    if (buffer.length >= 8 && buffer.readUInt32BE(0) === 0xcafebabe) {
+      const count = buffer.readUInt32BE(4);
+      for (let i = 0; i < count && 8 + (i + 1) * 20 <= buffer.length; i++) {
+        const arch = 8 + i * 20;
+        if (buffer.readUInt32BE(arch) === 0x0100000c && arm64(buffer.readUInt32BE(arch + 8))) return;
+      }
+    }
+    throw fail('Cua driver binary does not contain an arm64 Mach-O executable');
+  }
   if (platform === 'win32') {
     if (buffer.length < 2 || buffer[0] !== 0x4d || buffer[1] !== 0x5a) {
       throw fail(label + ' is not a Windows PE executable (MZ header missing)');
@@ -160,7 +175,7 @@ function currentSpec(spec) {
   const key = process.platform + '-' + process.arch;
   const target = spec.targets?.[key];
   if (!target) {
-    throw fail('unsupported cua-driver platform/arch: ' + key + ' (expected win32-x64 or linux-x64)');
+    throw fail('unsupported cua-driver platform/arch: ' + key + ' (expected win32-x64, linux-x64 or darwin-arm64)');
   }
   return { key, target };
 }
@@ -303,11 +318,7 @@ async function stageDriverTree(target, archivePath, stageDir) {
       writeFileSync(path.join(stageDir, entry), readFileSync(src));
     }
     const driverPath = path.join(stageDir, target.driverName);
-    assertBinaryHeader(
-      readFileSync(driverPath),
-      target.archiveFormat === 'zip' ? 'win32' : 'linux',
-      'cua-driver binary',
-    );
+    assertCuaBinary(readFileSync(driverPath), process.platform);
     if (target.archiveFormat !== 'zip') {
       for (const entry of target.entries) {
         if (entry === 'cua_driver_abi.h') continue;
@@ -376,7 +387,7 @@ export async function prepareCuaDriver() {
 const USAGE =
   'usage: node host-core/build-cua-driver.js\n' +
   '\n' +
-  'Prepares the pinned cua-driver-rs binaries for the current Windows/Linux x64\n' +
+  'Prepares pinned Cua binaries for Windows/Linux x64 or macOS arm64 on this\n' +
   'host into host-core/cua-driver/<platform-arch>/. Downloads and hash-verifies\n' +
   'the release archive on a cache miss, extracts it, validates the required\n' +
   'file set and binary header, then atomically installs the directory.\n';

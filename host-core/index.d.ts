@@ -41,12 +41,21 @@ import type {
   ShowerTarget,
 } from './shower-protocol.js';
 
+export type ComputerUseMode = 'shower' | 'native';
+
+export interface SetBotComputerUseModeInput {
+  botId: string;
+  mode: ComputerUseMode;
+}
+
 export interface BotRecord {
   botId: string;
   deviceId: string;
   role: string;
   description: string;
   cwd: string;
+  /** Absent on older Hosts and directory summaries. */
+  computerUseMode?: ComputerUseMode;
   modelRef: string | null;
   primaryConversationId: string;
   createdAt: string;
@@ -95,6 +104,7 @@ export interface Host {
   readonly defaultWorkspace: string;
   createBot(input: CreateBotInput): BotRecord;
   updateBotProfile(input: UpdateBotProfileInput): BotRecord;
+  setBotComputerUseMode(input: SetBotComputerUseModeInput): BotRecord;
   getHostProfile(): HostProfile;
   setPrimaryBot(input: { botId: string }): BotRecord;
   archiveBot(input: { botId: string }): BotRecord;
@@ -770,6 +780,7 @@ export interface Runtime {
   getUpdateState(): { maintenance: boolean };
   getCurrentDevice(): Promise<{ deviceId: string; displayName: string; platform: string; arch: string }>;
   createBot(input: CreateBotInput): Promise<BotRecord>;
+  setBotComputerUseMode(input: SetBotComputerUseModeInput): Promise<BotRecord>;
   setPrimaryBot(botId: string): Promise<BotRecord>;
   archiveBot(botId: string): Promise<BotRecord>;
   unarchiveBot(botId: string): Promise<BotRecord>;
@@ -1743,6 +1754,7 @@ export interface ControlClientCommonMethods<
   listBots(options?: TCallOptions): Promise<BotRecord[]>;
   createBot(input: CreateBotInput, options?: TCallOptions): Promise<BotRecord>;
   updateBotProfile(input: UpdateBotProfileInput, options?: TCallOptions): Promise<BotRecord>;
+  setBotComputerUseMode(input: SetBotComputerUseModeInput, options?: TCallOptions): Promise<BotRecord>;
   getBot(botId: string, options?: TCallOptions): Promise<BotRecord>;
   findByRequest(requestId: string, options?: TCallOptions): Promise<BotRecord>;
   submit(botId: string, input: SubmissionInput, options?: TCallOptions): Promise<PrimarySubmission>;
@@ -1820,7 +1832,7 @@ export interface ControlClientCommonMethods<
 }
 
 /**
- * Root `@e-launcher/host-core` ControlClient view (73 methods).
+ * Root `@e-launcher/host-core` ControlClient view.
  * Add future root-only methods here (not on `ControlClientCommonMethods`) so they
  * do not silently become part of `@e-launcher/host-core/control-client`.
  */
@@ -2944,6 +2956,7 @@ export interface RemoteControlMethodMap {
   listBots: { params: Record<string, never>; result: BotRecord[] };
   createBot: { params: CreateBotInput; result: BotRecord };
   updateBotProfile: { params: UpdateBotProfileInput; result: BotRecord };
+  setBotComputerUseMode: { params: SetBotComputerUseModeInput; result: BotRecord };
   setPrimaryBot: { params: { botId: string }; result: BotRecord };
   archiveBot: { params: { botId: string }; result: BotRecord };
   unarchiveBot: { params: { botId: string }; result: BotRecord };

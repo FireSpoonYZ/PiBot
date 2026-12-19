@@ -8206,6 +8206,7 @@ export function HostPage({
             deviceId={modelTarget.identity.targetDeviceId}
             botId={modelTarget.botId}
             botName={activeBot.role}
+            hostPlatform={activeBot.platform}
             mode="tools"
             onOpenBrowser={() => {
               setModelTarget(null);

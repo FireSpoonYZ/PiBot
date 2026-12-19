@@ -337,6 +337,9 @@ export function createShowerTools({ host, getHarness, manager }) {
       executionMode: 'sequential',
       async execute(args, api, context) {
         const identity = await resolveIdentity(host, getHarness, api, context);
+        if (host.getBot(identity.botId)?.computerUseMode === 'native') {
+          return errorOutput('FORBIDDEN', '当前 Bot 使用原生桌面，不能通过此工具操作虚拟屏');
+        }
         // source 显式标注 agent，模型调用永不被当成人工接管输入。
         const options = { taskId: api.taskId, callId: api.callId, signal: context.abortSignal, source: 'agent' };
         switch (args.action) {

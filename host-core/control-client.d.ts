@@ -67,8 +67,8 @@ export interface ReplicaListClientOptions extends ReplicaListOptions {
 export interface ScopeHistoryClientOptions extends ControlClientCallOptions, ScopeHistoryOptions {}
 
 /**
- * Subpath `@e-launcher/host-core/control-client` ControlClient view (71 methods).
- * Inherits the 60 identically-typed shared methods from `ControlClientCommonMethods`
+ * Subpath `@e-launcher/host-core/control-client` ControlClient view.
+ * Inherits the identically-typed shared methods from `ControlClientCommonMethods`
  * while preserving subpath-only methods, named option interfaces, and exact
  * `live`/`workLive`/`workHistory` option fields.
  */

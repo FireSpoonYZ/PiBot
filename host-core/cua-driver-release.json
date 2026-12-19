@@ -17,6 +17,20 @@
         "cua_driver_abi.h"
       ]
     },
+    "darwin-arm64": {
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-darwin-universal-binary.tar.gz",
+      "archiveName": "cua-driver-rs-0.38.0-darwin-universal-binary.tar.gz",
+      "sha256": "2bb8dc4a7e69185ffd04c4a9c0eab590bd2c54b72c2c1be13ab675be4f487732",
+      "archiveFormat": "tar.gz",
+      "driverName": "cua-driver",
+      "entries": [
+        "cua-driver",
+        "cua-cursor-theme",
+        "libcua_driver_sdk.dylib",
+        "cua_driver_node_runtime.node",
+        "cua_driver_abi.h"
+      ]
+    },
     "linux-x64": {
       "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-linux-x86_64-binary.tar.gz",
       "archiveName": "cua-driver-rs-0.38.0-linux-x86_64-binary.tar.gz",
