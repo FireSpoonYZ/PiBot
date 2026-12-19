@@ -3,6 +3,27 @@ import type { BotScheduleDraft, BotScheduleTask } from './hub/shared.tsx';
 
 type Detail = Omit<BotScheduleTask, 'nextRunAt' | 'prompt'> & { nextRunAt?: number; prompt: string };
 export type ScheduleDeleteTarget = Pick<BotScheduleTask, 'id' | 'revision' | 'title'>;
+
+// Re-read the Host after the next one-shot is due. Only the Host can tell whether it fired.
+export function scheduleOnceRefresh(
+  tasks: readonly (Pick<BotScheduleTask, 'repeat' | 'enabled'> & { nextRunAt?: number })[],
+  clock: { now: number; sampledAt: number },
+  refresh: () => void,
+) {
+  let due = Infinity;
+  for (const task of tasks) {
+    if (task.repeat === 'once' && task.enabled !== false && task.nextRunAt && task.nextRunAt > 0) {
+      due = Math.min(due, task.nextRunAt);
+    }
+  }
+  if (!Number.isFinite(due)) return;
+  const elapsed = Math.max(0, Date.now() - clock.sampledAt);
+  // An Android alarm may still be pending. Avoid a tight loop if the Host reports an overdue task.
+  const delay = due <= clock.now ? 15_000 : Math.max(0, due - clock.now - elapsed) + 250;
+  const timer = setTimeout(refresh, Math.min(delay, 2_147_483_647));
+  return () => clearTimeout(timer);
+}
+
 export type ScheduleDraftValidationIssue = 'missing_text' | 'invalid_time' | 'missing_weekdays' | 'invalid_date' | 'missing_edit_baseline';
 
 export function scheduleValidationMessage(issue: ScheduleDraftValidationIssue, t: (zh: string, en: string) => string) {
@@ -20,7 +41,7 @@ export function parseScheduleTaskDetail(reply: unknown, expectedId: string): Det
   if (!task || !expectedId || task.id !== expectedId || !Number.isSafeInteger(task.revision) || task.revision < 1 ||
       typeof task.title !== 'string' || !task.title.trim() || typeof task.prompt !== 'string' || !task.prompt.trim()) return null;
   if (task.alarmMode !== undefined && task.alarmMode !== 'exact' && task.alarmMode !== 'alarmClock') return null;
-  for (const value of [task.enabled, task.vibrate, task.deleteAfterRun]) {
+  for (const value of [task.enabled, task.vibrate]) {
     if (value !== undefined && typeof value !== 'boolean') return null;
   }
   try {
@@ -37,7 +58,7 @@ export function createScheduleEditDraft(task: Detail) {
     id: task.id, revision: task.revision, enabled: task.enabled !== false,
     title: task.title, prompt: task.prompt, repeat: task.repeat, time: task.time, date: task.date,
     weekdays: days, monthDay: task.monthDay ?? 1, alarmMode: task.alarmMode ?? 'alarmClock',
-    vibrate: task.vibrate === true, deleteAfterRun: task.deleteAfterRun === true,
+    vibrate: task.vibrate === true,
   };
   return { draft, baseline: draft, customWeekdays: task.repeat === 'weekly' && !['1,2,3,4,5', '6,7'].includes(days.join(',')) };
 }
@@ -71,7 +92,7 @@ export function scheduleRuleFields(draft: BotScheduleDraft) {
 
 function editableFields(draft: BotScheduleDraft) {
   return { title: draft.title, prompt: draft.prompt, ...scheduleRuleFields(draft),
-    alarmMode: draft.alarmMode, vibrate: draft.vibrate, deleteAfterRun: draft.deleteAfterRun };
+    alarmMode: draft.alarmMode, vibrate: draft.vibrate };
 }
 
 export function hasScheduleDraftChanges(draft: BotScheduleDraft, baseline: BotScheduleDraft) {

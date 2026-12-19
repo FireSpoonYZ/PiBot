@@ -13,6 +13,7 @@ import {
   hasScheduleDraftChanges,
   loadScheduleEditDetail,
   parseScheduleTaskDetail,
+  scheduleOnceRefresh,
   scheduleRuleFields,
 } from '../src/scheduleEditing.ts';
 
@@ -51,9 +52,26 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-test('schedule editing: title-only edit preserves all 8 reminder combinations on real SQLite and enforces CAS/isolation', async (t) => {
+test('one-shot list refresh uses the Host clock, ignores paused and recurring tasks, and can be cancelled', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 50_000 });
+  const clock = { now: 10_000, sampledAt: 49_000 };
+  const once = { repeat: 'once', enabled: true, nextRunAt: 12_000 };
+  const ignored = [{ ...once, enabled: false }, { ...once, repeat: 'daily' }];
+  let refreshes = 0;
+  const refresh = () => { refreshes++; };
+  assert.equal(scheduleOnceRefresh(ignored, clock, refresh), undefined);
+  const cancel = scheduleOnceRefresh([once], clock, refresh);
+  cancel();
+  scheduleOnceRefresh([...ignored, { ...once, nextRunAt: 15_000 }, once], clock, refresh);
+  t.mock.timers.tick(1_000);
+  assert.equal(refreshes, 0);
+  t.mock.timers.tick(500);
+  assert.equal(refreshes, 1);
+});
+
+test('schedule editing: title-only edit preserves all reminder combinations on real SQLite and enforces CAS/isolation', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-31T00:00:00Z') });
-  const dataRoot = mkdtempSync(join(tmpdir(), 'schedule-edit-8combos-'));
+  const dataRoot = mkdtempSync(join(tmpdir(), 'schedule-edit-combos-'));
   const host = openHost({ dataRoot });
   const options = { host, getRuntime: () => createFakeRuntime(host), isOnline: () => true };
   let schedules = createScheduleManager(options);
@@ -78,43 +96,39 @@ test('schedule editing: title-only edit preserves all 8 reminder combinations on
 
     for (const alarmMode of alarmModes) {
       for (const vibrate of booleans) {
-        for (const deleteAfterRun of booleans) {
-          const label = `${alarmMode}-${vibrate}-${deleteAfterRun}`;
-          const createBuilt = buildScheduleSaveAction(
-            'new',
-            {
-              title: `Original ${label}`,
-              prompt: `Prompt ${label}`,
-              repeat: 'once',
-              time: '09:30',
-              date: '2028-05-01',
-              weekdays: [1, 2, 3, 4, 5],
-              monthDay: 1,
-              alarmMode,
-              vibrate,
-              deleteAfterRun,
-            },
-            null,
-          );
-          assert.equal(createBuilt.ok, true);
-          assert.equal(createBuilt.input.action, 'create');
-
-          const created = await schedules.execute(botA, createBuilt.input);
-          records.push({
-            id: created.task.id,
+        const label = `${alarmMode}-${vibrate}`;
+        const createBuilt = buildScheduleSaveAction(
+          'new',
+          {
+            title: `Original ${label}`,
+            prompt: `Prompt ${label}`,
+            repeat: 'once',
+            time: '09:30',
+            date: '2028-05-01',
+            weekdays: [1, 2, 3, 4, 5],
+            monthDay: 1,
             alarmMode,
             vibrate,
-            deleteAfterRun,
-            prompt: `Prompt ${label}`,
-            updatedTitle: `Renamed ${label}`,
-          });
-        }
+          },
+          null,
+        );
+        assert.equal(createBuilt.ok, true);
+        assert.equal(createBuilt.input.action, 'create');
+
+        const created = await schedules.execute(botA, createBuilt.input);
+        records.push({
+          id: created.task.id,
+          alarmMode,
+          vibrate,
+          prompt: `Prompt ${label}`,
+          updatedTitle: `Renamed ${label}`,
+        });
       }
     }
-    assert.equal(records.length, 8);
+    assert.equal(records.length, 4);
 
     const listed = await schedules.execute(botA, { action: 'list', limit: 50 });
-    assert.equal(listed.tasks.length, 8);
+    assert.equal(listed.tasks.length, 4);
 
     for (const rec of records) {
       const listRow = listed.tasks.find((item) => item.id === rec.id);
@@ -138,7 +152,7 @@ test('schedule editing: title-only edit preserves all 8 reminder combinations on
       assert.equal(loaded.status, 'ok');
       assert.equal(loaded.edit.draft.alarmMode, rec.alarmMode);
       assert.equal(loaded.edit.draft.vibrate, rec.vibrate);
-      assert.equal(loaded.edit.draft.deleteAfterRun, rec.deleteAfterRun);
+      assert.ok(!Object.hasOwn(loaded.edit.draft, 'deleteAfterRun'));
 
       const editedDraft = { ...loaded.edit.draft, title: rec.updatedTitle };
       assert.equal(hasScheduleDraftChanges(editedDraft, loaded.edit.baseline), true);
@@ -155,7 +169,7 @@ test('schedule editing: title-only edit preserves all 8 reminder combinations on
       await schedules.execute(botA, updateBuilt.input);
     }
 
-    // Reopen SQLite-backed schedule manager to prove durability of all 8 combinations.
+    // Reopen SQLite-backed schedule manager to prove durability of the reminder settings.
     await schedules.close();
     schedules = createScheduleManager(options);
     schedules.start();
@@ -170,7 +184,7 @@ test('schedule editing: title-only edit preserves all 8 reminder combinations on
       assert.equal(persisted.task.date, '2028-05-01');
       assert.equal(persisted.task.alarmMode, rec.alarmMode);
       assert.equal(persisted.task.vibrate, rec.vibrate);
-      assert.equal(persisted.task.deleteAfterRun, rec.deleteAfterRun);
+      assert.ok(!Object.hasOwn(persisted.task, 'deleteAfterRun'));
     }
 
     // Cross-bot get is rejected and stale CAS revision is rejected.
@@ -326,7 +340,7 @@ test('schedule editing: minimal diffs, date:null, blank dates, legacy weekday, r
     const redatedEdit = createScheduleEditDraft(redatedDetail);
     const toDailyBuilt = buildScheduleSaveAction(
       'edit',
-      { ...redatedEdit.draft, repeat: 'daily', deleteAfterRun: false },
+      { ...redatedEdit.draft, repeat: 'daily' },
       redatedEdit.baseline,
     );
     assert.deepEqual(toDailyBuilt, {
@@ -336,7 +350,6 @@ test('schedule editing: minimal diffs, date:null, blank dates, legacy weekday, r
         id: datedCreated.task.id,
         revision: 4,
         repeat: 'daily',
-        deleteAfterRun: false,
       },
     });
     assert.equal(Object.hasOwn(toDailyBuilt.input, 'date'), false);
@@ -346,7 +359,7 @@ test('schedule editing: minimal diffs, date:null, blank dates, legacy weekday, r
     assert.equal(dailyPersisted.task.date, undefined);
     assert.equal(dailyPersisted.task.alarmMode, 'exact');
     assert.equal(dailyPersisted.task.vibrate, true);
-    assert.equal(dailyPersisted.task.deleteAfterRun, false);
+    assert.ok(!Object.hasOwn(dailyPersisted.task, 'deleteAfterRun'));
 
     // 2. Switching daily -> weekly (even with default [1]) and daily -> monthly (even with default monthDay: 1) must include rule fields.
     const dailyDetail = parseScheduleTaskDetail(dailyPersisted, datedCreated.task.id);
@@ -501,7 +514,7 @@ test('schedule editing: minimal diffs, date:null, blank dates, legacy weekday, r
     assert.deepEqual(legacyAfterDays.task.weekdays, [1, 3]);
     assert.equal(legacyAfterDays.task.weekday, undefined);
 
-    // 4. Legacy detail without alarmMode/vibrate/deleteAfterRun still parses and does not emit reminder fields on title-only edit.
+    // 4. Legacy detail without alarmMode/vibrate still parses and does not emit reminder fields on title-only edit.
     const legacyNoReminders = parseScheduleTaskDetail(
       {
         task: {
@@ -544,7 +557,6 @@ test('schedule editing: minimal diffs, date:null, blank dates, legacy weekday, r
         monthDay: 1,
         alarmMode: 'exact',
         vibrate: false,
-        deleteAfterRun: false,
       },
       null,
     );
@@ -558,7 +570,6 @@ test('schedule editing: minimal diffs, date:null, blank dates, legacy weekday, r
         time: '08:00',
         alarmMode: 'exact',
         vibrate: false,
-        deleteAfterRun: false,
       },
     });
     assert.equal(Object.hasOwn(desktopCreate.input, 'date'), false);
@@ -598,7 +609,6 @@ test('schedule editing: detail validation rejects malformed payloads and loadSch
     time: '08:30',
     alarmMode: 'exact',
     vibrate: true,
-    deleteAfterRun: false,
   };
 
   assert.ok(parseScheduleTaskDetail({ task: validTask }, validTask.id));
@@ -615,7 +625,6 @@ test('schedule editing: detail validation rejects malformed payloads and loadSch
   assert.equal(parseScheduleTaskDetail({ task: { ...validTask, repeat: 'monthly' } }, validTask.id), null);
   assert.equal(parseScheduleTaskDetail({ task: { ...validTask, alarmMode: 'loud' } }, validTask.id), null);
   assert.equal(parseScheduleTaskDetail({ task: { ...validTask, vibrate: 'yes' } }, validTask.id), null);
-  assert.equal(parseScheduleTaskDetail({ task: { ...validTask, deleteAfterRun: 1 } }, validTask.id), null);
 
   // Late get returning after switching target bot is discarded as stale.
   let currentBot = 'bot-a';
@@ -690,7 +699,6 @@ test('schedule editing: edit delete target snapshots get baseline across both re
       monthDay: 12.5,
       alarmMode: 'alarmClock',
       vibrate: true,
-      deleteAfterRun: false,
     };
     const ruleFields = scheduleRuleFields(fractionalMonthlyDraft);
     assert.deepEqual(ruleFields, { repeat: 'monthly', time: '09:00', monthDay: 13 });

@@ -316,6 +316,52 @@ test('schedule recovery: offline or maintenance pauses handoff until notifyOnlin
   assert.equal(f.readRun().handoff.stopEpoch, 7);
 });
 
+test('one-shots leave the list before admission and recover without a definition after restart', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const task = { id: TASK_ID, revision: 1, owner: OWNER, title: 'One-shot', prompt: 'Check the report',
+    enabled: true, repeat: 'once', time: '09:00', nextRunAt: Date.now() + 25, deleteAfterRun: false };
+  const old = { ...task, id: 'old', enabled: false, nextRunAt: 0 };
+  const f = fixture(t, [], { tasks: [task, old] });
+  const lookup = deferred();
+  const first = f.open(fencedRuntime({
+    getScheduleFence() { return { ...OWNER, stopEpoch: 7 }; },
+    getSubmission() { return lookup.promise; },
+  }));
+  t.mock.timers.tick(25);
+  assert.deepEqual(f.readState().tasks, [old]);
+  await until(() => f.readRun()?.handoff?.state === 'pending', 'the run did not capture its stop fence');
+  const frozen = f.readRun().handoff;
+  await first.close();
+  lookup.resolve(null);
+
+  const submissions = [];
+  f.open(fencedRuntime({
+    submitScheduled(_botId, input) {
+      submissions.push(input);
+      return receipt('unanswered', { requestId: input.requestId, submissionId: null, reason: 'cancelled' });
+    },
+  }));
+  await until(() => f.readRun().status === 'unanswered', 'cancelled run did not settle');
+  assert.deepEqual(submissions, [{ ...frozen.input, stopEpoch: 7 }]);
+  assert.deepEqual(f.readState().tasks, [old]);
+});
+
+test('one-shots due together are all consumed, even when dispatch capacity is exhausted', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const tasks = Array.from({ length: 33 }, (_, i) => ({
+    id: String(i), revision: 1, owner: OWNER, prompt: 'Check', repeat: 'once',
+    enabled: true, time: '09:00', nextRunAt: Date.now() + 25,
+  }));
+  const f = fixture(t, [], { tasks, isOnline: () => false });
+  f.open(fencedRuntime());
+  t.mock.timers.tick(25);
+  const state = f.readState();
+  assert.deepEqual(state.tasks, []);
+  assert.deepEqual(state.runs.map(run => run.taskId), tasks.map(task => task.id));
+  assert.equal(state.runs[0].status, 'dispatching');
+  assert.equal(state.runs.at(-1).status, 'skipped_capacity');
+});
+
 test('schedule handoff: transient fence errors stay unarmed for offline skip, permanent rejections terminate as not_sent', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const transientTask = {
@@ -368,6 +414,7 @@ test('schedule handoff: transient fence errors stay unarmed for offline skip, pe
   await permanentFence.promise;
   await until(() => permanentFixture.readRun()?.status === 'not_sent', 'permanent fence rejection did not settle as not_sent');
   assert.equal(permanentFixture.readRun().reason, 'not_sent');
+  assert.deepEqual(permanentFixture.readState().tasks, []);
   assert.equal(permanentFixture.readRun().submitted, true);
   assert.equal(permanentFixture.readRun().handoff, undefined);
   assert.equal(fenceCalls, 1);
@@ -427,10 +474,8 @@ test('schedule recovery: past-due tasks on restart are marked skipped_offline wi
     assert.equal(run.reason, 'offline');
     assert.equal(run.submitted, true);
   }
-  const onceTask = state.tasks.find((task) => task.id === onceId);
+  assert.ok(!state.tasks.some((task) => task.id === onceId));
   const dailyTask = state.tasks.find((task) => task.id === dailyId);
-  assert.equal(onceTask.enabled, false);
-  assert.equal(onceTask.nextRunAt, 0);
   assert.equal(dailyTask.enabled, true);
   assert.ok(dailyTask.nextRunAt > Date.now());
   assert.equal(runtimeCalls, 0);

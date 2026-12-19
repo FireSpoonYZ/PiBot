@@ -6,6 +6,7 @@ import {
   buildScheduleSaveAction,
   hasScheduleDraftChanges,
   loadScheduleEditDetail,
+  scheduleOnceRefresh,
   scheduleValidationMessage,
   type ScheduleDeleteTarget,
 } from './scheduleEditing.ts';
@@ -984,6 +985,7 @@ export function HostPage({
     schedulingError: '',
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
     now: Date.now(),
+    sampledAt: Date.now(),
   });
   const [botSchedulesLoading, setBotSchedulesLoading] = useState(false);
   const [botSchedulesLoadError, setBotSchedulesLoadError] = useState('');
@@ -1000,7 +1002,6 @@ export function HostPage({
     monthDay: 1,
     alarmMode: 'alarmClock',
     vibrate: true,
-    deleteAfterRun: false,
   });
   const [scheduleDraftBaseline, setScheduleDraftBaseline] = useState<BotScheduleDraft | null>(null);
   const [scheduleDetail, setScheduleDetail] = useState<{
@@ -3072,6 +3073,7 @@ export function HostPage({
             typeof raw.timeZone === 'string' && raw.timeZone
               ? raw.timeZone
               : Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+          sampledAt: Date.now(),
           now: typeof raw.now === 'number' ? raw.now : Date.now(),
         };
         setBotScheduleState({ ...nextState, botKey: bot.key });
@@ -3101,6 +3103,11 @@ export function HostPage({
     else setBotSchedulesLoading(false);
     return () => { scheduleLoadGeneration.current += 1; };
   }, [screen, scheduleOwner, scheduleRemoteGeneration, scheduleReachable, connectionEpoch, loadBotSchedules]);
+  useEffect(() => {
+    const bot = schedulePageBotRef.current;
+    if (!active || !scheduleReachable || !bot || bot.key !== botScheduleState.botKey || scheduleEditing) return;
+    return scheduleOnceRefresh(botScheduleState.tasks, botScheduleState, () => void loadBotSchedules(bot));
+  }, [active, screen, scheduleOwner, scheduleRemoteGeneration, scheduleReachable, botScheduleState, scheduleEditing, loadBotSchedules]);
 
   // Load SOUL for the active Bot when entering profile or edit
   const loadBotSoul = useCallback(
@@ -5316,7 +5323,6 @@ export function HostPage({
       monthDay: 1,
       alarmMode: 'alarmClock',
       vibrate: true,
-      deleteAfterRun: false,
     };
     setScheduleDraft(initialDraft);
     setScheduleDraftBaseline(initialDraft);

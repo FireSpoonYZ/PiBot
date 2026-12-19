@@ -347,6 +347,8 @@ test('openOperations exposes dated one-shot schedule create/update with schema, 
     await assert.rejects(ops.call({ ...oauth, scopes: ['pibot:automation:read'] },
       'automation_schedule_create', { ...target, ...create }), { code: 'FORBIDDEN' });
     assert.equal(calls, 0);
+    await assert.rejects(ops.call(botActor, 'automation_schedule_create', { ...create, deleteAfterRun: false }),
+      { code: 'INVALID_ARGUMENT' });
     const created = await ops.call(botActor, 'automation_schedule_create', create);
     assert.equal(created.task.date, create.date);
     assert.equal(Object.hasOwn(created.task, 'prompt'), false);
@@ -376,6 +378,14 @@ test('openOperations exposes dated one-shot schedule create/update with schema, 
     for (const date of [null, '2028/2/29', '2027-02-29', '2025-01-01']) {
       await assert.rejects(ops.call(botActor, 'automation_schedule_create', { ...create, date }), { code: 'INVALID_ARGUMENT' });
     }
+    const reader = { ...oauth, scopes: ['pibot:automation:read'] };
+    const list = (actor) => ops.call(actor, 'automation_schedule_list', target);
+    assert.equal((await list(reader)).tasks[0].id, created.task.id);
+    t.mock.timers.tick(cleared.task.nextRunAt - Date.now());
+    assert.deepEqual((await list(reader)).tasks, []);
+    assert.deepEqual((await list(botActor)).tasks, []);
+    await assert.rejects(ops.call(reader, 'automation_schedule_get', { ...target, id: created.task.id }),
+      { code: 'NOT_FOUND' });
   } finally {
     await schedules.close();
     host.close();
