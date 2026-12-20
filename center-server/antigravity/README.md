@@ -49,7 +49,7 @@
 
 ## 隔离、部署与源码索引
 
-- 隔离目录默认为 `<CENTER_DATA_ROOT>/antigravity/gemini`（可通过 `PIBOT_AGY_HOME` 覆盖，严禁指向 `~/.gemini`）与 `<CENTER_DATA_ROOT>/antigravity/workspace`；可执行文件由 `PIBOT_AGY_BIN` 指定（默认 `agy`）；子进程启动前剥离 `ANTIGRAVITY_*` 并注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true`。部署、Dockerfile（`INSTALL_AGY=true`，`AGY_VERSION=1.5.12`）与网页 OAuth 登录说明见 [`docs/antigravity-center.md`](../../docs/antigravity-center.md)。
+- 隔离目录默认为 `<CENTER_DATA_ROOT>/antigravity/gemini`（可通过 `PIBOT_AGY_HOME` 覆盖，严禁指向 `~/.gemini`）与 `<CENTER_DATA_ROOT>/antigravity/workspace`；可执行文件由 `PIBOT_AGY_BIN` 指定（默认 `agy`）；子进程启动前剥离 `ANTIGRAVITY_*` 并注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true`。部署、Dockerfile（默认内置 `agy 1.6.1`，支持空闲更新）与网页 OAuth 登录说明见 [`docs/antigravity-center.md`](../../docs/antigravity-center.md)。
 - 产品启动使用 [`openHostService`](../../host-core/host-service.js)（先启本机 Runtime / control HTTP，再经 `openDeviceLink` 接入控制通道）。
 - 核心模块：
   - 契约与路由：[`center-contract/antigravity.js`](../../center-contract/antigravity.js)、[`center-server/antigravity-routes.js`](../antigravity-routes.js)

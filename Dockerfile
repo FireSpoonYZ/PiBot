@@ -37,17 +37,18 @@ RUN mkdir -p /opt/bitwarden-cli && cd /opt/bitwarden-cli \
     && npm init -y >/dev/null \
     && npm install --omit=dev --ignore-scripts --no-audit --no-fund --save-exact "@bitwarden/cli@${BW_CLI_VERSION}" \
     && ln -s /opt/bitwarden-cli/node_modules/.bin/bw /usr/local/bin/bw
-# Optional Antigravity CLI (agy) for the Center-only Antigravity ACP provider.
-# Off by default so standard Center images do not bundle or download it.
-# Build with `--build-arg INSTALL_AGY=true`, or bind-mount a verified host binary
-# read-only at /usr/local/bin/agy. URLs and SHA-512 checksums match the official
-# Linux manifests (https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_{amd64,arm64}.json).
-ARG INSTALL_AGY=false
-ARG AGY_VERSION=1.5.12
-ARG AGY_AMD64_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.12-5281398513336320/linux-x64/cli_linux_x64.tar.gz
-ARG AGY_AMD64_SHA512=26de25fccb3fbf0b093e090ce14a14ac1df1ec3e90ef4ea6106887d3a81b0cc9edb0dadea7b9101d07f9606eba159062a6fb7b78e91b73f7520684a24db73428
-ARG AGY_ARM64_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.12-5281398513336320/linux-arm/cli_linux_arm64.tar.gz
-ARG AGY_ARM64_SHA512=1030d89ce9e5cb39509e272cb89b71fde0e0d5d6527b7392525d5ef2683da54fb49230449107486d91c02ded39a678faaa649b2041304a6cf82a3a332d5819d9
+# Bundled Antigravity CLI (agy) for the Center-only Antigravity ACP provider.
+# Enabled by default as the startup fallback binary (runtime idle updates are
+# managed by Center under <CENTER_DATA_ROOT>/antigravity/cli). Pass
+# `--build-arg INSTALL_AGY=false` to omit it, or bind-mount a verified host
+# binary read-only at /usr/local/bin/agy. URLs and SHA-512 checksums match the
+# official Linux manifests (https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_{amd64,arm64}.json).
+ARG INSTALL_AGY=true
+ARG AGY_VERSION=1.6.1
+ARG AGY_AMD64_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz
+ARG AGY_AMD64_SHA512=30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0
+ARG AGY_ARM64_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-arm/cli_linux_arm64.tar.gz
+ARG AGY_ARM64_SHA512=285b61051acd1d6ff45caf837e7ec8c967fd19ebaae3f9f497f1e1518d90c7eed0cff59a5d210d59f52488655868e405f4fef4cd3d9c9908cd7288edf75cd474
 RUN if [ "$INSTALL_AGY" = "true" ]; then \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -64,6 +65,8 @@ RUN if [ "$INSTALL_AGY" = "true" ]; then \
       && tar -xzf /tmp/agy.tar.gz -C /tmp antigravity \
       && mv /tmp/antigravity /usr/local/bin/agy \
       && chmod 0755 /usr/local/bin/agy \
+      && agy_ver="$(AGY_CLI_DISABLE_AUTO_UPDATE=true /usr/local/bin/agy --version | tr -d '\r\n')" \
+      && if [ "$agy_ver" != "$AGY_VERSION" ]; then echo "Unexpected agy --version: ${agy_ver} (expected ${AGY_VERSION})" >&2; exit 1; fi \
       && rm -f /tmp/agy.tar.gz; \
     fi
 WORKDIR /app

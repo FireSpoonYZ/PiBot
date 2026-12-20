@@ -17,6 +17,7 @@ import {
 } from "../../center-contract/antigravity.js";
 import { hasStoredAcpAuthToken, loginAcpProfile, logoutAcpProfile, probeAcpAuth } from "./auth.ts";
 import { probeAcpCatalog, resolveSessionThoughtLevel } from "./catalog.ts";
+import { createAgyCliUpdater } from "./cli-update.js";
 import { classifyTurnError, classifyTurnNotice, isEmptyOutputRetryChunk } from "./dialect.ts";
 import { SharedMcpBridge } from "./mcp-bridge.ts";
 import {
@@ -146,7 +147,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 	const mcpBridge = new SharedMcpBridge();
 	const sharedServer = new AcpSharedServer({
 		cwd: profile.workspaceDir,
-		bin: profile.bin,
+		bin: () => profile.bin,
 		binArgs: ["acp", "--agent", AGENT_NAME, "--process-per-session"],
 		geminiDir: profile.geminiHome,
 		enableToolImages: true,
@@ -156,6 +157,9 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 	const activeCatalogs = new Set();
 	const activeAuthProbes = new Set();
 	let activeLogin = null;
+	let activeLogoutCount = 0;
+	let switchBarrier = null;
+	let cliUpdater = null;
 	let cachedAuth = null;
 	let inflightAuthStatus = null;
 	let authEpoch = 0;
@@ -257,6 +261,53 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 	function isIdleSlot(slot) {
 		return !slot.locked && !slot.activeRun && slot.pendingQueue.length === 0 && !slot.driver.activeHandle;
 	}
+
+	function isIdleNow() {
+		if (closed || activeLogin || activeLogoutCount > 0 || activeAuthProbes.size > 0 || activeCatalogs.size > 0 || switchBarrier) {
+			return false;
+		}
+		for (const slot of sessions.values()) {
+			if (!isIdleSlot(slot)) return false;
+		}
+		return true;
+	}
+
+	function trySwitchBinarySync(nextBin, reason) {
+		if (closed || !isIdleNow()) return null;
+		profile.bin = nextBin;
+		for (const slot of sessions.values()) {
+			if (slot.mcpRegistration) invalidateMcpRegistration(slot);
+		}
+		// Keep a close barrier until the old shared process finishes exiting so its
+		// exit listener cannot race with a newly started driver.run(), even on same-path updates.
+		const closePromise = sharedServer.close(reason).catch(() => {});
+		let barrier;
+		barrier = closePromise.finally(() => {
+			if (switchBarrier === barrier) switchBarrier = null;
+		});
+		switchBarrier = barrier;
+		return barrier;
+	}
+
+	async function waitForBinaryReady(signal, abortMessage = "Operation aborted") {
+		if (cliUpdater?.startupPromise) await awaitWithAbort(cliUpdater.startupPromise, signal, abortMessage);
+		if (switchBarrier) await awaitWithAbort(switchBarrier, signal, abortMessage);
+	}
+
+	async function runAfterBinaryReady(signal, abortMessage, fn) {
+		if (cliUpdater?.startupPromise || switchBarrier) await waitForBinaryReady(signal, abortMessage);
+		return await fn();
+	}
+
+	cliUpdater = createAgyCliUpdater({
+		profile,
+		explicitBin: bin !== undefined,
+		isIdle: isIdleNow,
+		onStartupBin: (nextBin) => {
+			if (!closed) profile.bin = nextBin;
+		},
+		onSwitchBin: trySwitchBinarySync,
+	});
 
 	function acquireSlotTurn(slot, runId) {
 		if (!slot.locked) {
@@ -458,13 +509,6 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 
 			const mcpTools = toMcpToolDefinitions(Array.isArray(tools) ? tools : []);
 			slot.currentTools = mcpTools;
-			if (!slot.driver.alive && slot.mcpRegistration) invalidateMcpRegistration(slot);
-			if (!slot.mcpRegistration) {
-				if (slot.driver.alive) {
-					await slot.driver.close("recycle", "mcp registration reset").catch(() => {});
-				}
-				registerSessionMcp(slot);
-			}
 
 			const runAbort = new AbortController();
 			let resolveSettled;
@@ -522,6 +566,27 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 					signal.addEventListener("abort", onCallerAbort, { once: true });
 					detachCallerSignal = () => signal.removeEventListener("abort", onCallerAbort);
 				}
+			}
+
+			if (isCancelled()) {
+				stream.push({ type: "error", message: "Operation aborted", aborted: true });
+				return;
+			}
+
+			if (cliUpdater?.startupPromise || switchBarrier) {
+				await waitForBinaryReady(runAbort.signal, "Operation aborted");
+				if (isCancelled()) {
+					stream.push({ type: "error", message: "Operation aborted", aborted: true });
+					return;
+				}
+			}
+
+			if (!slot.driver.alive && slot.mcpRegistration) invalidateMcpRegistration(slot);
+			if (!slot.mcpRegistration) {
+				if (slot.driver.alive) {
+					await slot.driver.close("recycle", "mcp registration reset").catch(() => {});
+				}
+				registerSessionMcp(slot);
 			}
 
 			if (isCancelled()) {
@@ -693,6 +758,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 				releaseSlotTurn(slot);
 				void trimIdleSessions();
 			}
+			cliUpdater?.touch();
 		}
 	}
 
@@ -710,7 +776,11 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			if (!inflightAuthStatus) {
 				const ac = new AbortController();
 				const startEpoch = authEpoch;
-				const probePromise = probeAcpAuth(profile, { signal: ac.signal });
+				const probePromise = runAfterBinaryReady(
+					ac.signal,
+					"Antigravity auth check aborted",
+					() => probeAcpAuth(profile, { signal: ac.signal }),
+				);
 				const entry = { abortController: ac, promise: probePromise };
 				activeAuthProbes.add(entry);
 				let sharedPromise;
@@ -747,7 +817,11 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			const onCallerAbort = () => ac.abort();
 			signal?.addEventListener("abort", onCallerAbort, { once: true });
 
-			const loginPromise = loginAcpProfile(profile, { notify, prompt, signal: ac.signal });
+			const loginPromise = runAfterBinaryReady(
+				ac.signal,
+				"Antigravity 登录已取消",
+				() => loginAcpProfile(profile, { notify, prompt, signal: ac.signal }),
+			);
 			const entry = { abortController: ac, promise: loginPromise };
 			activeLogin = entry;
 			try {
@@ -760,22 +834,30 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			} finally {
 				signal?.removeEventListener("abort", onCallerAbort);
 				if (activeLogin === entry) activeLogin = null;
+				cliUpdater?.touch();
 			}
 		},
 
 		async logout() {
 			if (closed) throw new Error("Antigravity service is closed");
-			authEpoch += 1;
-			cachedAuth = null;
-			inflightAuthStatus = null;
-			await abortPendingProbesAndLogin();
-			const allSlots = [...sessions.values()];
-			sessions.clear();
-			await Promise.allSettled(allSlots.map((slot) => retireSlot(slot, "oauth logout", "recycle")));
-			await sharedServer.close("oauth logout");
-			logoutAcpProfile(profile);
-			if (!closed) {
-				cachedAuth = { authenticated: false, expiresAt: Date.now() + AUTH_CACHE_TTL_MS };
+			activeLogoutCount += 1;
+			try {
+				authEpoch += 1;
+				cachedAuth = null;
+				inflightAuthStatus = null;
+				await abortPendingProbesAndLogin();
+				const allSlots = [...sessions.values()];
+				sessions.clear();
+				await Promise.allSettled(allSlots.map((slot) => retireSlot(slot, "oauth logout", "recycle")));
+				if (switchBarrier) await switchBarrier;
+				await sharedServer.close("oauth logout");
+				logoutAcpProfile(profile);
+				if (!closed) {
+					cachedAuth = { authenticated: false, expiresAt: Date.now() + AUTH_CACHE_TTL_MS };
+				}
+			} finally {
+				activeLogoutCount -= 1;
+				cliUpdater?.touch();
 			}
 		},
 
@@ -786,7 +868,11 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			if (signal?.aborted) ac.abort();
 			else signal?.addEventListener("abort", onCallerAbort, { once: true });
 
-			const probePromise = probeAcpCatalog(profile, { signal: ac.signal });
+			const probePromise = runAfterBinaryReady(
+				ac.signal,
+				"Antigravity catalog probe aborted",
+				() => probeAcpCatalog(profile, { signal: ac.signal }),
+			);
 			const entry = { abortController: ac, promise: probePromise };
 			activeCatalogs.add(entry);
 			try {
@@ -797,6 +883,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			} finally {
 				signal?.removeEventListener("abort", onCallerAbort);
 				activeCatalogs.delete(entry);
+				cliUpdater?.touch();
 			}
 		},
 
@@ -889,6 +976,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		async close() {
 			if (closed) return;
 			closed = true;
+			const updaterClose = cliUpdater ? cliUpdater.close() : Promise.resolve();
 			await idleTrim;
 			authEpoch += 1;
 			cachedAuth = null;
@@ -899,7 +987,9 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 				abortPendingProbesAndLogin(),
 				...allSlots.map((slot) => retireSlot(slot, "service close", "shutdown")),
 			]);
+			if (switchBarrier) await switchBarrier;
 			await sharedServer.close("service close");
+			await updaterClose;
 			await mcpBridge.close();
 			await store.flush();
 		},
