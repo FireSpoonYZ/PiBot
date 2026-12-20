@@ -625,6 +625,7 @@ test('host-schedules & runtime: newly armed runs pass trimmed task.title while l
         db.close();
       }
     }
+    assert.deepEqual(persistedState.tasks, []);
     const armedRun = persistedState.runs.find((r) => r.requestId === submittedInput.requestId);
     assert.ok(armedRun);
     assert.equal(armedRun.title, '每日巡检简报');
@@ -635,6 +636,9 @@ test('host-schedules & runtime: newly armed runs pass trimmed task.title while l
     //    while malformed non-string `handoff.input.title` is rejected cleanly.
     const legacyReqId = 'legacy-req-no-title-001';
     const invalidTitleReqId = 'malformed-req-nonstring-title-002';
+    // Legacy runs predate consume-on-dispatch and still require their old disabled definition.
+    persistedState.tasks.push({ ...created.task, owner: armedRun.owner, prompt: armedRun.prompt,
+      enabled: false, nextRunAt: 0, deleteAfterRun: false });
     persistedState.runs.push(
       {
         id: 'legacy-run-id-1',

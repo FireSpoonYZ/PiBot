@@ -101,6 +101,12 @@
   touch-action: pan-y;
 }
 
+/* Keep the controls reachable beside a tall Android display in split view. */
+.shower-surface canvas.shower-frame {
+  max-height: 60vh;
+  object-fit: contain;
+}
+
 .shower-frame.interactive {
   cursor: crosshair;
   touch-action: none;

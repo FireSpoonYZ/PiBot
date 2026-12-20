@@ -111,6 +111,8 @@ namespace ELauncher.Shower
         private const uint MouseRightUp = 0x0010;
         private const uint MouseMiddleDown = 0x0020;
         private const uint MouseMiddleUp = 0x0040;
+        private const uint MouseXDown = 0x0080;
+        private const uint MouseXUp = 0x0100;
         private const uint MouseWheel = 0x0800;
         private const uint MouseHWheel = 0x1000;
         private const uint MouseAbsolute = 0x8000;
@@ -141,13 +143,16 @@ namespace ELauncher.Shower
         private const int DragStepMs = 16;
         private const int MinDragMs = 50;
         private const int MaxDragMs = 3000;
+        private const int MaxSourceDimension = 4096;
+
+        private static readonly string[] PointerFields = new string[] { "type", "phase", "x", "y", "width", "height", "button", "viewId", "gestureId" };
 
         private static readonly Dictionary<string, ushort> KeyVirtualList = CreateKeys();
         private static readonly HashSet<string> ExtendedKeys = CreateExtendedKeys();
         private static readonly Dictionary<string, ushort> ModifierVirtualList = CreateModifiers();
         private static readonly string[] ModifierOrder = new string[] { "CTRL", "ALT", "SHIFT", "META" };
 
-        public static Dictionary<string, object> Execute(Dictionary<string, object> input, AgentOpCancel cancel, out AgentFailure failure)
+        public static Dictionary<string, object> Execute(Dictionary<string, object> input, string source, AgentOpCancel cancel, out AgentFailure failure)
         {
             failure = null;
             string type;
@@ -169,6 +174,7 @@ namespace ELauncher.Shower
                 failure = CancelledBeforeStart();
                 return null;
             }
+            if (type == "pointer") return Pointer(input, source, screen, out failure);
             if (type == "click") return Click(input, screen, cancel, out failure);
             if (type == "drag") return Drag(input, screen, cancel, out failure);
             if (type == "scroll") return Scroll(input, screen, out failure);
@@ -179,7 +185,7 @@ namespace ELauncher.Shower
         }
 
         /// <summary>
-        /// Releases every generic and left/right modifier plus the three mouse buttons; keys that were
+        /// Releases every generic and left/right modifier plus the mouse buttons; keys that were
         /// never pressed are harmless to release. Cua cancel calls this only after the driver tree is
         /// confirmed dead, so a killed driver cannot press again afterwards.
         /// </summary>
@@ -200,6 +206,72 @@ namespace ELauncher.Shower
             SendMouse(0, 0, 0u, MouseLeftUp, out ignored);
             SendMouse(0, 0, 0u, MouseRightUp, out ignored);
             SendMouse(0, 0, 0u, MouseMiddleUp, out ignored);
+            SendMouse(0, 0, 1u, MouseXUp, out ignored);
+        }
+
+        private static Dictionary<string, object> Pointer(Dictionary<string, object> input, string source, Rectangle screen, out AgentFailure failure)
+        {
+            failure = null;
+            if (source != "human") { failure = Invalid("interactive viewer required"); return null; }
+            if (!CheckFields(input, PointerFields, out failure)) return null;
+            string phase = AgentJson.Get(input, "phase") as string;
+            string button = AgentJson.Get(input, "button") as string;
+            Guid id;
+            if (!Guid.TryParseExact(AgentJson.Get(input, "viewId") as string, "D", out id)
+                || !Guid.TryParseExact(AgentJson.Get(input, "gestureId") as string, "D", out id)
+                || (button != "left" && button != "right" && button != "middle" && button != "back")
+                || (phase != "down" && phase != "move" && phase != "up" && phase != "cancel" && phase != "hover"))
+            {
+                failure = Invalid("invalid pointer event");
+                return null;
+            }
+            // The Host serializes the gesture. Cancellation must still release after a resize.
+            if (phase != "cancel")
+            {
+                int width, height, x, y;
+                if (!TryDimension(input, "width", out width, out failure)
+                    || !TryDimension(input, "height", out height, out failure)) return null;
+                if (width != screen.Width || height != screen.Height)
+                {
+                    failure = new AgentFailure("SHOWER_SESSION_MISMATCH", "display dimensions changed");
+                    return null;
+                }
+                if (!TryCoordinate(input, "x", width, out x, out failure)
+                    || !TryCoordinate(input, "y", height, out y, out failure)
+                    || !MoveAbsolute(screen, x + screen.X, y + screen.Y, out failure)) return null;
+            }
+            if (phase != "move" && phase != "hover" && !SendMouse(0, 0, button == "back" ? 1u : 0u,
+                phase == "down" ? ButtonDownFlag(button) : ButtonUpFlag(button), out failure)) return null;
+            return Applied("pointer");
+        }
+
+        private static uint ButtonDownFlag(string button)
+        {
+            if (button == "back") return MouseXDown;
+            if (button == "right") return MouseRightDown;
+            if (button == "middle") return MouseMiddleDown;
+            return MouseLeftDown;
+        }
+
+        private static uint ButtonUpFlag(string button)
+        {
+            if (button == "back") return MouseXUp;
+            if (button == "right") return MouseRightUp;
+            if (button == "middle") return MouseMiddleUp;
+            return MouseLeftUp;
+        }
+
+        private static bool TryDimension(Dictionary<string, object> input, string name, out int value, out AgentFailure failure)
+        {
+            value = 0;
+            failure = null;
+            object raw = AgentJson.Get(input, name);
+            if (raw == null || !AgentJson.TryGetInt(raw, out value) || value < 1 || value > MaxSourceDimension)
+            {
+                failure = Invalid("input." + name + " must be an integer between 1 and " + MaxSourceDimension.ToString(CultureInfo.InvariantCulture));
+                return false;
+            }
+            return true;
         }
 
         // Private route: no CuaDriver, clipboard, key-name parsing or character-count receipts.

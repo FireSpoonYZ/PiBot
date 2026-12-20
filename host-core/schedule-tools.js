@@ -87,8 +87,8 @@ export function createScheduleTools({ host, getHarness, schedules, collaboration
         'repeat 支持 once/daily/weekly/monthly/statutoryWorkday/statutoryHoliday，time 格式 HH:mm。' +
         '指定日期的单次任务（包括今天、明天）用 repeat=once、date=YYYY-MM-DD 和 time，按目标 Host 时区计算，时间已过则拒绝。' +
         'list 返回目标 Host 的 now（Unix 毫秒）和 timeZone；创建回执的 task.nextRunAt 为实际执行时间（Unix 毫秒）。' +
-        '单次任务不填 date 则安排在下一次到点；update 可用 date=null 清除指定日期。' +
-        'skills 是显式技能名称数组（默认空），执行时先加载；不从 prompt 推断依赖。可选 alarmMode exact|alarmClock（默认 alarmClock）、vibrate、deleteAfterRun。',
+        '单次任务到点触发或跳过即从列表删除，不等待执行结果。不填 date 则安排在下一次到点；update 可用 date=null 清除指定日期。' +
+        'skills 是显式技能名称数组（默认空），执行时先加载；不从 prompt 推断依赖。可选 alarmMode exact|alarmClock（默认 alarmClock）、vibrate。',
       parameters: {
         type: 'object',
         properties: {
@@ -132,7 +132,6 @@ export function createScheduleTools({ host, getHarness, schedules, collaboration
           limit: { type: 'integer', minimum: 1, maximum: 50 },
           alarmMode: { type: 'string', enum: ['exact', 'alarmClock'] },
           vibrate: { type: 'boolean' },
-          deleteAfterRun: { type: 'boolean' },
         },
         required: ['action'],
         additionalProperties: false,

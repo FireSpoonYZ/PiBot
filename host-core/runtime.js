@@ -82,13 +82,14 @@ import { normalizeUserMessage } from './scope-protocol.js';
 import { normalizeBodyParts, extractCenterFileRefs } from '../center-contract/files.js';
 import { GOOGLE_SETUP_INSTALLATION_ID, GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW } from '../center-contract/google-workspace.js';
 import { createCommunicationTools } from './communication-tools.js';
-import { createOperationTools } from './operation-tools.js';
+import { createOperationInstaller } from './operation-tools.js';
 import { createCenterFilesTools } from './center-files-tools.js';
 import { createSessionSearchTool } from './session-search-tool.js';
 import { createCollaborationService } from './collaboration-service.js';
 import { BASE_BEHAVIOR_PROMPT } from './bot-prompt.js';
 import { renderCollaborationPrompt } from './collaboration-prompt.js';
 import { createCuaTools } from './cua-tools.js';
+import { createNativeCua } from './cua-native.js';
 import { createShowerManager } from './shower-manager.js';
 import { createShowerTools } from './shower-tools.js';
 import { createRuntimeShower } from './runtime-shower.js';
@@ -284,6 +285,7 @@ export function extractProactiveAssistantConfigFromCapabilities(capabilities) {
  */
 export function selectBotExtensions({
   coreExtensions = [],
+  nativeCuaExtension = null,
   botHostExtensions = [],
   pluginExtensions = [],
   codemodeEnabled = false,
@@ -298,7 +300,9 @@ export function selectBotExtensions({
     return {
       isDedicated: false,
       selectedExtensions: [
-        ...coreExtensions,
+        ...coreExtensions.filter(extension => !nativeCuaExtension ||
+          (extension.name !== 'host.shower' && extension.name !== 'host.cua')),
+        ...(nativeCuaExtension ? [nativeCuaExtension] : []),
         ...botHostExtensions,
         ...(codemodeEnabled && codemodeExtension ? [codemodeExtension] : []),
         ...pluginExtensions,
@@ -624,6 +628,7 @@ export async function openRuntime(options) {
   let googleSetup = null;
   let submitGoogleSetupTurn = null;
   let coreExtensions = [];
+  let nativeCuaExtension = null;
   const proactiveAssistantByBot = new Map(); // botId -> { role, accounts }
   const dedicatedAllowedPluginExtNamesByBot = new Map(); // botId -> Set<string>
   const getProactiveAssistantConfig = (botId) => proactiveAssistantByBot.get(botId) ?? null;
@@ -779,6 +784,7 @@ export async function openRuntime(options) {
     if (typeof modelRef === 'string' && modelRef.trim() !== '') {
       try { model = parseModelRef(modelRef.trim()); } catch { /* ignore invalid ref during profile snapshot */ }
     }
+    const bot = host.getBot(botId);
     const soul = host.getBotSoul(botId).text;
     const instructions = workMeta ? workInstructions(soul, workMeta) : (soul === '' ? null : soul);
     const pluginExtensions = plugins.extensionsFor(botId);
@@ -788,6 +794,7 @@ export async function openRuntime(options) {
     const codemodeEnabled = Boolean(selection.codemode) || codemodeOnly;
     const { isDedicated, selectedExtensions, selectedPluginExtensions } = selectBotExtensions({
       coreExtensions,
+      nativeCuaExtension: bot?.computerUseMode === 'native' ? nativeCuaExtension : null,
       botHostExtensions,
       pluginExtensions,
       codemodeEnabled,
@@ -800,7 +807,7 @@ export async function openRuntime(options) {
     // thinkingLevel 总是给出：(null 表示 SDK 默认) 才能让 reload 后重应用人格时回写变更。
     return {
       // 中心权威 cwd：空闲边界/绑定重入时经 agentProfileChange 写回已映射会话。
-      cwd: host.getBot(botId)?.cwd,
+      cwd: bot?.cwd,
       instructions,
       selectedExtensions,
       pluginTools: selectedPluginExtensions.flatMap((extension) => extension.tools ?? []),
@@ -957,12 +964,10 @@ export async function openRuntime(options) {
       collaboration,
     }),
   }));
-  // 内置 Bot 管理技能目录：只渲染名称/描述索引，
-  // 完整 SKILL.md 由模型按目录经文件工具读取，不把整本手册塞进系统提示。
-  registry.install(defineExtension({
-    name: 'host.operations',
-    tools: createOperationTools({ host, getHarness: () => harness, getCenterClient: () => centerRuntime.getClient(), dataPrivacy }),
-  }));
+  const installOperations = createOperationInstaller(registry, {
+    host, getHarness: () => harness, getCenterClient: () => centerRuntime.getClient(), dataPrivacy,
+  });
+  installOperations(centerRuntime.snapshot.connectorTools);
   registry.install(defineExtension({
     name: 'host.center-files',
     tools: createCenterFilesTools({
@@ -982,7 +987,7 @@ export async function openRuntime(options) {
   if (nativeBridge) {
     registry.install(defineExtension({
       name: 'host.android-tools',
-      tools: createAndroidTools({ host, getHarness: () => harness, nativeBridge }),
+      tools: createAndroidTools({ host, getHarness: () => harness, nativeBridge, shower }),
     }));
   }
   // 统一图形环境工具只在确有后端选择的平台注册（Android 原生桥接 / Windows / Linux）：
@@ -993,9 +998,9 @@ export async function openRuntime(options) {
       tools: createShowerTools({ host, getHarness: () => harness, manager: shower }),
     }));
   }
-  // 内置 Cua 只在有桌面后端的 Windows/Linux 注册；Android 保留原生路径不注册。
-  // 与上游 inventory 一对一，注册先于 coreExtensions 快照与 Harness 打开。
-  const hasCuaDesktop = !nativeBridge && (process.platform === 'win32' || process.platform === 'linux');
+  // Native is never a default extension. Android keeps its existing bridge.
+  const nativeCua = !nativeBridge && ['win32', 'linux', 'darwin'].includes(process.platform)
+    ? createNativeCua() : null;
   let plugins;
   const services = {
     host, models, getHarness: () => harness, context: CTX, getWorkContexts: () => workContexts,
@@ -1477,7 +1482,7 @@ export async function openRuntime(options) {
     // Cua inventory：对固定 Driver 二进制跑一次只读 CLI metadata（list-tools +
     // describe），不启动 mcp --direct、不 ensure 虚拟屏、不申请管理员。资源缺失或
     // metadata 不合法在此明确失败，本 catch 负责清理已开的 host/owner。
-    if (hasCuaDesktop) {
+    if (nativeCua && process.platform !== 'darwin') {
       registry.install(defineExtension({
         name: 'host.cua',
         tools: await createCuaTools({ host, getHarness: () => harness, manager: shower }),
@@ -1495,6 +1500,15 @@ export async function openRuntime(options) {
       extension !== finalBudgetExtension &&
       extension !== codemodeExtension &&
       extension !== mcpDispatchExtension);
+    if (nativeCua) {
+      nativeCuaExtension = defineExtension({
+        name: 'host.native-cua',
+        tools: await createCuaTools({ host, getHarness: () => harness, nativeCua }),
+        sections: [section('host-native-cua', () =>
+          "Native Computer Use is enabled for this Bot. cua_* acts directly on the Host user's real desktop and existing apps. Other users or Bots may change focus. Observe before acting. Report CUA errors; never switch to Shower or bypass user consent.")],
+      });
+      registry.install(nativeCuaExtension);
+    }
     browserSetup = await openRuntimeBrowserSetup({
       host,
       registry,
@@ -1558,6 +1572,7 @@ export async function openRuntime(options) {
       try { googleSetup.close(); } catch { /* close 失败不掩盖原错误 */ }
     }
     await vault.close();
+    try { await nativeCua?.close(); } catch { /* preserve the startup error */ }
     try { await shower.close(); } catch { /* close 失败不掩盖原错误 */ }
     try { await collaboration.close(); } catch { /* close 失败不掩盖原错误 */ }
     try { await cleanupEnvs(); } catch { /* open 失败清理不掩盖原错误 */ }
@@ -1591,6 +1606,10 @@ export async function openRuntime(options) {
     plugins,
     registry,
     profileFor,
+    updateOperations(flags) {
+      const extension = installOperations(flags);
+      if (extension) coreExtensions = coreExtensions.map(item => item.name === extension.name ? extension : item);
+    },
     mcpDispatchExtension,
     centerRuntime,
     setOnline: (value) => { online = value; },
@@ -1606,6 +1625,7 @@ export async function openRuntime(options) {
     learningIdleSettleMs: options?.learningIdleSettleMs,
     collaboration,
     shower,
+    nativeCua,
     browserSetup,
     googleSetup,
     setGoogleSetupTurnSubmitter: (fn) => { submitGoogleSetupTurn = fn; },
@@ -1641,7 +1661,7 @@ function parseBindingKey(key) {
   }
 }
 
-function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, profileFor, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
+function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, profileFor, updateOperations, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, nativeCua, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
   let closePromise = null;
   let closing = false;
   let centerOnline = false;
@@ -2064,6 +2084,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       try { await browserSetup.close(); } catch (err) { errors.push(err); }
       try { setGoogleSetupTurnSubmitter?.(null); } catch { /* ignore */ }
       try { await googleSetup?.close(); } catch (err) { errors.push(err); }
+      try { await nativeCua?.close(); } catch (err) { errors.push(err); }
       try { await shower.close(); } catch (err) { errors.push(err); }
       // 排空已接纳导入，但共享消息账本须保留到原生工具退出。
       try { await workContexts.quiesce(); } catch (err) { errors.push(err); }
@@ -2787,6 +2808,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     selfSoulQueue.delete(botId);
     await schedules.deleteBot(bot);
     await browserSetup.releaseBot(botId);
+    await nativeCua?.release(botId);
     try { googleSetup?.forgetBot(botId); } catch { /* ignore */ }
     host.deleteBot({ botId });
     replyGenerations.delete(botId);
@@ -2924,6 +2946,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         const valid = snapshot?.protocol === 1 && snapshot.deviceId === host.deviceId &&
           Number.isSafeInteger(snapshot.revision) && snapshot.revision >= highestRevision;
         if (valid) {
+          updateOperations(snapshot.connectorTools);
           const credentials = snapshot.credentials ?? {};
           const desired = new Map((snapshot.bots ?? []).map((bot) => [bot.botId, bot]));
           for (const record of host.listBots()) {
@@ -3049,6 +3072,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         throw errWithCode('invalid or stale center snapshot', 'INVALID_ARGUMENT');
       }
       highestRevision = snapshot.revision;
+      updateOperations(snapshot.connectorTools);
       // 模型注册表只在执行字段变化时重建；Bot 选择不在此处发布。
       const nextRegistryKey = centerRegistryKey(snapshot);
       if (nextRegistryKey !== registryKey) {
@@ -3226,6 +3250,30 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     getCurrentDevice: collaboration.getCurrentDevice,
     createBot: createRuntimeBot,
     getBot: (botId) => requireBot(botId),
+    // Only the authenticated user control surface can change this grant. Never
+    // retarget a queued operation or an ongoing turn to another desktop.
+    setBotComputerUseMode: ({ botId, mode }) => botAdmissions.tryAdmit(botId, async () => {
+      const bot = await requireBot(botId);
+      if (bot.archivedAt) throw errWithCode('bot is archived and read-only', 'BOT_ARCHIVED');
+      if (mode === 'native' && (!nativeCua || getProactiveAssistantConfig(botId)?.role === 'dedicated')) {
+        throw errWithCode('Native Computer Use is unavailable for this Bot', 'CONTROL_UNAVAILABLE');
+      }
+      if (bot.computerUseMode === mode) return bot;
+      if (turns.stopped(botId) || learning.isActive(botId) || await turns.queuedCount(bot) ||
+          await turns.hasActivePin(botId) || !(await botIsIdle(bot))) {
+        throw errWithCode('bot has active or queued work', 'RUNTIME_BUSY');
+      }
+      await nativeCua?.release(botId);
+      const updated = host.setBotComputerUseMode({ botId, mode });
+      try {
+        await refreshBotProfiles(updated);
+      } catch (error) {
+        // A failed refresh must never leave a new real-desktop grant behind.
+        if (mode === 'native') host.setBotComputerUseMode({ botId, mode: 'shower' });
+        throw error;
+      }
+      return updated;
+    }),
     assertModelSelectionAllowed: async (botId, modelRef) => {
       await requireBot(botId);
       if (modelRef != null) parseModelRef(modelRef);
@@ -3275,6 +3323,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       await learning.cancelBot(botId);
       await waits.cancelBot(botId, Number.MAX_SAFE_INTEGER, CTX);
       await schedules.pauseBot(bot);
+      await nativeCua?.release(botId);
       const updated = host.archiveBot({ botId });
       if (onBotsSync) await onBotsSync();
       else scheduleBotsSync();
@@ -3299,6 +3348,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       selfSoulQueue.delete(botId);
       await schedules.deleteBot(bot);
       await browserSetup.releaseBot(botId);
+      await nativeCua?.release(botId);
       try { googleSetup?.forgetBot(botId); } catch { /* ignore */ }
       const res = host.deleteBot({ botId });
       replyGenerations.delete(botId);
@@ -4148,6 +4198,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     getShowerStatus: showerRuntime.getShowerStatus,
     createShowerSession: showerRuntime.createShowerSession,
     getShowerFrame: showerRuntime.getShowerFrame,
+    watchShower: showerRuntime.watchShower,
     sendShowerInput: showerRuntime.sendShowerInput,
     takeoverShower: showerRuntime.takeoverShower,
     releaseShowerSession: showerRuntime.releaseShowerSession,

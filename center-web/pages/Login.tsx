@@ -265,7 +265,7 @@ export default function Login({ onSuccess }: { onSuccess?: () => void }) {
             {showQrCode && challenge && (
               <QrCode
                 value={challenge.qrCode}
-                label={t('中心管理扫码登录二维码', 'Center Admin sign-in QR code')}
+                label={t('PiBot 中心登录二维码', 'PiBot Center sign-in QR code')}
                 fallback={t('无法生成二维码，请改用口令登录。', 'Unable to display a QR code. Sign in with a password instead.')}
               />
             )}

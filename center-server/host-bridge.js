@@ -20,6 +20,8 @@ export function openHostBridge({ dataRoot, store, relay }) {
     const token = store.resolveCredential(credentialId);
     registry.register({ deviceId, token });
     const unsubscribers = new Set();
+    const activeLiveCancels = new Set();
+    let closed = false;
     return {
       deviceId,
       registry,
@@ -74,10 +76,43 @@ export function openHostBridge({ dataRoot, store, relay }) {
       // method whitelist, target identity and timeouts — no
       // second WebSocket to the public link URL and no relaxed permissions.
       async call(target, method, params) {
-        if (!relay.getStatus().onlineDeviceIds.includes(target)) throw Object.assign(new Error('Device offline'), { code: 'DEVICE_OFFLINE' });
+        if (!relay.getStatus().onlineDeviceIds.includes(target)) throw Object.assign(new Error('Device offline'), { code: 'DEVICE_OFFLINE', outcome: 'not-sent' });
         return relay.call(deviceId, target, method, params);
       },
+      // In-process primary live observation over the relay's internalClient path.
+      live(target, liveTarget, handlers) {
+        if (closed) throw Object.assign(new Error('Host bridge closed'), { code: 'DISCONNECTED', outcome: 'not-sent' });
+        if (typeof relay.live !== 'function') {
+          throw Object.assign(new Error('Live streaming unavailable'), { code: 'CONTROL_UNAVAILABLE', outcome: 'not-sent' });
+        }
+        let cleaned = false;
+        let cancelRef = null;
+        const release = () => {
+          if (cleaned) return;
+          cleaned = true;
+          if (cancelRef) activeLiveCancels.delete(cancelRef);
+        };
+        const watch = relay.live(deviceId, target, liveTarget, {
+          onFrame: (frame) => handlers.onFrame(frame),
+          onEnd: (endFrame) => {
+            release();
+            handlers.onEnd(endFrame);
+          },
+        });
+        const cancel = () => {
+          release();
+          watch.cancel();
+        };
+        cancelRef = cancel;
+        if (!cleaned) activeLiveCancels.add(cancel);
+        return { watchId: watch.watchId, cancel };
+      },
       close() {
+        closed = true;
+        for (const cancel of [...activeLiveCancels]) {
+          try { cancel(); } catch { /* ignore */ }
+        }
+        activeLiveCancels.clear();
         for (const cleanup of [...unsubscribers]) cleanup();
         registry.close();
       },

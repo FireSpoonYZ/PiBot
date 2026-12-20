@@ -371,6 +371,7 @@ function createHarness({ offlineDevices = new Set() } = {}) {
             role: bot.name,
             description: bot.description,
             cwd: '/workspace/live-applied',
+            computerUseMode: 'native',
             primaryConversationId: bot.primaryConversationId,
             createdAt: bot.createdAt,
             isPrimary: bot.isPrimary,
@@ -566,6 +567,12 @@ test('pibot_bot_get returns whitelisted metadata, configs, live Host merge, and 
   const detail = await handlers.pibot_bot_get({ deviceId: 'dev-1', botId: 'bot-1' }, actor);
   assert.equal(detail.hostOnline, true);
   assert.equal(detail.hostCwd, '/workspace/live-applied');
+  assert.equal(detail.computerUseMode, 'native');
+  for (const actor of [{ kind: 'bot', deviceId: 'dev-1', botId: 'bot-2' }, { kind: 'oauth', clientId: 'client-1' }]) {
+    await assert.rejects(() => handlers.pibot_bot_update_profile(
+      { deviceId: 'dev-1', botId: 'bot-1', name: 'Updated', computerUseMode: 'native' }, actor,
+    ), { code: 'INVALID_ARGUMENT' });
+  }
   assert.equal(detail.bot.cwd, '/workspace/alpha');
   assert.equal(detail.bot.lastPreview, 'fresh preview');
   assert.equal('rawToken' in detail.bot, false);
@@ -584,6 +591,7 @@ test('pibot_bot_get returns whitelisted metadata, configs, live Host merge, and 
   );
   assert.equal(offlineDetail.hostOnline, false);
   assert.equal(offlineDetail.hostCwd, null);
+  assert.equal(offlineDetail.computerUseMode, null);
   assert.equal(offlineDetail.bot.botId, 'bot-1');
   assert.equal(offlineHarness.bridgeCalls.length, 0);
 

@@ -22,6 +22,8 @@ import type {
   PendingListPage,
   LiveTarget,
   BrowserLiveFrame,
+  ShowerLiveFrame,
+  ShowerStreamEvent,
   TaskActionInput,
 } from './index.js';
 import type {
@@ -198,6 +200,8 @@ export type DesktopLiveFrame =
   | RemoteLiveSnapshot
   | RemoteLiveEnd
   | BrowserLiveFrame
+  | ShowerLiveFrame
+  | { type: 'shower-input-error'; code: string }
   | ScopeDirectorySnapshotFrame
   | ScopeDirectoryUpdateFrame
   | ScopeDirectoryEndFrame;
@@ -356,6 +360,10 @@ export interface DesktopOperationMap {
       };
     }[keyof RemoteControlMethodMap];
     result: RemoteControlMethodMap[keyof RemoteControlMethodMap]['result'];
+  };
+  shower_send: {
+    params: { observationId: string; events: ShowerStreamEvent[] };
+    result: Record<string, never>;
   };
   settings_get: {
     params: { targetDeviceId: string };

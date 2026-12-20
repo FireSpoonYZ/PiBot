@@ -1,0 +1,159 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNotice } from '../notice';
+import { useBotAutoRise, useText } from '../ui';
+import {
+  botChatKey, canGroup, emptyLayout, forgetConversation, groupOf, INACTIVE, moveBot,
+  INACTIVE_LABEL, parseLayout, reconcileLayout, reorderGroup, roomChatKey, UNGROUPED, UNGROUPED_LABEL,
+  type BotGroup, type BotLayout, type GroupBot,
+} from './botGroups';
+import type { LegacyPins } from './chatPins';
+import type { ScopeConversation } from './useScopeConversations';
+import { normalizePartitionKey } from './scopeCache';
+
+type Panel =
+  | { kind: 'edit'; id?: string; add?: string }
+  | { kind: 'move'; key: string }
+  | { kind: 'order'; id: string };
+
+type State = { scope: string; layout: BotLayout; failed: boolean };
+const memory = new Map<string, BotLayout>();
+const storageKey = (scope: string) => 'pibot-bot-groups:v1:' + scope;
+
+function loadLayout(scope: string): State {
+  const fallback = memory.get(scope);
+  if (fallback) return { scope, layout: fallback, failed: true };
+  try {
+    const raw = scope && localStorage.getItem(storageKey(scope));
+    return { scope, layout: raw ? parseLayout(raw) : emptyLayout(), failed: false };
+  } catch {
+    return { scope, layout: emptyLayout(), failed: true };
+  }
+}
+
+export function useBotGroups(
+  namespace: string | null,
+  directory: readonly GroupBot[],
+  localDeviceId: string,
+  rooms: readonly ScopeConversation[],
+  { pinnedKeys, removePin, error: pinError }: LegacyPins,
+  active: boolean,
+) {
+  const t = useText();
+  const { notify, dismiss } = useNotice();
+  const [autoRise] = useBotAutoRise();
+  const scope = namespace ? normalizePartitionKey(namespace) : '';
+  const [saved, setSaved] = useState(() => loadLayout(scope));
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [editing, setEditing] = useState(false);
+  if (saved.scope !== scope) {
+    setSaved(loadLayout(scope));
+    setPanel(null);
+    setEditing(false);
+  }
+  const bots = useMemo(() => new Map(directory.filter(bot => canGroup(bot, localDeviceId))
+    .map(bot => [botChatKey(bot), bot])), [directory, localDeviceId]);
+
+  const layout = useMemo(() => {
+    const times = [...bots].map(([key, bot]) => ({
+      key, activity: Date.parse(bot.lastActivityAt || '') || 0, created: Date.parse(bot.createdAt) || 0,
+    }));
+    for (const room of rooms) {
+      times.push({
+        key: roomChatKey(room.scope.scope.scopeId), activity: Date.parse(room.lastActivityAt || '') || 0, created: 0,
+      });
+    }
+    const primary = directory.find(bot => bot.isPrimary && bot.deviceId === localDeviceId);
+    const base = primary ? forgetConversation(saved.layout, botChatKey(primary)) : saved.layout;
+    return reconcileLayout(base, times, autoRise, pinnedKeys);
+  }, [bots, rooms, autoRise, pinnedKeys, saved.layout, directory, localDeviceId]);
+
+  const current = useRef({ scope, layout });
+  current.current = { scope, layout };
+  const save = useCallback((next: BotLayout) => {
+    if (!scope || current.current.scope !== scope) return;
+    current.current.layout = next;
+    let failed = false;
+    try {
+      localStorage.setItem(storageKey(scope), JSON.stringify(next));
+      memory.delete(scope);
+    } catch {
+      memory.set(scope, next);
+      failed = true;
+    }
+    setSaved({ scope, layout: next, failed });
+  }, [scope]);
+
+  useEffect(() => {
+    if (!scope || scope !== saved.scope || layout === saved.layout || current.current.layout !== layout) return;
+    dismiss('bot-group-change');
+    // Do not overwrite an unreadable layout on startup. Retry storage on the next explicit edit.
+    if (saved.failed) setSaved({ ...saved, layout });
+    else save(layout);
+  }, [scope, layout, saved, save, dismiss]);
+  useEffect(() => {
+    if (!active) {
+      setEditing(false);
+      setPanel(null);
+    }
+    return () => dismiss('bot-group-change');
+  }, [active, dismiss, scope]);
+
+  const change = useCallback((next: BotLayout, title?: string) => {
+    if (!scope || current.current.layout !== layout || next === layout) return;
+    dismiss('bot-group-change');
+    save(next);
+    if (title) notify({
+      id: 'bot-group-change', tone: 'success', title, durationMs: 4800,
+      action: {
+        label: t('撤销', 'Undo'),
+        onClick: () => {
+          dismiss('bot-group-change');
+          if (current.current.layout === next) save(layout);
+        },
+      },
+    });
+  }, [scope, layout, save, notify, dismiss, t]);
+
+  const forgetChat = useCallback((key: string) => {
+    if (current.current.scope !== scope) return;
+    removePin(key);
+    const before = current.current.layout;
+    const next = forgetConversation(before, key);
+    if (next !== before) {
+      dismiss('bot-group-change');
+      save(next);
+    }
+  }, [save, dismiss, scope, removePin]);
+
+  const nameOf = (group: BotGroup) => group.id === INACTIVE ? t(...INACTIVE_LABEL)
+    : group.id === UNGROUPED ? t(...UNGROUPED_LABEL) : group.name;
+  const openMove = useCallback((key: string) => setPanel({ kind: 'move', key }), []);
+  function move(key: string, id: string, before?: string) {
+    const bot = bots.get(key);
+    const group = layout.groups.find(g => g.id === id);
+    if (!bot || !group) return;
+    const name = nameOf(group);
+    change(moveBot(layout, key, id, before), group.keys.includes(key)
+      ? t(`已调整「${bot.role}」的位置`, `Reordered “${bot.role}”`)
+      : t(`「${bot.role}」已移到「${name}」`, `Moved “${bot.role}” to “${name}”`));
+  }
+  function order(id: string, to: number) {
+    const group = layout.groups.find(g => g.id === id);
+    if (group) change(reorderGroup(layout, id, to),
+      t(`「${nameOf(group)}」已移到第 ${to + 1} 位`, `Moved “${nameOf(group)}” to position ${to + 1}`));
+  }
+  const toggle = (id: string) => change({
+    ...layout,
+    groups: layout.groups.map(g => g.id === id ? { ...g, collapsed: !g.collapsed } : g),
+  });
+
+  return {
+    scope, layout, bots, panel: active ? panel : null, setPanel, editing, setEditing,
+    nameOf, change, move, order, openMove, toggle, forgetChat,
+    groupFor: (key: string) => scope && bots.has(key) ? groupOf(layout, key) : undefined,
+    error: saved.failed ? t('分组未能读写本机存储，调整可能仅在本次使用中有效。',
+      'Group storage is unavailable. Changes may last only for this session.') : pinError,
+  };
+}
+
+export type BotGroups = ReturnType<typeof useBotGroups>;

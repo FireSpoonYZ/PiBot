@@ -243,7 +243,6 @@ export interface BotScheduleTask {
   monthDay?: number;
   alarmMode?: 'alarmClock' | 'exact';
   vibrate?: boolean;
-  deleteAfterRun?: boolean;
   nextRunAt: number;
   latestRun?: BotScheduleLatestRun | null;
 }
@@ -254,6 +253,7 @@ export interface BotScheduleState {
   schedulingError: string;
   timeZone: string;
   now: number;
+  sampledAt: number;
 }
 
 export interface BotScheduleDraft {
@@ -268,7 +268,6 @@ export interface BotScheduleDraft {
   monthDay: number;
   alarmMode: 'alarmClock' | 'exact';
   vibrate: boolean;
-  deleteAfterRun: boolean;
 }
 
 export function formatScheduleNextRun(

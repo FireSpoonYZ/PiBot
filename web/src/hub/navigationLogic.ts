@@ -9,6 +9,7 @@ export type SettingsSubPage =
   | 'manual'
   | 'updates'
   | 'permissions'
+  | 'phone-apps'
   | 'clipboard'
   | 'advanced';
 

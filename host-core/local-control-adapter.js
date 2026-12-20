@@ -4,6 +4,9 @@
 // fetch; never opens Runtime, files, or other local state. All errors carry a
 // fixed .code and .outcome (not-sent / unconfirmed / responded).
 import { createHash, randomUUID } from 'node:crypto';
+import { on } from 'node:events';
+import WebSocket from 'ws';
+import { inputMessage, receiveShowerMessage } from './shower-rustdesk.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createControlClient, ControlApiError } from './control-client.js';
 import { assertId } from './message-protocol.js';
@@ -241,6 +244,7 @@ const METHOD_HANDLERS = new Map([
   ['listBots', (control, params, signal) => control.listBots({ signal })],
   ['createBot', (control, params, signal) => control.createBot(params, { signal })],
   ['updateBotProfile', (control, params, signal) => control.updateBotProfile(params, { signal })],
+  ['setBotComputerUseMode', (control, params, signal) => control.setBotComputerUseMode(params, { signal })],
   ['setPrimaryBot', (control, params, signal) => control.setPrimaryBot(params.botId, { signal })],
   ['archiveBot', (control, params, signal) => control.archiveBot(params.botId, { signal })],
   ['unarchiveBot', (control, params, signal) => control.unarchiveBot(params.botId, { signal })],
@@ -352,9 +356,9 @@ const METHOD_HANDLERS = new Map([
   ['getShowerFrame', (control, params, signal) =>
     control.getShowerFrame(showerTarget(params), params.sessionId, params.limits ?? {}, { signal })],
   ['sendShowerInput', (control, params, signal) =>
-    control.sendShowerInput(showerTarget(params), params.sessionId, params.input, { signal })],
+    control.sendShowerInput(showerTarget(params), params.sessionId, params.input, { signal, viewId: params.viewId })],
   ['takeoverShower', (control, params, signal) =>
-    control.takeoverShower(showerTarget(params), params.sessionId, { signal })],
+    control.takeoverShower(showerTarget(params), params.sessionId, { signal, viewId: params.viewId })],
   ['releaseShowerSession', (control, params, signal) =>
     control.releaseShowerSession(showerTarget(params), params.sessionId, { signal })],
   ['manageTasks', (control, params, signal) => control.manageTasks(params, { signal })],
@@ -447,6 +451,44 @@ async function executeCall(config, expectedDeviceId, method, params, { signal, c
   }
 }
 
+async function* openShower(config, expectedDeviceId, target, { signal, caller, onSend }) {
+  const state = { tooLarge: false };
+  const control = createControlClient({ ...config, fetch: boundedFetch(state) });
+  await requireControlIdentity(control, expectedDeviceId, state, signal);
+  const url = new URL('/v1/shower/live', config.url);
+  url.protocol = 'ws:';
+  const ws = new WebSocket(url, {
+    headers: {
+      Authorization: 'Bearer ' + config.token,
+      'X-PiBot-Control-Client': caller?.clientId ?? config.defaultClientId,
+      'X-PiBot-Control-Transport': caller?.transport ?? 'local',
+    },
+    perMessageDeflate: false,
+  });
+  let failure;
+  ws.on('error', () => {});
+  ws.once('close', (code, reason) => {
+    if (code !== 1000 && !signal?.aborted) {
+      const name = reason.toString();
+      failure = controlError(SHOWER_ERROR_CODES.includes(name) ? name : 'DISCONNECTED', 'unconfirmed');
+    }
+  });
+  ws.once('open', () => {
+    ws.send(JSON.stringify(target));
+    onSend(bytes => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(bytes);
+    });
+  });
+  try {
+    for await (const [bytes] of on(ws, 'message', { signal, close: ['close'], highWaterMark: 2, lowWaterMark: 1 })) {
+      yield bytes;
+    }
+    if (failure) throw failure;
+  } finally {
+    ws.terminate();
+  }
+}
+
 async function prepareBrowserFrames(config, expectedDeviceId, target, { signal, caller } = {}) {
   const { botId, pageId, sessionId, lease } = target;
   const input = {
@@ -489,13 +531,28 @@ async function prepareBrowserFrames(config, expectedDeviceId, target, { signal, 
  * text/event-stream 时透传原始 Response，其余响应（含 JSON 错误）仍有界读取；
  * 始终 redirect:error。浏览器观察复用鉴权回环，桌面在重绘时交付下一帧。
  */
-async function* live(config, expectedDeviceId, target, { signal, caller } = {}) {
+async function* live(config, expectedDeviceId, target, { signal, caller, onSend } = {}) {
   requireValidId(expectedDeviceId);
   let normTarget;
   try {
     normTarget = normalizeLiveTarget(target);
   } catch {
     throw controlError('INVALID_ARGUMENT', 'not-sent');
+  }
+  if (normTarget.kind === 'shower') {
+    let write;
+    const channel = openShower(config, expectedDeviceId, normTarget, {
+      signal, caller, onSend(send) {
+        write = send;
+        onSend?.(event => send(inputMessage(event)));
+      },
+    });
+    for await (const bytes of channel) {
+      const event = receiveShowerMessage(bytes, normTarget, write);
+      if (event) yield event;
+    }
+    yield { type: 'end', reason: 'session_closed' };
+    return;
   }
   if (normTarget.kind === 'browser') {
     const capture = await prepareBrowserFrames(config, expectedDeviceId, normTarget, { signal, caller });
@@ -530,6 +587,8 @@ async function* live(config, expectedDeviceId, target, { signal, caller } = {}) 
     url: config.url,
     token: config.token,
     fetch: boundedFetch(state, { sseOk: true }),
+    clientId: caller?.clientId ?? config.defaultClientId,
+    controlTransport: caller?.transport ?? 'local',
   });
   await requireControlIdentity(control, expectedDeviceId, state, signal);
   const liveOptions = { signal, googleApproval: normTarget.googleApproval };
@@ -700,6 +759,7 @@ export function createLocalControlAdapter(options) {
   };
   execute.live = (expectedDeviceId, target, liveOptions = {}) =>
     live(config, expectedDeviceId, target, liveOptions);
+  execute.openShower = (expectedDeviceId, target, options) => openShower(config, expectedDeviceId, target, options);
   execute.prepareBrowserFrames = (expectedDeviceId, target, streamOptions) =>
     prepareBrowserFrames(config, expectedDeviceId, target, streamOptions);
   execute.getHostInfo = (callOptions = {}) => fetchHostInfo(config, callOptions);

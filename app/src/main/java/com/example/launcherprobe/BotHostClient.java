@@ -596,7 +596,7 @@ final class BotHostClient {
     }
 
     /**
-     * 剪贴板同步专用的默认进程凭据快照（仅默认进程包内可见，绝不经 UI 桥或 WebView 暴露）。
+     * 剪贴板同步和本机绑定校验共用的默认进程凭据快照（绝不经 UI 桥或 WebView 暴露）。
      * generation 随中心凭据变化、断连、永久错误与退出递增，确保旧链接与回调立即可被围栏失效。
      */
     static final class ClipboardCredentials {
@@ -622,6 +622,13 @@ final class BotHostClient {
             this.linkAllowed = linkAllowed;
             this.connecting = connecting;
             this.blockedErrorCode = blockedErrorCode;
+        }
+
+        // A running Host may still have the previous pairing after a partial reconnect.
+        boolean matchesHost(String url, String hostId, String token, String ca) {
+            return linkAllowed && origin.equals(ClipboardSyncStorage.normalizeOrigin(url))
+                    && deviceId.equals(hostId) && deviceToken.equals(token)
+                    && (caPem == null ? "" : caPem).equals(ca);
         }
     }
 

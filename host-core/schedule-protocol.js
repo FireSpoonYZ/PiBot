@@ -139,9 +139,6 @@ export function validateScheduleTaskFields(task) {
   if (task.vibrate !== undefined && typeof task.vibrate !== 'boolean') {
     throw invalid('vibrate 必须是布尔值');
   }
-  if (task.deleteAfterRun !== undefined && typeof task.deleteAfterRun !== 'boolean') {
-    throw invalid('deleteAfterRun 必须是布尔值');
-  }
   if (task.weekday !== undefined && (!Number.isInteger(task.weekday) || task.weekday < 1 || task.weekday > 7)) {
     throw invalid('weekday 必须是 1..7 的整数');
   }
@@ -165,6 +162,10 @@ export function normalizeScheduleTaskInput(input) {
   if (!isPlainObject(input)) throw invalid('缺少参数');
   const action = input.action;
   if (typeof action !== 'string' || action === '') throw invalid('缺少 action');
+  // Older clients send this flag even when the user never touched it.
+  if (input.deleteAfterRun !== undefined && typeof input.deleteAfterRun !== 'boolean') {
+    throw invalid('deleteAfterRun 必须是布尔值');
+  }
   switch (action) {
     case 'list': {
       rejectUnknownFields(input, LIST_FIELDS);
@@ -207,7 +208,6 @@ export function normalizeScheduleTaskInput(input) {
       if (input.monthDay !== undefined) out.monthDay = input.monthDay;
       if (input.alarmMode !== undefined) out.alarmMode = input.alarmMode;
       if (input.vibrate !== undefined) out.vibrate = input.vibrate;
-      if (input.deleteAfterRun !== undefined) out.deleteAfterRun = input.deleteAfterRun;
       validateScheduleTaskFields(out);
       return out;
     }
@@ -230,7 +230,6 @@ export function normalizeScheduleTaskInput(input) {
         'monthDay',
         'alarmMode',
         'vibrate',
-        'deleteAfterRun',
       ]) {
         if (input[key] !== undefined) {
           out[key] = Array.isArray(input[key]) ? input[key].slice() : input[key];

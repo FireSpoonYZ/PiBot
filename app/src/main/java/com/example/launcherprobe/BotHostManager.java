@@ -199,6 +199,7 @@ public final class BotHostManager {
     private final Object lock = new Object();
     private final SharedPreferences prefs;
     private final SharedPreferences credentialPrefs;
+    final PhoneApps phoneApps;
     private final String workspacePath;
 
     private volatile Phase phase = Phase.STOPPED;
@@ -221,6 +222,8 @@ public final class BotHostManager {
         this.context = context.getApplicationContext();
         this.prefs = this.context.getSharedPreferences(PREFS_BOT_HOST, Context.MODE_PRIVATE);
         this.credentialPrefs = this.context.getSharedPreferences(PREFS_CREDENTIALS, Context.MODE_PRIVATE);
+        phoneApps = new PhoneApps(credentialPrefs, this.context.getSharedPreferences("phone_app_receipts", Context.MODE_PRIVATE),
+                new PhoneAppConnection(this.context), this::phoneCenterPaired, new PhoneLocation(this.context));
         this.workspacePath = new File(this.context.getFilesDir(), "bot-host/workspaces").getAbsolutePath();
         // 进程冷启动：持久化运行中/启动中/停止中一律视为已停止（子进程守父退出）。
         this.lastDeviceId = prefs.getString(PREF_DEVICE_ID, null);
@@ -324,6 +327,10 @@ public final class BotHostManager {
             SharedPreferences.Editor editor = credentialPrefs.edit()
                     .putString(PREF_CENTER_URL, url).putString(PREF_CENTER_CA, ca);
             if (!token.isEmpty()) editor.putString(PREF_CENTER_TOKEN, token);
+            if (!url.equals(previousUrl) || (!token.isEmpty() && !token.equals(previousToken))
+                    || !ca.equals(previousCa == null ? "" : previousCa)) {
+                phoneApps.resetBinding(editor);
+            }
             boolean saved;
             try { saved = editor.commit(); } catch (RuntimeException failure) { saved = false; }
             if (!saved) {
@@ -349,6 +356,23 @@ public final class BotHostManager {
 
     boolean centerSettingsConfirmed() {
         synchronized (lock) { return !centerSettingsUnconfirmed; }
+    }
+
+    private boolean phoneCenterPaired() {
+        BotHostClient.ClipboardCredentials client = BotHostClient.get(context).clipboardSyncCredentials();
+        return client != null && client.matchesHost(credentialPrefs.getString(PREF_CENTER_URL, ""), lastDeviceId,
+                credentialPrefs.getString(PREF_CENTER_TOKEN, ""), credentialPrefs.getString(PREF_CENTER_CA, ""));
+    }
+
+    /** Only the local settings screen may change grants. Never hold the generation lock during Binder discovery. */
+    CompletableFuture<JSONObject> phoneAppSettings(JSONObject input, BooleanSupplier sessionOpen) {
+        return onControl(() -> {
+            boolean paired = phoneCenterPaired();
+            synchronized (lock) {
+                if (!sessionOpen.getAsBoolean()) return failedFuture(new CancellationException());
+                return phoneApps.settings(input, paired && !centerSettingsUnconfirmed, running(gen));
+            }
+        });
     }
 
     // ---------- 生命周期 ----------

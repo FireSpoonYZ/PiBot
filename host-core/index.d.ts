@@ -41,12 +41,21 @@ import type {
   ShowerTarget,
 } from './shower-protocol.js';
 
+export type ComputerUseMode = 'shower' | 'native';
+
+export interface SetBotComputerUseModeInput {
+  botId: string;
+  mode: ComputerUseMode;
+}
+
 export interface BotRecord {
   botId: string;
   deviceId: string;
   role: string;
   description: string;
   cwd: string;
+  /** Absent on older Hosts and directory summaries. */
+  computerUseMode?: ComputerUseMode;
   modelRef: string | null;
   primaryConversationId: string;
   createdAt: string;
@@ -95,6 +104,7 @@ export interface Host {
   readonly defaultWorkspace: string;
   createBot(input: CreateBotInput): BotRecord;
   updateBotProfile(input: UpdateBotProfileInput): BotRecord;
+  setBotComputerUseMode(input: SetBotComputerUseModeInput): BotRecord;
   getHostProfile(): HostProfile;
   setPrimaryBot(input: { botId: string }): BotRecord;
   archiveBot(input: { botId: string }): BotRecord;
@@ -770,6 +780,7 @@ export interface Runtime {
   getUpdateState(): { maintenance: boolean };
   getCurrentDevice(): Promise<{ deviceId: string; displayName: string; platform: string; arch: string }>;
   createBot(input: CreateBotInput): Promise<BotRecord>;
+  setBotComputerUseMode(input: SetBotComputerUseModeInput): Promise<BotRecord>;
   setPrimaryBot(botId: string): Promise<BotRecord>;
   archiveBot(botId: string): Promise<BotRecord>;
   unarchiveBot(botId: string): Promise<BotRecord>;
@@ -1743,6 +1754,7 @@ export interface ControlClientCommonMethods<
   listBots(options?: TCallOptions): Promise<BotRecord[]>;
   createBot(input: CreateBotInput, options?: TCallOptions): Promise<BotRecord>;
   updateBotProfile(input: UpdateBotProfileInput, options?: TCallOptions): Promise<BotRecord>;
+  setBotComputerUseMode(input: SetBotComputerUseModeInput, options?: TCallOptions): Promise<BotRecord>;
   getBot(botId: string, options?: TCallOptions): Promise<BotRecord>;
   findByRequest(requestId: string, options?: TCallOptions): Promise<BotRecord>;
   submit(botId: string, input: SubmissionInput, options?: TCallOptions): Promise<PrimarySubmission>;
@@ -1812,15 +1824,15 @@ export interface ControlClientCommonMethods<
   getShowerStatus(target: ShowerTarget, options?: TCallOptions): Promise<ShowerSession>;
   createShowerSession(target: ShowerTarget, input?: ShowerCreateOptions, options?: TCallOptions): Promise<ShowerSession>;
   getShowerFrame(target: ShowerTarget, sessionId: string, limits?: ShowerFrameLimits, options?: TCallOptions): Promise<ShowerFrame>;
-  sendShowerInput(target: ShowerTarget, sessionId: string, input: ShowerInput, options?: TCallOptions): Promise<Record<string, unknown>>;
+  sendShowerInput(target: ShowerTarget, sessionId: string, input: ShowerInput, options?: TCallOptions & { viewId?: string }): Promise<Record<string, unknown>>;
   /** Aborts the matching conversation; resolves with the current status. */
-  takeoverShower(target: ShowerTarget, sessionId: string, options?: TCallOptions): Promise<ShowerSession>;
+  takeoverShower(target: ShowerTarget, sessionId: string, options?: TCallOptions & { viewId?: string }): Promise<ShowerSession>;
   releaseShowerSession(target: ShowerTarget, sessionId: string, options?: TCallOptions): Promise<Record<string, unknown>>;
   manageTasks(input: TaskActionInput, options?: TCallOptions): Promise<Record<string, unknown>>;
 }
 
 /**
- * Root `@e-launcher/host-core` ControlClient view (73 methods).
+ * Root `@e-launcher/host-core` ControlClient view.
  * Add future root-only methods here (not on `ControlClientCommonMethods`) so they
  * do not silently become part of `@e-launcher/host-core/control-client`.
  */
@@ -2591,6 +2603,19 @@ export interface OpenRelayServerOptions {
   onHostDisconnect?: (deviceId: string) => void;
 }
 
+export type RelayInternalLiveDataFrame =
+  | BotLiveSnapshot
+  | (BotLiveUpdate & { baseSequence: number });
+
+export type RelayInternalLiveEndFrame =
+  | RemoteLiveEnd
+  | { type: 'end'; reason: 'error'; code: string };
+
+export interface RelayInternalLiveWatch {
+  readonly watchId: string;
+  cancel(): void;
+}
+
 export interface RelayServer {
   readonly url: string | null;
   readonly httpServer?: import('node:http').Server;
@@ -2603,6 +2628,15 @@ export interface RelayServer {
     method: K,
     params: RemoteControlMethodMap[K]['params'],
   ): Promise<RemoteControlMethodMap[K]['result']>;
+  live(
+    clientDeviceId: string,
+    targetDeviceId: string,
+    target: { kind: 'primary'; botId: string; googleApproval?: true },
+    handlers: {
+      onFrame: (frame: RelayInternalLiveDataFrame) => boolean | void;
+      onEnd: (frame: RelayInternalLiveEndFrame) => void;
+    },
+  ): RelayInternalLiveWatch;
   close(): Promise<void>;
 }
 
@@ -2944,6 +2978,7 @@ export interface RemoteControlMethodMap {
   listBots: { params: Record<string, never>; result: BotRecord[] };
   createBot: { params: CreateBotInput; result: BotRecord };
   updateBotProfile: { params: UpdateBotProfileInput; result: BotRecord };
+  setBotComputerUseMode: { params: SetBotComputerUseModeInput; result: BotRecord };
   setPrimaryBot: { params: { botId: string }; result: BotRecord };
   archiveBot: { params: { botId: string }; result: BotRecord };
   unarchiveBot: { params: { botId: string }; result: BotRecord };
@@ -3004,10 +3039,10 @@ export interface RemoteControlMethodMap {
     result: ShowerFrame;
   };
   sendShowerInput: {
-    params: { botId: string; scopeId?: string; sessionId: string; input: ShowerInput };
+    params: { botId: string; scopeId?: string; sessionId: string; input: ShowerInput; viewId?: string };
     result: Record<string, unknown>;
   };
-  takeoverShower: { params: { botId: string; scopeId?: string; sessionId: string }; result: ShowerSession };
+  takeoverShower: { params: { botId: string; scopeId?: string; sessionId: string; viewId?: string }; result: ShowerSession };
   releaseShowerSession: {
     params: { botId: string; scopeId?: string; sessionId: string };
     result: Record<string, unknown>;
@@ -3094,8 +3129,31 @@ export interface ScopesLiveTarget {
 export type LiveTarget =
   | { kind: 'primary'; botId: string; googleApproval?: true }
   | { kind: 'work'; botId: string; scopeId: string; googleApproval?: true }
+  | ShowerLiveTarget
   | BrowserLiveTarget
   | ScopesLiveTarget;
+
+export interface ShowerLiveTarget {
+  kind: 'shower';
+  botId: string;
+  sessionId: string;
+  viewId: string;
+  codec: 'h264' | 'jpeg';
+  fps: number;
+}
+
+export type ShowerStreamEvent =
+  | Extract<ShowerInput, { type: 'pointer' | 'scroll' | 'key' | 'text' }>
+  | { type: 'video'; fps?: number; jpeg?: boolean; refresh?: boolean };
+
+export interface ShowerLiveFrame {
+  type: 'shower-frame';
+  frame: {
+    sessionId: string; seq: number; codec: 'h264' | 'jpeg'; key: boolean; pts?: number;
+    width: number; height: number; imageWidth: number; imageHeight: number;
+    data: string;
+  };
+}
 
 export interface BrowserLiveTarget {
   kind: 'browser';
@@ -3156,10 +3214,12 @@ export interface RemoteControl {
     target: { kind: 'primary'; botId: string },
     options: { signal?: AbortSignal; deltas: true },
   ): AsyncIterable<RemoteLiveSnapshot | BotLiveUpdate | RemoteLiveEnd>;
-  live(targetDeviceId: string, target: Exclude<LiveTarget, BrowserLiveTarget | ScopesLiveTarget>, options?: { signal?: AbortSignal; deltas?: false }): AsyncIterable<RemoteLiveSnapshot | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: Exclude<LiveTarget, ShowerLiveTarget | BrowserLiveTarget | ScopesLiveTarget>, options?: { signal?: AbortSignal; deltas?: false }): AsyncIterable<RemoteLiveSnapshot | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: ShowerLiveTarget, options?: { signal?: AbortSignal }):
+    AsyncIterable<ShowerLiveFrame | { type: 'shower-input-error'; code: string } | RemoteLiveEnd> & { send(event: ShowerStreamEvent): void };
   live(targetDeviceId: string, target: BrowserLiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<BrowserLiveFrame | RemoteLiveEnd>;
   live(targetDeviceId: string, target: ScopesLiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame | RemoteLiveEnd>;
-  live(targetDeviceId: string, target: LiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | BrowserLiveFrame | ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame | RemoteLiveEnd>;
+  live(targetDeviceId: string, target: LiveTarget, options?: { signal?: AbortSignal }): AsyncIterable<RemoteLiveSnapshot | BrowserLiveFrame | ShowerLiveFrame | ScopeDirectorySnapshotFrame | ScopeDirectoryUpdateFrame | RemoteLiveEnd>;
   close(): void;
 }
 
@@ -3193,7 +3253,7 @@ export interface LocalControlAdapter {
     expectedDeviceId: string,
     target: LiveTarget,
     options?: LocalControlAdapterCallOptions,
-  ): AsyncIterable<BotLiveFrame | WorkLiveFrame>;
+  ): AsyncIterable<BotLiveFrame | WorkLiveFrame | BrowserLiveFrame | ShowerLiveFrame>;
   getHostInfo(options?: LocalControlAdapterCallOptions): Promise<ControlHostInfo>;
   getSettings(expectedDeviceId: string, options?: LocalControlAdapterCallOptions): Promise<LocalSettingsSnapshot>;
   setSettings(

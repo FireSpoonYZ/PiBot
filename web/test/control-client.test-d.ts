@@ -57,7 +57,7 @@ type EntrypointOptionMethodNames =
   | 'scopeHistory';
 
 export type ControlClientSurfaceAssertions = [
-  // Exact asymmetric method boundaries: 73 root vs 71 subpath, 60 in shared base, neither has discoverProviderModels.
+  // Exact asymmetric method boundaries; neither has discoverProviderModels.
   AssertTrue<IsExact<Exclude<keyof RootControlClient, keyof SubpathControlClient>, RootOnlyMethodNames>>,
   AssertTrue<IsExact<Exclude<keyof SubpathControlClient, keyof RootControlClient>, SubpathOnlyMethodNames>>,
   AssertTrue<IsExact<Exclude<keyof RootControlClient, keyof ControlClientCommonMethods>, RootOnlyMethodNames | EntrypointOptionMethodNames>>,

@@ -29,34 +29,38 @@ import {
 } from './relay-protocol.js';
 import { assertId, digest, messageError } from './message-protocol.js';
 import { openControlRoutes } from './relay-control.js';
-import {
-  openLiveRoutes,
-  LIVE_MAX_CLIENT_SUBSCRIPTIONS,
-  LIVE_MAX_HOST_SUBSCRIPTIONS,
-  LIVE_MAX_SUBSCRIPTIONS,
-  LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS,
-  LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS,
-  LIVE_MAX_SCOPE_SUBSCRIPTIONS
-} from './relay-live.js';
+import { openLiveRoutes } from './relay-live.js';
+import { isShowerFeedback } from './shower-stream-packet.js';
 import {
   ALL_LIVE_EXTENSIONS,
   NO_LIVE_EXTENSIONS,
   LIVE_EXTENSIONS_HEADER,
   LIVE_EXTENSIONS_HEADER_WIRE,
+  normalizeLiveExtensions,
+  normalizeLiveTarget,
   parseLiveExtensionsHeader,
   formatLiveExtensionsHeader,
   intersectLiveExtensions,
   projectLiveSnapshotForPeer,
   projectLiveUpdateForPeer
 } from './remote-live-protocol.js';
-import { controlMethodTimeoutMs, controlMethodVersion, normalizeControlCall } from './remote-control-protocol.js';
-import { addressBrowserStreamPacket, BROWSER_STREAM_HIGH_WATER_BYTES } from './bot-browser/stream-packet.js';
+import { controlMethodTimeoutMs, controlMethodVersion, normalizeCenterControlCall, PHONE_APP_METHOD, PHONE_APP_PROTOCOL } from './remote-control-protocol.js';
+import { addressBrowserStreamPacket as addressVideoPacket, BROWSER_STREAM_HIGH_WATER_BYTES } from './bot-browser/stream-packet.js';
 import { CLIPBOARD_UPGRADE_HEADER, createClipboardRelay } from './clipboard-relay.js';
 
 const DEFAULT_PORT = 8790;
 const DEFAULT_LISTEN_HOST = '127.0.0.1';
 const MAX_CONNECTIONS = 256;
 const WS_OPEN = 1; // WebSocket.OPEN
+
+// In-process Center client live extensions: allows primary chat state lanes
+// while keeping native Google approval, browser takeover and scope directory off.
+const INTERNAL_LIVE_EXTENSIONS = normalizeLiveExtensions({
+  durableWaits: true,
+  hostSources: true,
+  centerFiles: true,
+  primaryDelta: true,
+});
 
 // Only authenticated host connections that negotiated scopeProtocol:1 may send
 // these fixed business frames; anything else closes REVOKED without routing.
@@ -544,7 +548,7 @@ export async function openRelayServer(options = {}) {
       methodVersion = controlMethodVersion(method);
     } catch {
       // Wire frames are already normalized upstream; internal callers validate
-      // via normalizeControlCall first, so this is unreachable in practice.
+      // via normalizeCenterControlCall first, so this is unreachable in practice.
       return sendControlFailure(client, callId, targetDeviceId, 'INVALID_ARGUMENT', 'not-sent');
     }
     // Legacy clients (no controlProtocol) may still call v1 methods; a method
@@ -557,7 +561,8 @@ export async function openRelayServer(options = {}) {
     if (!peer || !peerUsable(peer)) {
       return sendControlFailure(client, callId, targetDeviceId, 'OFFLINE', 'not-sent');
     }
-    if (peer.controlProtocol < methodVersion) {
+    if (peer.controlProtocol < methodVersion ||
+        (method === PHONE_APP_METHOD && (!peer.phoneApps || internalClients.get(client.deviceId) !== client))) {
       return sendControlFailure(client, callId, targetDeviceId, 'CONTROL_UNAVAILABLE', 'not-sent');
     }
     const outboundParams = (method === 'history' || method === 'workHistory')
@@ -638,13 +643,14 @@ export async function openRelayServer(options = {}) {
   // ---- In-process internal client (center -> host control calls) ----
   // The center calls host control methods through the same routeControlCall
   // placement path a remote client conn would use: identical method whitelist
-  // (normalizeControlCall), target identity/peerUsable check and per-method
+  // (plus the Center-only phone method), target identity/peerUsable check and per-method
   // deadlines. The "client" is a conn-shaped object
   // whose ws is a synchronous in-memory sink: outbound control-result frames
   // settle the per-call promise instead of touching a socket. Internal conns
   // are never added to allConns, so heartbeat/registry scans and socket close
   // cleanup do not apply; relay close() fails every pending call explicitly.
   const internalPending = new Map(); // callId -> {resolve, reject}
+  const internalLiveWatches = new Map(); // watchId -> {watchId, client, targetDeviceId, onFrame, onEnd, closed}
   const internalClients = new Map(); // deviceId -> conn-shaped client
 
   function internalResultError(code, outcome) {
@@ -661,14 +667,51 @@ export async function openRelayServer(options = {}) {
       send(text, cb) {
         let frame = null;
         try { frame = JSON.parse(text); } catch { frame = null; }
-        const pending = frame !== null ? internalPending.get(frame.callId) : undefined;
-        if (pending !== undefined) {
-          internalPending.delete(frame.callId);
-          if (frame.ok === true) pending.resolve(frame.result);
-          else pending.reject(internalResultError(frame.code, frame.outcome));
+        let delivered = true;
+        if (frame !== null) {
+          if (frame.type === 'control-result') {
+            const pending = internalPending.get(frame.callId);
+            if (pending !== undefined) {
+              internalPending.delete(frame.callId);
+              if (frame.ok === true) pending.resolve(frame.result);
+              else pending.reject(internalResultError(frame.code, frame.outcome));
+            }
+          } else if (frame.type === 'live-frame') {
+            const watch = internalLiveWatches.get(frame.watchId);
+            if (watch !== undefined && !watch.closed) {
+              if (frame.targetDeviceId !== watch.targetDeviceId) {
+                delivered = false;
+              } else {
+                try {
+                  if (watch.onFrame(frame.frame) === false) delivered = false;
+                } catch {
+                  delivered = false;
+                }
+              }
+              if (!delivered) {
+                watch.closed = true;
+                internalLiveWatches.delete(frame.watchId);
+              }
+            }
+          } else if (frame.type === 'live-end') {
+            const watch = internalLiveWatches.get(frame.watchId);
+            if (watch !== undefined && !watch.closed) {
+              watch.closed = true;
+              internalLiveWatches.delete(frame.watchId);
+              if (frame.targetDeviceId === watch.targetDeviceId) {
+                const endFrame = frame.code === undefined
+                  ? { type: 'end', reason: frame.reason }
+                  : { type: 'end', reason: frame.reason, code: frame.code };
+                try { watch.onEnd(endFrame); } catch { /* callback must not break routing */ }
+              }
+            }
+          }
         }
         if (typeof cb === 'function') {
           try { cb(); } catch { /* delivery callback must not break routing */ }
+        }
+        if (!delivered) {
+          throw new Error('internal live consumer rejected frame');
         }
       },
       ping() {},
@@ -692,7 +735,7 @@ export async function openRelayServer(options = {}) {
         role: 'client',
         controlProtocol: 2,
         scopeProtocol: 0,
-        liveExtensions: NO_LIVE_EXTENSIONS,
+        liveExtensions: INTERNAL_LIVE_EXTENSIONS,
         helloTimer: null,
         alive: true,
         dead: false,
@@ -710,7 +753,7 @@ export async function openRelayServer(options = {}) {
     try {
       assertId(clientDeviceId, 'clientDeviceId');
       assertId(targetDeviceId, 'targetDeviceId');
-      normalized = normalizeControlCall(method, params);
+      normalized = normalizeCenterControlCall(method, params);
     } catch (err) {
       const code = err && err.code === 'REQUEST_TOO_LARGE' ? 'REQUEST_TOO_LARGE' : 'INVALID_ARGUMENT';
       return Promise.reject(internalResultError(code, 'not-sent'));
@@ -733,6 +776,64 @@ export async function openRelayServer(options = {}) {
     });
     placeControlCall(client, callId, targetDeviceId, normalized.method, normalized.params);
     return promise;
+  }
+
+  // In-process primary live watch: reuses routeLiveOpen/routeLiveCancel target
+  // checks, quotas, peerUsable checks, opening deadlines and extension projection.
+  function internalLive(clientDeviceId, targetDeviceId, target, handlers) {
+    if (closed) throw internalResultError('DISCONNECTED', 'not-sent');
+    if (!handlers || typeof handlers.onFrame !== 'function' || typeof handlers.onEnd !== 'function') {
+      throw invalid('internal live requires onFrame and onEnd callbacks');
+    }
+    assertId(clientDeviceId, 'clientDeviceId');
+    assertId(targetDeviceId, 'targetDeviceId');
+    const normalizedTarget = normalizeLiveTarget(target);
+    if (normalizedTarget.kind !== 'primary') {
+      throw invalid('internal live only supports primary targets');
+    }
+    let device = null;
+    try { device = registry.get(clientDeviceId); } catch { device = null; }
+    if (device === null || device.revokedAt !== null) {
+      throw internalResultError('REVOKED', 'not-sent');
+    }
+    const client = internalClient(clientDeviceId);
+    if (client.dead) {
+      throw internalResultError('DISCONNECTED', 'not-sent');
+    }
+    client.version = device.credentialVersion;
+    const watchId = randomUUID();
+    if (liveRoutes.findByClientWatch(client, watchId) || internalLiveWatches.has(watchId)) {
+      throw internalResultError('INVALID_ARGUMENT', 'not-sent');
+    }
+    const watch = {
+      watchId,
+      client,
+      targetDeviceId,
+      onFrame: handlers.onFrame,
+      onEnd: handlers.onEnd,
+      closed: false,
+    };
+    internalLiveWatches.set(watchId, watch);
+    routeLiveOpen(client, {
+      type: 'live-open',
+      watchId,
+      targetDeviceId,
+      target: normalizedTarget,
+    });
+    if (!watch.closed && !liveRoutes.findByClientWatch(client, watchId)) {
+      watch.closed = true;
+      internalLiveWatches.delete(watchId);
+      try { watch.onEnd({ type: 'end', reason: 'error', code: 'DISCONNECTED' }); } catch { /* ignore */ }
+    }
+    return {
+      watchId,
+      cancel() {
+        if (watch.closed) return;
+        watch.closed = true;
+        internalLiveWatches.delete(watchId);
+        routeLiveCancel(client, { type: 'live-cancel', watchId });
+      },
+    };
   }
 
   // ---- Module 14 live observation routing ----
@@ -764,26 +865,12 @@ export async function openRelayServer(options = {}) {
       const code = !peer || !peerUsable(peer) ? 'OFFLINE' : 'CONTROL_UNAVAILABLE';
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, code);
     }
-    if (frame.target.kind === 'browser' && !peer.liveExtensions.browserScreencast) {
+    if ((frame.target.kind === 'browser' && !peer.liveExtensions.browserScreencast) ||
+        (frame.target.kind === 'shower' && !peer.liveExtensions.showerVideo)) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'CONTROL_UNAVAILABLE');
     }
     if (frame.target.kind === 'scopes' && !peer.liveExtensions.scopeDirectory) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'CONTROL_UNAVAILABLE');
-    }
-    const isScope = frame.target.kind === 'scopes';
-    const atLimit = isScope
-      ? (
-        liveRoutes.scopeSize() >= LIVE_MAX_SCOPE_SUBSCRIPTIONS ||
-        liveRoutes.countClientScopes(conn) >= LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS ||
-        liveRoutes.countHostScopes(peer) >= LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS
-      )
-      : (
-        liveRoutes.size() >= LIVE_MAX_SUBSCRIPTIONS ||
-        liveRoutes.countClient(conn) >= LIVE_MAX_CLIENT_SUBSCRIPTIONS ||
-        liveRoutes.countHost(peer) >= LIVE_MAX_HOST_SUBSCRIPTIONS
-      );
-    if (atLimit) {
-      return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'RPC_BUSY');
     }
     // Field deltas only when the watching client and the Host both negotiated
     // primary-delta-v1 with this relay; any legacy hop keeps full snapshots.
@@ -844,21 +931,42 @@ export async function openRelayServer(options = {}) {
     return record;
   }
 
-  function routeBrowserFrame(conn, packet) {
+  // A Shower channel is full duplex. Only the endpoints parse RustDesk messages.
+  function routeShowerInput(conn, packet) {
+    const record = liveRoutes.findByClientWatch(conn, packet.streamId);
+    if (record?.target.kind !== 'shower' || !peerUsable(record.host)) return;
+    const ws = record.host.ws;
+    if (ws.bufferedAmount + packet.bytes.length > RELAY_HIGH_WATER_BYTES) {
+      liveRoutes.remove(record.routeId);
+      writeFrame(ws, { type: 'live-cancel', routeId: record.routeId }, noop);
+      return sendLiveEndFixed(conn, record.watchId, record.targetDeviceId, 'BACKPRESSURE');
+    }
+    ws.send(addressVideoPacket(packet, record.routeId), { binary: true }, err => { if (err) ws.terminate(); });
+  }
+
+  function routeVideoFrame(conn, packet) {
     const record = receiveLiveRoute(conn, packet.streamId);
     if (!record) return;
-    if (record.target.kind !== 'browser' || (record.seq !== null && packet.seq <= record.seq)) {
+    const shower = packet.type === 'shower-frame';
+    if (shower ? record.target.kind !== 'shower' :
+        record.target.kind !== 'browser' || (record.seq !== null && packet.seq <= record.seq)) {
       return closeWith(conn, RELAY_CLOSE.BAD_FRAME);
     }
     const ws = record.client.ws;
-    if (ws.readyState !== WS_OPEN || ws.bufferedAmount + packet.bytes.length > BROWSER_STREAM_HIGH_WATER_BYTES) {
-      return; // Missing credit ACK lets the Host pace or probe this viewer.
+    const feedback = shower && isShowerFeedback(packet.payload);
+    const limit = feedback ? RELAY_HIGH_WATER_BYTES : BROWSER_STREAM_HIGH_WATER_BYTES;
+    if (ws.readyState !== WS_OPEN || ws.bufferedAmount + packet.bytes.length > limit) {
+      if (feedback) {
+        routeLiveCancel(record.client, record);
+        sendLiveEndFixed(record.client, record.watchId, record.targetDeviceId, 'BACKPRESSURE');
+      }
+      return; // The next sequence gap requests a fresh IDR; never queue stale pictures.
     }
     try {
-      ws.send(addressBrowserStreamPacket(packet, record.watchId), { binary: true }, (err) => {
+      ws.send(addressVideoPacket(packet, record.watchId), { binary: true }, (err) => {
         if (err) ws.terminate();
       });
-      record.seq = packet.seq;
+      if (!shower) record.seq = packet.seq;
       record.opening = false;
       delete record.openingDeadline;
     } catch {
@@ -896,8 +1004,7 @@ export async function openRelayServer(options = {}) {
     }, noop)) {
       // Backpressured client cannot receive the stream: cancel the host and
       // terminate rather than queue unboundedly or silently drop frames.
-      liveRoutes.remove(record.routeId);
-      if (peerUsable(record.host)) {
+      if (liveRoutes.remove(record.routeId) && peerUsable(record.host)) {
         writeFrame(record.host.ws, {
           type: 'live-cancel',
           routeId: record.routeId
@@ -1110,7 +1217,7 @@ export async function openRelayServer(options = {}) {
       if (frame.type === 'control-call' || frame.type === 'control-cancel') {
         // v1 control: any authenticated client
       } else if (
-        (frame.type === 'live-open' || frame.type === 'live-cancel' || frame.type === 'live-ack' ||
+        (frame.type === 'shower-input' || frame.type === 'live-open' || frame.type === 'live-cancel' || frame.type === 'live-ack' ||
           frame.type === 'devices-list' || frame.type === 'device-rename') &&
         conn.controlProtocol === 2
       ) {
@@ -1123,10 +1230,10 @@ export async function openRelayServer(options = {}) {
         return closeWith(conn, RELAY_CLOSE.REVOKED);
       }
     } else if (frame.type === 'control-call' || frame.type === 'control-cancel' ||
-               frame.type === 'live-open' || frame.type === 'live-cancel' || frame.type === 'live-ack' ||
+               frame.type === 'shower-input' || frame.type === 'live-open' || frame.type === 'live-cancel' || frame.type === 'live-ack' ||
                frame.type === 'devices-list' || frame.type === 'device-rename') {
       return closeWith(conn, RELAY_CLOSE.REVOKED);
-    } else if ((frame.type === 'live-frame' || frame.type === 'live-end' || frame.type === 'browser-frame') && conn.controlProtocol !== 2) {
+    } else if ((frame.type === 'live-frame' || frame.type === 'live-end' || frame.type === 'browser-frame' || frame.type === 'shower-frame') && conn.controlProtocol !== 2) {
       return closeWith(conn, RELAY_CLOSE.REVOKED);
     }
 
@@ -1177,14 +1284,17 @@ export async function openRelayServer(options = {}) {
         return routeLiveCancel(conn, frame);
       case 'live-ack':
         return routeLiveAck(conn, frame);
+      case 'shower-input':
+        return routeShowerInput(conn, frame);
       case 'devices-list':
         return routeDevicesList(conn, frame);
       case 'device-rename':
         return routeDeviceRename(conn, frame);
       case 'live-frame':
         return routeLiveFrame(conn, frame);
+      case 'shower-frame':
       case 'browser-frame':
-        return routeBrowserFrame(conn, frame);
+        return routeVideoFrame(conn, frame);
       case 'live-end':
         return routeLiveEnd(conn, frame);
       default:
@@ -1192,7 +1302,7 @@ export async function openRelayServer(options = {}) {
     }
   }
 
-  function onConnection(ws, liveExtensions = NO_LIVE_EXTENSIONS, browserEgress = false) {
+  function onConnection(ws, liveExtensions, headers) {
     if (closed) {
       try { ws.terminate(); } catch { /* socket gone */ }
       return;
@@ -1206,7 +1316,8 @@ export async function openRelayServer(options = {}) {
       scopeProtocol: 0,
       sessionSeq: 0,
       liveExtensions,
-      browserEgress,
+      browserEgress: headers['x-pibot-browser-egress'] === '1',
+      phoneApps: headers['x-pibot-phone-apps'] === PHONE_APP_PROTOCOL,
       helloTimer: null,
       alive: true,
       dead: false,
@@ -1263,7 +1374,7 @@ export async function openRelayServer(options = {}) {
     upgradeLiveExtensions.set(req, liveExtensions);
     try {
       wss.handleUpgrade(req, socket, head, (ws) => {
-        onConnection(ws, liveExtensions, req.headers['x-pibot-browser-egress'] === '1');
+        onConnection(ws, liveExtensions, req.headers);
       });
     } catch {
       socket.destroy();
@@ -1370,6 +1481,15 @@ export async function openRelayServer(options = {}) {
           pending.reject(internalResultError('DISCONNECTED', 'unconfirmed'));
         }
         internalPending.clear();
+        const activeInternalWatches = [...internalLiveWatches.values()];
+        internalLiveWatches.clear();
+        for (const watch of activeInternalWatches) {
+          if (watch.closed) continue;
+          watch.closed = true;
+          try {
+            watch.onEnd({ type: 'end', reason: 'error', code: 'DISCONNECTED' });
+          } catch { /* callback must not break relay close */ }
+        }
         for (const conn of internalClients.values()) conn.dead = true;
         internalClients.clear();
         for (const socket of upgradeSockets) {
@@ -1497,6 +1617,8 @@ export async function openRelayServer(options = {}) {
     // In-process control call: same whitelist/identity/timeouts as a
     // remote client conn. Rejects with an Error carrying {code, outcome}.
     call: internalCall,
+    // In-process primary live watch: reuses routeLiveOpen/routeLiveCancel.
+    live: internalLive,
     close
   };
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { DesktopPanelApi } from '../connection/types';
-import type { UseChatPinsResult } from './chatPins';
+import type { LegacyPins } from './chatPins';
 import { isUnread, readPoint, ReadingState, samePoint, type ConversationRowState, type ReadPoint } from './readingState';
 import { startReadingSync } from './readingSync';
 
@@ -8,7 +8,7 @@ export function useConversationUnread(
   namespace: string | null,
   rows: readonly ConversationRowState[],
   api: DesktopPanelApi | undefined,
-  pins: UseChatPinsResult,
+  pins: LegacyPins,
 ) {
   const state = useMemo(() => new ReadingState(namespace ?? ''), [namespace]);
   const [dm, setDm] = useState<{ state: ReadingState; rows: ConversationRowState[] }>();

@@ -1,6 +1,6 @@
 # Linux 中心部署
 
-中心管理页、API、SSE 与 `/v1/link` 共用容器内的 HTTP `8080`。外部设备经同一个 HTTPS 地址访问，`/v1/link` 使用 WSS。中心进程通过内部调用控制 Relay。
+网页私聊、中心管理页、API、SSE 与 `/v1/link` 共用容器内的 HTTP `8080`。外部设备经同一个 HTTPS 地址访问，`/v1/link` 使用 WSS。中心进程通过内部调用控制 Relay。
 
 ## 镜像与配置
 
@@ -42,7 +42,7 @@ sh scripts/center-build.sh
 
 ## 反向代理
 
-所有路径转发到同一后端，保留外部 Host（含端口），为 WebSocket 传递 Upgrade/Connection，SSE 关闭缓冲。下面是 Nginx 的 location 配置。
+所有路径转发到同一后端，保留外部 Host（含端口）和浏览器的 Origin。为 WebSocket 传递 Upgrade/Connection，为 SSE 和 `POST /api/chat/live` 的 NDJSON 回复流关闭响应缓冲。下面是 Nginx 的 location 配置。
 
 ```nginx
 location /v1/link {
@@ -54,12 +54,15 @@ location /v1/link {
     proxy_read_timeout 3600s;
 }
 location / {
+    client_max_body_size 257m;
     proxy_pass http://127.0.0.1:8080;
     proxy_set_header Host $http_host;
     proxy_buffering off;
     proxy_read_timeout 3600s;
 }
 ```
+
+示例为中心文件默认的 256 MiB 单文件上限预留了表单开销。按实际上传策略调整代理限制，注意图片的 JSON 编码开销；中心和 Host 仍分别校验大小。如果前面还有其他代理，也要检查其请求体上限和流式响应设置。
 
 `CENTER_PUBLIC_URL` 必须是 HTTPS 根 origin（协议、主机与可选端口），不能带子路径、用户信息、查询或片段。WSS 地址自动推导为 `wss://<host>/v1/link`。不再设置 `CENTER_LINK_URL`、第二个 Relay 端口或中心 TLS 证书。
 
@@ -80,6 +83,8 @@ location / {
 旧部署仍可使用环境变量配置。`CENTER_ENCRYPTION_KEY_HEX`、`CENTER_SESSION_KEY_HEX`、`CENTER_OWNER_PASSWORD_HASH` 三项必须同时提供，并保留原值。两个 key 各为独立 32 字节 hex。密码哈希格式为 `scrypt$<salt hex>$<key hex>`。旧 env 按原方式读取。持久配置存在时，冲突的密钥覆盖会被拒绝。
 
 ## 配对与设备身份
+
+浏览器登录中心后默认进入[私聊](../README.md#在浏览器中继续私聊)，无需配对。点会话列表左下角的「管理设置」进入后台。没有可用 Bot 时，先在「设备」页配对一台运行 Host 的设备。
 
 桌面与 Android 首次连接使用管理页签发的一次性配对码（桌面粘贴，Android 扫码或粘贴）；旧版中心没有配对码时改用所有者密码。所有者密码只用于当次登录：客户端先保存固定设备 ID 和待确认注册令牌，再通过 owner/CSRF 认证提交 `POST /api/devices`。同 ID、同令牌的重试恢复原注册；不同令牌返回冲突。显式重新配对才轮换凭据，保留 Bot 与会话。
 
@@ -126,6 +131,7 @@ curl -fsS --max-time 10 https://center.example.com/api/health
 | 公开 HTTPS | 从客户端网络访问公开 `/api/health` | 本机 HTTP 正常而公开 HTTPS 失败时，检查 DNS、端口、证书链和反代地址。私有 CA 部署需让客户端信任对应 CA |
 | Host 服务 | Linux 运行 `pibot-host status`，Windows PowerShell 运行 `& "$env:ProgramFiles\pibot\pibot-host.exe" status`。Android 打开 PiBot，查看前台服务通知与客户端连接状态 | 桌面的 `configured`、`running`、`ready` 分别代表已有有效配置、进程运行、本机认证控制接口响应。Windows 需要配对的用户登录。Linux 可进一步查 `systemctl --user status e-launcher-host.service` |
 | Relay 与设备身份 | 打开中心的「设备」页，确认配对的目标设备在线 | 设备在线说明目标 Host 已连上 Relay。HTTPS 健康但设备离线时，检查 `/v1/link` 的 Upgrade 与 SSE 代理设置，再查设备身份、令牌和 CA |
+| 网页私聊 | 在浏览器打开同一 Bot 并发送短消息 | 看不到历史时先核对目标 Host 在线且版本匹配。回复等到结束才出现时检查 `/api/chat/live` 是否被缓冲；上传返回 `413` 时检查代理、中心文件策略和附件大小限制 |
 | 配置应用 | 查看设备卡片的「配置版本」「已应用版本」及应用状态 | 「已应用」且两个版本一致，表示 Host 已应用中心当前配置。「等待空闲」表示 Host 尚在执行。遇到「应用失败」，先查看设备回执里的错误码 |
 | 模型 | 在「模型」页检查服务商、凭据和全局默认模型，再在「设备」页确认 Bot 是否单独指定模型 | 在线且配置已应用后，从该 Bot 聊天发一条短消息。模型返回的认证、地址或模型错误可以在对应服务商配置中排查 |
 | Shower | 在目标 Bot 聊天尝试打开虚拟屏 | Android 的 `SHOWER_UNAVAILABLE` 可先查 Shizuku 是否运行，`SHOWER_PERMISSION_REQUIRED` 可到 PiBot 的「设置 → 通知与后台运行 → Shizuku」授权。Windows 查交互式登录与虚拟屏配置，Linux 查 Xvnc 与桌面依赖 |

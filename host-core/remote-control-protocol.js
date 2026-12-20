@@ -35,6 +35,7 @@ import {
   normalizeShowerInput,
   normalizeShowerFrameLimits,
   normalizeShowerSessionId,
+  normalizeShowerViewId,
 } from './shower-protocol.js';
 import { normalizeScheduleControlParams } from './schedule-protocol.js';
 import { normalizeBotFileChunk } from './bot-file-protocol.js';
@@ -45,6 +46,7 @@ import {
   normalizeGoogleSetupControl,
 } from './browser-setup-protocol.js';
 import { GOOGLE_APPROVAL_ACTION } from '../center-contract/google-workspace.js';
+import { operations as phoneOperations, expressOperations, locationOperations } from '../center-contract/operations/phone.js';
 import { GOOGLE_APPROVAL_CHOICE_MAX_UNITS } from './tool-presentation.js';
 
 const INVALID_ARGUMENT = 'INVALID_ARGUMENT';
@@ -135,6 +137,7 @@ const CONTROL_V2_METHODS = Object.freeze([
   GOOGLE_APPROVAL_ACTION,
   'getServiceStatus',
   'updateBotProfile',
+  'setBotComputerUseMode',
   'setPrimaryBot',
   'archiveBot',
   'unarchiveBot',
@@ -200,13 +203,51 @@ const CONTROL_V2_METHODS = Object.freeze([
 
 export const CONTROL_METHODS = Object.freeze([...CONTROL_V1_METHODS, ...CONTROL_V2_METHODS]);
 
+// Deliberately absent from CONTROL_METHODS: only the in-process Center can issue this request.
+export const PHONE_APP_METHOD = 'callPhoneApp';
+export const PHONE_APP_PROTOCOL = '2'; // Writes carry a Center deadline, including time spent frozen.
+const phoneTools = [...phoneOperations, ...expressOperations, ...locationOperations];
+export function normalizePhoneCall(params) {
+  if (!isPlainObject(params) || !isPlainObject(params.args)) throw invalid('invalid phone call');
+  rejectUnknownFields(params, new Set(['name', 'args', 'writeKey', 'expiresAt']), 'phone call');
+  const op = phoneTools.find(item => item.name === params.name);
+  if (!op) throw invalid('unknown phone operation');
+  if (op.name === 'phone_express_detail' && !Object.keys(params.args).length) throw invalid('missing parcel identifier');
+  if (op.readOnly) {
+    if (params.writeKey !== undefined || params.expiresAt !== undefined) throw invalid('unexpected phone write metadata');
+  } else if (typeof params.writeKey !== 'string' || !SHA256_HEX_RE.test(params.writeKey)
+    || !Number.isSafeInteger(params.expiresAt) || params.expiresAt <= 0) {
+    throw invalid('invalid phone write metadata');
+  }
+  const { properties, required } = op.inputSchema;
+  for (const key of required) {
+    if (key !== 'requestId' && !Object.hasOwn(params.args, key)) throw invalid('missing phone argument');
+  }
+  for (const [key, value] of Object.entries(params.args)) {
+    if (key === 'deviceId' || key === 'requestId' || !Object.hasOwn(properties, key)) throw invalid('unknown phone argument');
+    const schema = properties[key];
+    if (schema.type === 'integer') {
+      if (!Number.isSafeInteger(value) || value < schema.minimum || value > schema.maximum) throw invalid('invalid phone number');
+    } else if (typeof value !== 'string' || !value.isWellFormed() || !value.trim() ||
+        (schema.maxLength && Array.from(value).length > schema.maxLength) ||
+        (schema.pattern && !new RegExp(schema.pattern, 'u').test(value))) {
+      throw invalid('invalid phone argument');
+    }
+  }
+  return params;
+}
+
+export function normalizeCenterControlCall(method, params) {
+  return method === PHONE_APP_METHOD ? { method, params: normalizePhoneCall(params) } : normalizeControlCall(method, params);
+}
+
 /**
  * Wire version of a control method: 1 for the legacy ten, 2 for the fixed
  * v2 additions. Unknown methods throw INVALID_ARGUMENT.
  */
 export function controlMethodVersion(method) {
   if (CONTROL_V1_METHODS.includes(method)) return 1;
-  if (CONTROL_V2_METHODS.includes(method)) return 2;
+  if (method === PHONE_APP_METHOD || CONTROL_V2_METHODS.includes(method)) return 2;
   throw invalid('unknown control method');
 }
 
@@ -424,6 +465,12 @@ function normalizeControlParams(method, params) {
       if (params.name !== undefined && (typeof params.name !== 'string' || params.name.trim().length < 1 || params.name.trim().length > 120)) throw invalid('name must be 1 to 120 non-blank characters');
       if (params.description !== undefined && (typeof params.description !== 'string' || params.description.length > 2000)) throw invalid('description must be a string of at most 2000 characters');
       return { botId: params.botId, name: params.name, description: params.description };
+    }
+    case 'setBotComputerUseMode': {
+      rejectUnknownFields(params, new Set(['botId', 'mode']), 'params');
+      assertId(params.botId, 'botId');
+      if (params.mode !== 'shower' && params.mode !== 'native') throw invalid('invalid computer use mode');
+      return { botId: params.botId, mode: params.mode };
     }
     case 'getBot':
     case 'setPrimaryBot':
@@ -773,14 +820,22 @@ function normalizeControlParams(method, params) {
       };
     }
     case 'sendShowerInput': {
-      rejectUnknownFields(params, new Set(['botId', 'scopeId', 'sessionId', 'input']), 'params');
+      rejectUnknownFields(params, new Set(['botId', 'scopeId', 'sessionId', 'input', 'viewId']), 'params');
       return {
         ...showerTargetParams(params),
         sessionId: normalizeShowerSessionId(params.sessionId),
+        ...(params.viewId === undefined ? {} : { viewId: normalizeShowerViewId(params.viewId) }),
         input: normalizeShowerInput(params.input),
       };
     }
-    case 'takeoverShower':
+    case 'takeoverShower': {
+      rejectUnknownFields(params, new Set(['botId', 'scopeId', 'sessionId', 'viewId']), 'params');
+      return {
+        ...showerTargetParams(params),
+        sessionId: normalizeShowerSessionId(params.sessionId),
+        ...(params.viewId === undefined ? {} : { viewId: normalizeShowerViewId(params.viewId) }),
+      };
+    }
     case 'releaseShowerSession': {
       rejectUnknownFields(params, new Set(['botId', 'scopeId', 'sessionId']), 'params');
       return { ...showerTargetParams(params), sessionId: normalizeShowerSessionId(params.sessionId) };
@@ -978,7 +1033,7 @@ export function readControlServerFrame(parsed) {
       rejectUnknownFields(parsed, new Set(['type', 'routeId', 'fromDeviceId', 'method', 'params']), 'control-request frame');
       assertId(parsed.routeId, 'routeId');
       assertId(parsed.fromDeviceId, 'fromDeviceId');
-      const { method, params } = normalizeControlCall(parsed.method, parsed.params);
+      const { method, params } = normalizeCenterControlCall(parsed.method, parsed.params);
       return {
         type: 'control-request',
         routeId: parsed.routeId,

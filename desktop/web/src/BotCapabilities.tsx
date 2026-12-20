@@ -10,6 +10,7 @@ import type { DesktopIdentity, DesktopPanelApi } from './types';
 import { ActionBar, Switch } from '../../../web/src/components/ui';
 import { GoogleCapabilitySection } from '../../../web/src/google/GoogleCapabilitySection';
 import { BotMemorySection } from '../../../web/src/memory/BotMemorySection';
+import { ComputerUseSection } from '../../../web/src/bot-settings/ComputerUseSection';
 import { flatFields, globallyReady, initialOverride, isObject, useBotCapabilities } from '../../../web/src/bot-settings/useBotCapabilities.ts';
 import './BotCapabilities.css';
 
@@ -19,6 +20,7 @@ type Props = {
   deviceId: string;
   botId: string;
   botName?: string;
+  hostPlatform?: string;
   onOpenBrowser?: () => void;
   t?: (zh: string, en: string) => string;
   /** 外层已有同名标题时可隐藏面板自带标题。 */
@@ -36,6 +38,7 @@ export function BotCapabilities({
   deviceId,
   botId,
   botName,
+  hostPlatform,
   onOpenBrowser,
   t = identityText,
   showTitle = true,
@@ -94,6 +97,8 @@ export function BotCapabilities({
           {t('工具扩展 (MCP & 插件)', 'Tool Extensions (MCP & Plugins)')}
         </h4>
       ) : null}
+
+      <ComputerUseSection api={api} identity={identity} botId={botId} hostPlatform={hostPlatform} />
 
       <BotMemorySection
         api={memoryApi}

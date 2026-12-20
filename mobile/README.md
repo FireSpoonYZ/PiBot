@@ -19,6 +19,45 @@ Node Mobile `24.18.0-0` 使用 small ICU 78。Android 构建从 Unicode 官方�
 
 M18（Tauri Android 外壳）已交付并获父助手限定范围验收，交付时为 **18/20**（本期交付范围为原 20 模块中的 19 个，M19 按用户决定移出本期、编号保留）；M20（跨设备集成、打包与真机验收）进行中，本期当前 **18/19**：M19（Windows/Linux TUI）本期不交付，其未验收代码只在 git stash `02f1396fda08d1b666ca83597ebbcea805c74d28`（仅未来草稿，本期不恢复，保留草稿，不计完成），TUI 界面/终端快捷键验收不再是 M20 完成条件；已交付 **M20-01 手机远端入口 + 限定范围跨设备联调**，并在 REDMI K80 真机完成限定运行验证（首次安装 + 覆盖重装，见「验证边界」），但 M20 并未整体完成。本目录只提供 Android 手机侧可见界面：默认是本机 Host，“其他设备”页是同一份桌面客户端实现跑在手机原生桥上（见下节）；不替代本机 Host，也不含桌面 GUI 安装包（见 [`desktop/`](../desktop/README.md)）。
 
+## 手机应用共享
+
+1. 将手机和运行 Bot 的设备配对到同一个 Center，并更新 Center、调用端 Host 和手机 APK。手机只需运行本机节点，不需要本机 Bot 或模型。配对后可跳过首页的「创建主 Bot」，从左上角菜单直接进入「设置」。
+2. 在手机「设置 → 手机应用共享」检查本机连接。**只用即时定位**时，Android 13 及以上即可，不需要小米应用、Shizuku 或 ADB。打开系统定位，在「手机定位」请求位置权限，可选大致或精确，再手动开启「共享即时位置」。
+3. **使用小米应用**需要 Android 16（API 36）及以上、主用户和支持 [Android AppFunctions](https://developer.android.com/ai/appfunctions) 的小米应用。未安装 Shizuku 时可打开[官方下载页](https://shizuku.rikka.app/download.html)，装好后在管理器中通过无线调试或电脑启动（ADB 模式），再回到共享页点「授予 Shizuku 权限」。手机重启后需重新启动 Shizuku。
+4. **授权不会自动开启共享。** 在同一页按需打开各项开关（默认全关）。要在后台和锁屏时接收请求，请检查「后台运行」，可点「电池设置」调整 PiBot 的省电策略；这不是开启共享的前提。从系统设置返回后会重新检查，也可点「刷新」。若未检测到功能，请检查系统和应用版本、目标应用登录状态及本机绑定。
+5. 可以先只开启天气，在电脑上的 Bot 中问「用我手机上的小米天气查一下北京的天气」。需要写入时再开启相应分组。例如「把下面的清单新建成一条小米笔记」。不需要开启 Shower 或模拟点击。
+
+| 本机开关 | 当前操作 |
+| --- | --- |
+| 搜索和阅读笔记 / 新建笔记 | 按关键词或近期列表查标题和 ID、按 ID 读正文；新建文字笔记，不支持修改或删除 |
+| 查询日程、节假日和调休 / 新建日程和修改标题 / 删除日程 | 按时间范围查询、创建不带提醒的定时日程、按准确 ID 改名或删除。开启删除权限后，执行删除前不会再次询问 |
+| 浏览相册和搜索照片 | 相册列表、模糊搜索及媒体标识，不读取或上传图片内容 |
+| 查询城市天气和预警 | 指定城市查询，不请求定位 |
+| 查询包裹、详情和快递公司 | 负一屏的包裹列表、指定包裹详情、快递公司名称和代码。旧的包裹查询开关也允许读详情，可能包含取件码。空列表不代表其他平台没有包裹 |
+| 添加快递追踪 / 删除快递追踪（试用） | 两个独立开关，默认关闭。只增删负一屏追踪记录，不寄件、不取消寄件。删除无需再次确认 |
+| 共享即时位置 | 每次请求一次 Android 系统定位，返回 WGS84 经纬度、精度（米）、时间戳（毫秒）、样本年龄、来源、权限精度和模拟位置标记；不是 GCJ02，勿将模拟位置当成真实位置 |
+
+开启后，同一中心现有和未来的普通工具型 Bot 都可调用，包括群聊、定时任务和 Webhook 触发的任务；另行授予 [手机操作 OAuth 权限](../docs/pibot-mcp.md#共享手机应用) 的外部客户端也能使用。没有逐 Bot 或逐次批准。请求和结果经过 Center，可能进入会话和模型服务商上下文，写入可能随原应用同步。只有手机本机设置能改变分组；关闭阻止后续调用，不撤回已经提交的操作。更换 Host 中心地址、令牌或 CA 后需重新开启。
+
+手机前台、后台、锁屏使用同一份开关。显式断开中心，或客户端与本机节点的中心地址、设备 ID、令牌、CA 不一致时暂停共享。手机不会主动解锁，也不会积压离线写入。Center 发出的写请求有时限，手机恢复后不会执行已过期的请求。请保持两端系统时间同步；如果调用时已提交给应用但未收到结果，先在原应用核对，不要直接重发。
+
+**即时定位**：`phone_location_current` 不接受精度升级或持续跟踪参数；最多等待 14 秒，只接受请求后采集的有效样本，不回退到上次位置。若需要锁屏或后台定位，请在「应用位置权限」进入系统设置，按需手动选择「始终允许」。系统仍可能限流；超时请检查系统定位、位置权限和省电策略，或让 PiBot 回到前台再试。关闭共享不改变系统权限；仅撤销系统权限会暂停调用，若不希望恢复权限后继续共享，请同时关掉共享开关。
+
+**快递试用边界**：先用 `phone_express_list` 查列表，不会自动逐件查详情。`phone_express_detail` 使用同一条目的 `expressId` 或 `trackingNumber`，只在上游明确返回取件码时读取，不推算。添加使用运单号和 `phone_express_companies` 查询的公司代码，删除只用负一屏的条目 ID。`PHONE_APP_UNSUPPORTED` 表示功能不受支持，`PHONE_APP_REJECTED` 表示被拒绝或无法确认读取结果，都不等于空列表。遇到 `PHONE_WRITE_UNCONFIRMED` 请先到负一屏核实，勿更换请求 ID 重试。
+
+历史脱敏验证中仅快递公司查询和空列表有成功样本。`manageExpress` 已启用不代表所有子操作可用：`get_detail` 的 `express_id` / `tracking_number` 尚无非空样本；`add` 的 `tracking_number` + `company_code`、`delete` 的 `express_id` 及写回执格式为待实机核实的映射。仅外层成功、内层 `status=success` 且有匹配目标标识的写入才返回成功，不会改参数重试。非空详情、取件码和增删追踪尚未实测。
+
+**只读实测（2026-12-20，接入即时定位后）**：REDMI K90 Pro Max，Android 17（API 37），OS4.0.8.0.XPMCNXM。使用同源码隔离包、本机 HTTPS/WSS 测试 Center 和 ADB 专用反向转发，手机无本机 Bot。脚本以两个 Windows 测试 Bot 的身份直接调用内置工具，未接外部模型。允许后台定位并解除电池限制后，亮屏后台和息屏锁定各返回一个请求后采集的非模拟样本。锁屏时正在充电，未进入深度 Doze；不代表整夜待机、断网恢复或其他机型表现。快递公司查询成功，列表为空，与负一屏无可见包裹一致，未调用详情或增删。
+
+**后台调用不通时**，请让电脑上的 Bot 先用 `phone_apps_list` 查看状态：
+
+- `offline` / `DEVICE_OFFLINE`：检查网络、是否已退出客户端，以及「设置 → 通知与后台权限 → 后台运行」。在小米系统中，前台服务通知仍在时应用也可能被冻结；需要长期在后台接收请求时，可在系统应用信息中将 PiBot 的省电策略设为「无限制」，这可能增加耗电。
+- `disabled` / `PHONE_APPS_DISABLED`：手机能收到请求，但未开启对应共享或执行前授权已失效。Shizuku 授权不等于业务共享，请在「手机应用共享」刷新并核对开关、中心和本机绑定。
+
+**历史真机验证（2026-12-20，单页授权引导和写入时限改动前）**：REDMI K90 Pro Max，Android 17（API 37），OS4.0.8.0.XPMCNXM，Google Android System WebView 159.0.8154.107，Shizuku 13.6.0（ADB 模式）。使用同源码独立包、本地 HTTPS/WSS 测试 Center（ADB 反向转发）和两个由固定离线模型驱动的 Windows Bot，手机无本机 Bot。解除电池限制后，亮屏后台及短时锁屏均查到指定城市天气、预警、节假日和节日；亮屏后台验证跨 Bot 创建、改名、删除同一条无提醒日程并复查为空；息屏锁定时验证一个 Bot 新建笔记，另一个按标记搜索、按 ID 读取并比对正文。约 11 分钟后台期间（含短时锁屏）共 37 次调用成功。未验证深度 Doze、整夜待机、生产网络或相册与快递内容。
+
+**历史模拟验证（2026-12-20，快递扩展与即时定位接入前，未重新上机）**：在浏览器中用模拟原生桥验证了共享页的授权引导、返回刷新、断连撤销及写入失败提示。Android 单元测试覆盖前台操作限制、过期请求拒绝和重复写入防重。用 Debug APK 内的 Host 脚本连接本地 HTTPS/WSS Center，两个 Bot 和经 OAuth 授权的 MCP 客户端共用同一套工具；16 个工具均完成调用，读写权限不匹配的请求在到达手机前被拒绝。该联调模拟了手机应用回执，不能代替新版真机锁屏测试。
+
 ## 当前聊天与连接行为（2026-10-29）
 
 - 在线发送后，用户消息和“正在发送”动画在首帧显示；本机和远端共用发送、等待、工具调用、回复及终态显示。明确离线时不入队、不自动补发，也不持久化保存未发送的聊天输入。发送结果不确定时保留原请求 ID，只读对账，避免重复执行。每条新消息在 Host 侧经每轮准入（见下文「每轮插件同步」）：queued 回执表示 Host 已持久保存并排队，不等于模型已执行。
@@ -26,8 +65,8 @@ M18（Tauri Android 外壳）已交付并获父助手限定范围验收，交付
 - 中心事件流或 relay 中断由 broker 串行重连；网络恢复和回到前台会做有截止时间的连接检查。UI 恢复 IPC、目标订阅和历史；认证撤销、证书错误等永久错误需更新连接配置。
 - 后台已提交任务的完成／失败通知按 Bot 合并并持久去重；正在查看的聊天不弹完成通知。点击通知按设备 ID 与 Bot ID 打开聊天。Android 客户端凭据只通过 AndroidKeyStore 加密保存，broker 不另存明文 token。
 - 旧聊天界面入口已停用；历史聊天 Intent 打开当前 Tauri 客户端，不自动定位或迁移旧会话。旧数据不删除、不迁移；当前客户端不会把分享内容保存为聊天草稿。
-- 主 Bot 横向滚动区铺满手机宽度，横屏不再受 680 px 宽度上限约束；普通列表、按钮和输入框保留内容内边距。
-- Bot Hub 列表将群聊（room scope）与普通/远端 Bot 同页混排：本机走只读 scope 适配器、远端按目标设备冻结 identity 后读取各节点可见 room，按最近消息时间与 Bot 行统一排序；后台 DM 不混入主聊摘要与排序。点击群聊行直接进内容：用户可发送消息并编辑成员 —— 发送经 RoomApiResolver 路由到成员所在在线 Host（本机群聊经中心/中继连接回环本机），成员变更只打 scope.authorityDeviceId，写端尚未连上时显示待连接而非只读，DM 仍只读。主 Bot 卡、普通与归档 Bot 行支持长按/右键/键盘（Shift+F10）「查看私聊」菜单；也可以点聊天顶部名称，从资料页查看私聊，均打开仅该 Bot 参与的 bot-bot DM 列表（默认不选中，全部只读，不含停止回调）。原「Bot 通信」菜单项与抽屉「群聊与 Bot 私聊」入口已移除；系统返回按 详情 → DM 列表 → 来源（会话列表或资料页）逐级回退。群聊/私聊内容页是面向用户的聊天界面：一个会话头（返回、头像、成员名标题）、独立消息滚动区与底部输入/只读提示，作者与成员一律显示 Bot 名字（宿主 knownBots 全目录解析，无名回退「已移除的 Bot」），不显示 UUID 或协议调试字段；宿主不再叠 subpage 标题栏与外层滚动。
+- 本机主 Bot 固定在会话列表顶部。点「＋ → 新建分组」，长按其他 Bot 拖动换组或排序，长按组名拖动分组；也可以点「整理」。分组仅保存在本机。「设置 → 对话显示」可关闭组内自动上移。「不活跃」可手动移入和移回，不会归档 Bot。
+- Bot Hub 在 Bot 分组下方单独列出群聊（room scope）：本机走只读 scope 适配器、远端按目标设备冻结 identity 后读取各节点可见 room；后台 DM 不混入主聊摘要与排序。点击群聊行直接进内容：用户可发送消息并编辑成员 —— 发送经 RoomApiResolver 路由到成员所在在线 Host（本机群聊经中心/中继连接回环本机），成员变更只打 scope.authorityDeviceId，写端尚未连上时显示待连接而非只读，DM 仍只读。主 Bot、普通与归档 Bot 均可通过「···」、右键或键盘（Shift+F10）打开「查看私聊」菜单；也可以点聊天顶部名称，从资料页查看私聊，均打开仅该 Bot 参与的 bot-bot DM 列表（默认不选中，全部只读，不含停止回调）。原「Bot 通信」菜单项与抽屉「群聊与 Bot 私聊」入口已移除；系统返回按 详情 → DM 列表 → 来源（会话列表或资料页）逐级回退。群聊/私聊内容页是面向用户的聊天界面：一个会话头（返回、头像、成员名标题）、独立消息滚动区与底部输入/只读提示，作者与成员一律显示 Bot 名字（宿主 knownBots 全目录解析，无名回退「已移除的 Bot」），不显示 UUID 或协议调试字段；宿主不再叠 subpage 标题栏与外层滚动。
 
 下方 M18/M20 的旧验收记录保留历史事实；涉及旧聊天入口、客户端/Host 启停、连接恢复和离线发送的旧说明，以本节为准。本次生命周期调整尚需设备端验收；厂商后台冻结与真人触摸仍需真机验证。
 
@@ -77,8 +116,8 @@ displayName,hostConfigured,connectionRequested,warnings?}`，不返回 token）�
   shizukuInstalled,shizukuRunning,shizukuGranted}`：只读查询，不启动服务或
   授权。
 - `onboardingAction {action:'notifications'|'battery-settings'|
-  'shizuku-permission'|'shizuku-manager'}` → `{requested:boolean}`：仅前台
-  显式按钮动作；回到应用重新查询，`requested:true` 不等于已授权。
+  'shizuku-permission'|'shizuku-manager'|'shizuku-download'}` → `{requested:boolean}`：仅前台
+  显式按钮动作；下载入口只打开固定的官方页面，不会代装。回到应用重新查询，`requested:true` 不等于已授权。
 - 设备重启后 Shizuku 服务停止，需要用户重新启动 Shizuku（应用授权记录保
   留）；电池不受限需要用户在系统设置中确认。
 
@@ -184,7 +223,7 @@ npm ci --prefix host-core
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 npm ci --prefix center-server
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-rustup target add --toolchain 1.99.1 aarch64-linux-android x86_64-linux-android
+rustup target add --toolchain 1.99.1 aarch64-linux-android x86_64-linux-android wasm32-unknown-unknown
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 & .\scripts\prepare-node-mobile.ps1
@@ -205,7 +244,7 @@ Linux 使用相同 SDK 与 npm/Rust 准备步骤。运行 `pwsh -NoProfile -File
 - 法务资源已验证（限定范围）：删除生成片段后重新完整构建双 ABI `assembleDebug`+`assembleDebugAndroidTest` exit 0、片段自动重建且字节一致；新 APK 相对上一验收包只增加 `META-INF/LICENSE`、`META-INF/LICENSE.txt`、`META-INF/NOTICE` 三个条目，其余全部原条目（DEX/.so/所有 assets/res）按相同 ZIP 顺序单次解压 SHA256 完全一致；4 个 Jackson 2.15.3 依赖各自的 `META-INF/LICENSE`/`NOTICE` 共 8 项均包含在合并后的完整文本中；zipalign `-P16` 与原签名通过。此为父在本机做的限定验收，不等于远端 CI 已验证。
 - Rust 依赖的完整通知仍由 `build-mobile.js` 汇总到 assets 的 `THIRD_PARTY_NOTICES.txt`，与上面的 Maven/jar 法务资源是两件事。
 - 产品版本从根 package.json 读取，versionCode 独立递增，debug/release 签名分离；applicationId、原业务数据路径、ABI 选择、16 KiB 页对齐与既有 Shower/Pi 资产管线保留。
-- GitHub Actions `apk.yml` 在 Gradle 之前用 runner 自带 `rustup` 装固定 Rust 1.99.1（minimal）与两个 Android target（不改本机工具链、不新增 action 依赖）；该步骤属于已实现的接线，**尚未在真实 GitHub runner 上执行**。本地构建只需本机已装 Rust，不需要这一步。
+- GitHub Actions `apk.yml` 在 Gradle 之前用 runner 自带 `rustup` 装固定 Rust 1.99.1（minimal）、两个 Android target 和 Shower 自适应控制器的 WASM target（不改本机工具链、不新增 action 依赖）；该步骤属于已实现的接线，**尚未在真实 GitHub runner 上执行**。本地构建需准备上述目标。
 
 ## 验证边界（父助手限定范围）
 

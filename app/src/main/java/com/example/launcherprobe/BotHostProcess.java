@@ -596,7 +596,8 @@ final class BotHostProcess {
         String kind = live.optString("kind");
         boolean connection = "client".equals(initMode) && "connection".equals(kind);
         boolean isScope = "scopes".equals(kind);
-        if (!connection && !"primary".equals(kind) && !"work".equals(kind) && !isScope) {
+        boolean shower = "client".equals(initMode) && "shower".equals(kind);
+        if (!connection && !"primary".equals(kind) && !"work".equals(kind) && !isScope && !shower) {
             throw new BridgeException("INVALID_FRAME", "not-sent", "观察目标类型无效");
         }
         if (!connection && !isScope && live.optString("botId").isEmpty()) {
@@ -638,6 +639,7 @@ final class BotHostProcess {
         Pending entry = new Pending(id, true, null, new Observer(onFrame, onError));
         entry.connection = connection;
         entry.isScope = isScope;
+        entry.shower = shower;
         synchronized (lock) {
             if (finished || closeRequested) throw new BridgeException("CLOSED", "not-sent", "Host 已关闭");
             int business = 0;
@@ -647,10 +649,10 @@ final class BotHostProcess {
                 if (item.observer) {
                     if (item.connection) watch = true;
                     else if (item.isScope) scopeCount++;
-                    else business++;
+                    else if (!item.shower) business++;
                 }
             }
-            if (connection ? watch : (isScope ? scopeCount >= MAX_SCOPE_OBSERVERS : business >= MAX_OBSERVERS))
+            if (connection ? watch : (isScope ? scopeCount >= MAX_SCOPE_OBSERVERS : !shower && business >= MAX_OBSERVERS))
                 throw new BridgeException("BUSY", "not-sent", "观察并发已满");
             if (pending.containsKey(id)) throw new BridgeException("INVALID_FRAME", "not-sent", "观察 id 冲突");
             activeObservers++;
@@ -801,6 +803,7 @@ final class BotHostProcess {
     private boolean validNativeCall(JSONObject message) {
         if (message.optString("id").isEmpty()) return false;
         String tool = message.optString("tool");
+        if ("phone_apps".equals(tool)) return PhoneApps.validFrame(message);
         if (!NATIVE_TOOLS.contains(tool)) return false;
         JSONObject context = message.optJSONObject("context");
         if (context == null) return false;
@@ -1215,6 +1218,7 @@ final class BotHostProcess {
         final boolean observer;
         boolean connection;
         boolean isScope;
+        boolean shower;
         final CompletableFuture<JSONObject> future;
         final Observer callback;
         volatile boolean sent;

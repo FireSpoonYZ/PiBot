@@ -362,7 +362,9 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
       );
     });
   };
-  const rawOwnerRequest = (path, { method = 'GET', body, signal, useOAuth = true, passthroughErrors = false } = {}) => {
+  const rawOwnerRequest = async (path, { method = 'GET', body, signal, useOAuth = true, passthroughErrors = false } = {}) => {
+    // Node does not default to chunked framing for DELETE. Keep retries byte-identical.
+    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
     const sendOnce = async (usedOAuthToken) => {
       if (closed || signal?.aborted) throw centerError('CENTER_OFFLINE', 'center is disconnected');
       const req = transport.request(new URL(path, base), {
@@ -371,14 +373,13 @@ export async function connectCenter({ centerUrl, deviceId, deviceToken, ca, sign
           ...(usedOAuthToken ? { Authorization: `Bearer ${usedOAuthToken}` } : {}),
           ...(ownerCookie ? { Cookie: ownerCookie } : {}),
           ...(method !== 'GET' && !usedOAuthToken ? { 'X-CSRF-Token': ownerCsrf } : {}),
-          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...(payload === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': payload.length }),
         },
       });
       requests.add(req);
       req.once('close', () => requests.delete(req));
       req.setTimeout(30000, () => req.destroy(centerError('CENTER_OFFLINE', 'center request timed out')));
-      if (body !== undefined) req.write(JSON.stringify(body));
-      req.end();
+      req.end(payload);
       const response = await new Promise((resolve, reject) => { req.once('response', resolve); req.once('error', reject); });
       if (closed || signal?.aborted) { response.resume(); throw centerError('CENTER_OFFLINE', 'center is disconnected'); }
       if (!usedOAuthToken) {

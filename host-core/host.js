@@ -111,6 +111,12 @@ export function openHost(options) {
       }
       return store.updateBotProfile(input.botId, name, input.description);
     },
+    // Real-desktop access is a user grant, not part of editable Bot profiles or Center snapshots.
+    setBotComputerUseMode({ botId, mode }) {
+      requireBot(botId);
+      if (mode !== 'shower' && mode !== 'native') throw invalidArgument('invalid computer use mode');
+      return store.setBotComputerUseMode(botId, mode);
+    },
     setPrimaryBot(input) {
       const botId = extractBotId(input);
       return store.setPrimaryBot(botId);

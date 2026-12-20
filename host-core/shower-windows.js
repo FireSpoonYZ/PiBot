@@ -108,7 +108,7 @@ function capabilities() {
   return {
     // 本机没有 Windows 应用目录：只支持直接启动程序路径。
     launchKinds: ['process'],
-    inputKinds: ['click', 'drag', 'scroll', 'key', 'text'],
+    inputKinds: ['pointer', 'click', 'drag', 'scroll', 'key', 'text'],
     keys: [...WINDOWS_KEYS],
     nativePreview: true,
   };
@@ -879,6 +879,26 @@ export function createWindowsShowerBackend({ dataRoot } = {}) {
     return viewFromSnapshot(snapshot, sessionId);
   }
 
+  async function* video(record, { codec, fps, signal, qos, channel }) {
+    const sessionId = requireRecordSessionId(record);
+    const client = requireHost(sessionId);
+    const video = { id: randomUUID(), codec, fps, bitrateKbps: 0 };
+    try {
+      while (!signal.aborted) {
+        video.fps = codec === 'jpeg' ? Math.min(fps, 8) : qos.fps;
+        video.refresh = !!channel.refresh;
+        channel.refresh = false;
+        const raw = await client.request('frame', { sessionId, limits: {}, video }, { signal });
+        if (raw.pending) continue;
+        if (raw.sessionId !== sessionId || raw.codec !== codec) throw showerError('SHOWER_UNSUPPORTED', 'Windows 视频编码不可用');
+        if (codec === 'h264') video.bitrateKbps = qos.bitrate(raw.imageWidth, raw.imageHeight);
+        yield raw;
+      }
+    } finally {
+      if (host === client) await client.request('frame', { sessionId, limits: {}, video: { ...video, stop: true } }).catch(() => {});
+    }
+  }
+
   async function frame(record, limits = {}, { signal } = {}) {
     checkAborted(signal);
     const sessionId = requireRecordSessionId(record);
@@ -1053,6 +1073,7 @@ export function createWindowsShowerBackend({ dataRoot } = {}) {
     status,
     ensure,
     frame,
+    video,
     input,
     secretInput,
     launch,

@@ -815,6 +815,7 @@ export function createHandlers(deps) {
 
       let hostOnline = false;
       let hostCwd = null;
+      let computerUseMode = null;
       let mergedBot = centerBot;
       if (deviceInfo?.online !== false) {
         try {
@@ -822,6 +823,9 @@ export function createHandlers(deps) {
           hostOnline = true;
           if (isPlainObject(liveBot)) {
             hostCwd = typeof liveBot.cwd === 'string' ? liveBot.cwd : null;
+            if (liveBot.computerUseMode === 'native' || liveBot.computerUseMode === 'shower') {
+              computerUseMode = liveBot.computerUseMode;
+            }
             mergedBot = {
               ...centerBot,
               ...(typeof liveBot.role === 'string' && !centerBot.name ? { name: liveBot.role } : {}),
@@ -852,6 +856,7 @@ export function createHandlers(deps) {
         botId,
         hostOnline,
         hostCwd,
+        computerUseMode,
         bot: sanitizeBot(mergedBot, deviceInfo),
         modelConfig: sanitizeModelConfig(modelConfig),
         cwd: sanitizeCwdConfig(cwdConfig),

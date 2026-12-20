@@ -81,7 +81,7 @@
   min-height: 0;
 }
 
-/* 移动会话行保留触控空间，置顶会话沿用整行拖拽。 */
+/* 移动会话行保留触控空间。 */
 .hub-main .hub-bot-list .gbot-conversation-row {
   flex: 1;
   min-width: 0;

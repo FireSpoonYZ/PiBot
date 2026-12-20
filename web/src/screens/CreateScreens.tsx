@@ -103,18 +103,14 @@ export function CreateBotScreen({
   return (
     <main className="grok-subpage grok-page-enter bot-create-screen">
       <header className="grok-subpage-topbar">
-        {mustCreatePrimaryBot ? (
-          <span className="bot-profile-topbar-spacer" />
-        ) : (
-          <button
-            type="button"
-            className="grok-floating-circle-btn"
-            aria-label={t('返回', 'Back')}
-            onClick={onBack}
-          >
-            <ArrowLeft size={20} />
-          </button>
-        )}
+        <button
+          type="button"
+          className="grok-floating-circle-btn"
+          aria-label={t('返回', 'Back')}
+          onClick={onBack}
+        >
+          <ArrowLeft size={20} />
+        </button>
         <h2 className="grok-subpage-header-title">
           {mustCreatePrimaryBot || editMakePrimary
             ? t('创建主 Bot', 'Primary bot')
@@ -178,7 +174,7 @@ export function CreateBotScreen({
 
         {mustCreatePrimaryBot && !createAttempt && (
           <p className="grok-card-footnote create-primary-note">
-            {t('本机需要一个主 Bot，名称以后可以改。', 'This device needs a primary bot. You can rename it later.')}
+            {t('本机的第一个 Bot 会自动设为主 Bot，名称以后可以改。', 'The first bot on this device becomes its primary bot. You can rename it later.')}
           </p>
         )}
         {!mustCreatePrimaryBot && (

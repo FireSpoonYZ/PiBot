@@ -60,7 +60,7 @@ const SCHEDULE_MUTABLE_PROPERTIES = {
   repeat: {
     type: 'string',
     enum: SCHEDULE_REPEATS,
-    description: 'Recurrence rule.',
+    description: 'A one-shot schedule is removed as soon as its occurrence is dispatched or skipped, regardless of the run outcome.',
   },
   time: {
     type: 'string',
@@ -99,10 +99,6 @@ const SCHEDULE_MUTABLE_PROPERTIES = {
   vibrate: {
     type: 'boolean',
     description: 'Whether to vibrate when the schedule triggers on mobile devices.',
-  },
-  deleteAfterRun: {
-    type: 'boolean',
-    description: 'Whether a one-shot schedule should delete itself after firing.',
   },
 };
 

@@ -1,0 +1,4 @@
+# Optional stand-alone stdio server; see docs/mijia.md before installing.
+miot-mcp==2.1.0
+mijiaAPI==5.0.0
+mcp==1.30.0

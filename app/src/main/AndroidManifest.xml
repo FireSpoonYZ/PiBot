@@ -5,6 +5,13 @@
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.hardware.location.network" android:required="false" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Optional: only the user can choose Always in Android Settings. -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <!-- Requested at first dictation; used by the system recognizer and remote transcription. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -119,6 +126,24 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <!-- Shower 空白虚拟屏默认应用选择页：受 DUMP 签名/特权权限保护的显式独立入口，无 intent-filter，
+             绝不声明 HOME/LAUNCHER，独立 taskAffinity 且排除出最近任务，仅允许在 PiBot 创建的 ShowerVirtualDisplay 运行。 -->
+        <activity
+            android:name=".ShowerHomeActivity"
+            android:allowTaskReparenting="false"
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:documentLaunchMode="intoExisting"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/shower_home_title"
+            android:launchMode="standard"
+            android:permission="android.permission.DUMP"
+            android:resizeableActivity="true"
+            android:stateNotNeeded="true"
+            android:taskAffinity=""
+            android:theme="@style/WebAppTheme"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
         <!-- 中心文件外部导入确认页：默认进程、非导出，绝不唤起 MainActivity/:tauri_ui；由下方两个独立 alias 暴露。 -->
         <activity
             android:name=".CenterFileImportActivity"

@@ -34,7 +34,6 @@
 }
 
 .hub-heading,
-.hub-list-label,
 .hub-create-primary {
   display: flex;
   align-items: center;
@@ -63,13 +62,6 @@
   background: var(--signal-primary-soft);
   color: var(--signal-primary);
 }
-.hub-list-label {
-  margin: var(--space-4) var(--space-3) var(--space-1);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  color: var(--ink-tertiary);
-}
-.hub-list-label:first-child { margin-top: var(--space-1); }
 .hub-create-primary {
   width: 100%;
   padding: var(--space-3);
@@ -156,7 +148,7 @@
   overflow-y: auto;
 }
 
-/* 混排行内状态小条（列表滚动区内）：跟随列表内边距，不占 sidebar 外边距。 */
+/* 列表状态提示跟随滚动区内边距。 */
 .hub-list-scroll > .status { margin: 6px 10px; }
 
 /* PrimaryChatPane 隐藏宿主：子视图打开时保持挂载但隐藏（不依赖 UA hidden 样式）。 */

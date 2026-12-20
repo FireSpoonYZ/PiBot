@@ -60,6 +60,10 @@ function useBooleanPreference(key: string, defaultValue: boolean): [boolean, (ne
   return [value, write];
 }
 
+export function useBotAutoRise() {
+  return useBooleanPreference('pibot-bot-auto-rise:v1', true);
+}
+
 export function useHideToolOutput() {
   return useBooleanPreference(HIDE_TOOL_OUTPUT_STORAGE_KEY, false);
 }

@@ -163,7 +163,7 @@ export async function openHostService(options) {
       }
       link = await openDeviceLink({
         dataRoot, url, token: center.deviceToken, ca: center.ca, displayName, platform,
-        control: { url: control.url, token },
+        control: { url: control.url, token }, nativeBridge,
         onStatus: notifyLinkStatus,
       });
       linkUrl = url;

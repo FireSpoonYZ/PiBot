@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  AppWindow,
   Archive,
   ArrowLeft,
+  ArrowUpDown,
   AudioLines,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -45,6 +47,7 @@ import {
   errorText,
   humanizeError,
   useAction,
+  useBotAutoRise,
   useCollapseBotDm,
   useCollapseToolOutput,
   useHideBotDm,
@@ -58,6 +61,7 @@ import { uuid } from '../hub/shared';
 import { Badge, Disclosure, Row, Section } from '../bot-settings/primitives';
 import { ClientUpdateSection, useClientUpdateSummary } from '../ClientUpdateSection';
 import { ClipboardSyncSection } from '../ClipboardSyncSection';
+import { PhoneAppSettingsSection } from './PhoneAppSettingsSection';
 import { ConfirmDialog, ListRow, Switch, registerOverlayBackHandler, type ListRowStatusTone } from '../components/ui';
 import type { CenterAdminTab, HubSettingsPage } from './types';
 
@@ -227,6 +231,8 @@ export function HubSettingsView({
   remoteProfiles,
   remoteIdentity,
   remoteConnected,
+  remoteDevices,
+  directoryCurrent,
   onRemoteDevices,
   onRemoteUpdated,
   archivedCount,
@@ -275,6 +281,7 @@ export function HubSettingsView({
   const [voice, setVoice] = useState<HostVoiceSettings>();
   const [voiceLoaded, setVoiceLoaded] = useState(false);
   const [remoteApiReady, setRemoteApiReady] = useState(false);
+  const [autoRise, setAutoRise] = useBotAutoRise();
   const [hideToolOutput, setHideToolOutput] = useHideToolOutput();
   const [collapseToolOutput, setCollapseToolOutput] = useCollapseToolOutput();
   const [hideBotDm, setHideBotDm] = useHideBotDm();
@@ -606,6 +613,7 @@ export function HubSettingsView({
     manual: t('局域网直连调试', 'Direct LAN debugging'),
     updates: t('客户端更新', 'Client update'),
     permissions: t('通知与后台权限', 'Notifications & background'),
+    'phone-apps': t('手机应用共享', 'Phone app sharing'),
     clipboard: t('剪贴板同步', 'Clipboard sync'),
     advanced: t('网络与排障', 'Network & troubleshooting'),
   };
@@ -805,6 +813,17 @@ export function HubSettingsView({
 
         {page === 'updates' && <ClientUpdateSection variant="mobile" />}
         {page === 'permissions' && <OnboardingPermissions />}
+        {page === 'phone-apps' && (
+          <PhoneAppSettingsSection
+            key={centerConn.bindingEpoch?.current}
+            online={directoryCurrent && remoteIdentity?.kind === 'relay'
+              ? remoteDevices.find(device => device.deviceId === centerDeviceId)?.online
+              : undefined}
+            refreshDirectory={onRemoteUpdated}
+            openConnection={() => onOpenPage('connection')}
+            openPermissions={() => onOpenPage('permissions')}
+          />
+        )}
 
         {page === 'advanced' && (
           <>
@@ -1055,6 +1074,13 @@ export function HubSettingsView({
               onClick={() => onOpenPage('permissions')}
             />
             <ListRow
+              leading={<AppWindow />}
+              title={t('手机应用共享', 'Phone app sharing')}
+              subtitle={t('管理即时定位、快递、笔记和日历等共享权限', 'Manage location, parcel tracking, notes, calendar and more')}
+              chevron
+              onClick={() => onOpenPage('phone-apps')}
+            />
+            <ListRow
               leading={<ClipboardCheck />}
               title={t('剪贴板同步', 'Clipboard sync')}
               chevron
@@ -1078,6 +1104,12 @@ export function HubSettingsView({
           </Section>
 
           <Section title={t('对话显示', 'Chat display')}>
+            <ListRow
+              leading={<ArrowUpDown />}
+              title={t('Bot 活跃时自动上移', 'Move active bots up')}
+              subtitle={t('收到新回复时移到组内首位。关闭后保持手动顺序。', 'New replies move bots to the top of their group. Turn off to keep manual order.')}
+              trailing={<Switch label={t('Bot 活跃时自动上移', 'Move active bots up')} checked={autoRise} onCheckedChange={setAutoRise} />}
+            />
             <ListRow
               leading={<Code2 />}
               title={t('隐藏工具输出', 'Hide tool output')}

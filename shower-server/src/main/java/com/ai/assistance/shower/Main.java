@@ -7,9 +7,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
-import android.media.MediaCodec;
-import android.media.MediaCodecInfo;
-import android.media.MediaFormat;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
@@ -29,7 +26,6 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -162,7 +158,7 @@ public final class Main {
                 return withDisplay(displayId, current -> current.setPreview(surface, viewer.asBinder()));
             }
 
-            @Override public boolean injectTouch(int displayId, android.view.MotionEvent event) {
+            @Override public boolean injectTouch(int displayId, android.view.MotionEvent event, boolean preview) {
                 enforceCaller();
                 if (event == null) throw new IllegalArgumentException("Touch event is required");
                 try {
@@ -179,6 +175,8 @@ public final class Main {
                         for (int i = 0; i < event.getPointerCount(); i++) {
                             requireCoordinate(current, event.getX(i), event.getY(i));
                         }
+                        if (action == android.view.MotionEvent.ACTION_DOWN) current.previewTouch = preview;
+                        else if (current.previewTouch != preview) return false;
                         return current.input.touch(event);
                     });
                 } finally { event.recycle(); }
@@ -223,6 +221,8 @@ public final class Main {
             @Override public boolean injectKeyWithMeta(int displayId, int keyCode, int metaState) {
                 enforceCaller();
                 if (keyCode < 0 || keyCode > 288) throw new IllegalArgumentException("Invalid key code");
+                // The system HOME action can leave the virtual display on some ROMs.
+                if (keyCode == android.view.KeyEvent.KEYCODE_HOME) return withDisplay(displayId, Main.this::showHome);
                 return withDisplay(displayId, current -> current.input.injectKeyWithMeta(keyCode, metaState));
             }
 
@@ -250,6 +250,15 @@ public final class Main {
                 } catch (Throwable failure) {
                     return 2;
                 }
+            }
+
+            @Override public ParcelFileDescriptor nextVideo(int displayId, int after, int fps, int bitrateKbps, boolean refresh) {
+                enforceCaller();
+                // Do not wait for the next picture while holding the display's input lock.
+                VideoPackets video = withDisplay(displayId,
+                        current -> current.prepareVideo(fps, bitrateKbps, after == 0 || refresh));
+                byte[] packet = video.next(after, bitrateKbps, refresh);
+                return packet == null ? null : screenshotPipe(packet);
             }
 
             @Override public ParcelFileDescriptor requestScreenshot(int displayId, int maxWidth,
@@ -281,21 +290,10 @@ public final class Main {
             throw new IllegalArgumentException("Virtual display configuration is out of range");
         }
         markClientActive();
-        MediaCodec encoder = null;
-        Surface surface = null;
+        VideoPackets video = null;
         VirtualDisplay virtualDisplay = null;
         try {
-            MediaFormat format = MediaFormat.createVideoFormat("video/avc", alignedWidth, alignedHeight);
-            format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
-            format.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-            encoder = MediaCodec.createEncoderByType("video/avc");
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            surface = encoder.createInputSurface();
-            encoder.start();
-
+            video = VideoPackets.create(alignedWidth, alignedHeight, 15, bitRate);
             int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
@@ -309,7 +307,7 @@ public final class Main {
             constructor.setAccessible(true);
             DisplayManager manager = constructor.newInstance(FakeContext.get());
             virtualDisplay = manager.createVirtualDisplay("ShowerVirtualDisplay", alignedWidth,
-                    alignedHeight, dpi, surface, flags);
+                    alignedHeight, dpi, video.surface, flags);
             if (virtualDisplay == null || virtualDisplay.getDisplay() == null
                     || virtualDisplay.getDisplay().getDisplayId() <= 0) {
                 throw new IllegalStateException("Android did not create the virtual display");
@@ -320,21 +318,25 @@ public final class Main {
             } catch (RuntimeException exception) {
                 logToFile("Unable to set local IME policy: " + exception, exception);
             }
-            displays.put(id, new DisplaySession(id, alignedWidth, alignedHeight, dpi, virtualDisplay,
-                    encoder, surface, new InputController(id)));
+            DisplaySession session = new DisplaySession(id, alignedWidth, alignedHeight, dpi, virtualDisplay,
+                    video, new InputController(id));
+            displays.put(id, session);
+            showHome(session);
             logToFile("Created virtual display " + id + " " + alignedWidth + "x" + alignedHeight,
                     null);
             return id;
         } catch (Throwable throwable) {
             if (virtualDisplay != null) virtualDisplay.release();
-            if (encoder != null) try {
-                encoder.stop();
-            } catch (Exception ignored) { }
-            if (encoder != null) encoder.release();
-            if (surface != null) surface.release();
+            if (video != null) video.close();
             logToFile("Unable to create virtual display", throwable);
             throw new IllegalStateException("Unable to create virtual display: " + throwable, throwable);
         }
+    }
+
+    private boolean showHome(DisplaySession session) {
+        int id = session.id;
+        return ShowerHome.show(targetPackage, allowedUid, id, () -> displays.get(id) == session,
+                pkg -> withDisplay(id, current -> current == session && launchPackage(pkg, current)));
     }
 
     private boolean releaseDisplay(int displayId) {
@@ -440,6 +442,7 @@ public final class Main {
                             try { releaseDisplay(current.id); }
                             catch (Exception exception) { logToFile("Idle display release failed", exception); }
                         } else if (now >= current.nextUserActivityAt) {
+                            if (current.previewMirror != null && !current.video.active()) current.resetVideo();
                             // Run as shell, not a host Binder caller.
                             current.nextUserActivityAt = now + DISPLAY_USER_ACTIVITY_INTERVAL_MS;
                             try {
@@ -588,34 +591,30 @@ public final class Main {
         final int height;
         final int dpi;
         final VirtualDisplay virtualDisplay;
-        final MediaCodec encoder;
-        final Surface surface;
         final InputController input;
-        final Thread drain;
+        VideoPackets video;
+        VirtualDisplay previewMirror;
         final Set<String> packages = new HashSet<>(); // Guarded by Main's monitor, including launch conflict checks.
         IBinder clientBinder;
         IBinder.DeathRecipient clientDeath;
         IBinder viewerBinder;
         IBinder.DeathRecipient viewerDeath;
         Surface previewSurface;
+        boolean previewTouch;
         volatile boolean running = true;
         long lastActive = SystemClock.elapsedRealtime();
         long nextUserActivityAt; // First activity is due on the next watcher tick, without renewing the resource lease.
         boolean userActivityFailed;
 
         DisplaySession(int id, int width, int height, int dpi, VirtualDisplay virtualDisplay,
-                MediaCodec encoder, Surface surface, InputController input) {
+                VideoPackets video, InputController input) {
             this.id = id;
             this.width = width;
             this.height = height;
             this.dpi = dpi;
             this.virtualDisplay = virtualDisplay;
-            this.encoder = encoder;
-            this.surface = surface;
+            this.video = video;
             this.input = input;
-            drain = new Thread(this::drainEncoder, "ShowerEncoder-" + id);
-            drain.setDaemon(true);
-            drain.start();
         }
 
         synchronized void attachClient(IBinder binder, Runnable died) {
@@ -636,6 +635,50 @@ public final class Main {
             }
         }
 
+        // A local preview owns the display Surface. Only while streaming, feed
+        // the encoder from a mirror of that same non-default virtual display.
+        VideoPackets prepareVideo(int fps, int bitrateKbps, boolean needKey) {
+            if (!video.supportsAvc()) throw new UnsupportedOperationException("Video encoder unavailable");
+            // A sync request needs an input frame. After MediaCodec stops repeating a
+            // static picture, a fresh Surface makes the compositor draw it again.
+            boolean redraw = needKey && video.stalled() && (previewSurface == null || previewMirror != null);
+            if (redraw || (fps != video.requestedFps && bitrateKbps > 0)) {
+                VideoPackets replacement = null;
+                try {
+                    replacement = video.replacement(width, height, fps, bitrateKbps);
+                    if (previewSurface == null) virtualDisplay.setSurface(replacement.surface);
+                    else if (previewMirror != null) previewMirror.setSurface(replacement.surface);
+                } catch (Exception unavailable) {
+                    if (replacement != null) replacement.close();
+                    // Some devices allow only one AVC instance. Still retune its bitrate.
+                    video.requestedFps = fps;
+                    replacement = null;
+                }
+                if (replacement != null) {
+                    replacement.continueAfter(video);
+                    video = replacement;
+                }
+            }
+            if (previewSurface != null && previewMirror == null) {
+                try {
+                    previewMirror = ServiceManager.getDisplayManager().createVirtualDisplay(
+                            "ShowerVideo", width, height, id, video.surface);
+                } catch (Exception unavailable) {
+                    throw new UnsupportedOperationException("Video surface unavailable", unavailable);
+                }
+                if (previewMirror == null) throw new UnsupportedOperationException("Video surface unavailable");
+            }
+            return video;
+        }
+
+        private void resetVideo() {
+            video.reset();
+            if (previewMirror != null) {
+                previewMirror.release();
+                previewMirror = null;
+            }
+        }
+
         // Same-device rendering uses the compositor directly; no encode/decode or frame copies.
         synchronized boolean setPreview(Surface next, IBinder viewer) {
             if (next == null) {
@@ -651,7 +694,9 @@ public final class Main {
             };
             try {
                 viewer.linkToDeath(died, 0);
-                input.cancelTouch();
+                // Changing the local viewing surface must not interrupt a remote press.
+                if (previewTouch) input.cancelTouch();
+                resetVideo();
                 virtualDisplay.setSurface(next);
             } catch (Exception exception) {
                 viewer.unlinkToDeath(died, 0);
@@ -666,8 +711,9 @@ public final class Main {
         }
 
         private void restoreSurface() {
-            input.cancelTouch();
-            virtualDisplay.setSurface(surface);
+            if (previewTouch) input.cancelTouch();
+            resetVideo();
+            virtualDisplay.setSurface(video.surface);
             clearViewer();
             lastActive = SystemClock.elapsedRealtime();
         }
@@ -679,19 +725,9 @@ public final class Main {
             if (previewSurface != null) { previewSurface.release(); previewSurface = null; }
         }
 
-        void drainEncoder() {
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            while (running) try {
-                int index = encoder.dequeueOutputBuffer(info, 10_000);
-                if (index >= 0) encoder.releaseOutputBuffer(index, false);
-            } catch (IllegalStateException exception) {
-                if (running) logToFile("Encoder drain failed: " + exception, exception);
-                return;
-            }
-        }
-
         synchronized void release() {
             running = false;
+            resetVideo();
             input.cancelTouch();
             clearViewer();
             if (clientBinder != null && clientDeath != null) {
@@ -700,21 +736,9 @@ public final class Main {
                 clientDeath = null;
             }
             try {
-                encoder.signalEndOfInputStream();
-            } catch (Exception ignored) { }
-            try {
-                drain.join(1000);
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-            }
-            try {
                 virtualDisplay.release();
             } catch (Exception ignored) { }
-            try {
-                encoder.stop();
-            } catch (Exception ignored) { }
-            encoder.release();
-            surface.release();
+            video.close();
             logToFile("Released virtual display " + id, null);
         }
     }

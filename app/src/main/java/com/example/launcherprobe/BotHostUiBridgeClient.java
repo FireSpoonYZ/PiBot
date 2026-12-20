@@ -586,6 +586,10 @@ public final class BotHostUiBridgeClient {
         synchronized (lock) {
             if (session != attempt) return true; // 旧代帧：丢弃
             if (state != State.OPEN && state != State.BINDING) return true;
+            // Reserve room for input errors and terminal events; a gap requests a fresh IDR.
+            if (BotHostUiProtocol.isShowerPicture(event, data)
+                    && (events.size() >= BotHostUiProtocol.MAX_OUTPUT_FRAMES - 2
+                    || eventBytes + bytes > BotHostUiProtocol.MAX_OUTPUT_BYTES)) return true;
             boolean droppableEvent = BotHostUiProtocol.EVENT_CENTER_FILES_CHANGED.equals(event)
                     || BotHostUiProtocol.EVENT_CENTER_CHANGE.equals(event)
                     || (BotHostUiProtocol.EVENT_CENTER_FILES_UPLOAD_PROGRESS.equals(event)

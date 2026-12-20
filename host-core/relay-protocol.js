@@ -11,12 +11,17 @@ import { messageError, assertId, normalizeEnvelope, normalizeAck } from './messa
 import { readControlClientFrame, readControlHostFrame, readControlServerFrame } from './remote-control-protocol.js';
 import { readLiveClientFrame, readLiveHostFrame, readLiveServerFrame } from './remote-live-protocol.js';
 import { readScopeClientFrame, readScopeServerFrame } from './scope-wire.js';
+import { readShowerPacket } from './shower-stream-packet.js';
 import { readBrowserStreamPacket } from './bot-browser/stream-packet.js';
 import { readBrowserEgress } from './bot-browser/egress-protocol.js';
 
 const INVALID_ARGUMENT = 'INVALID_ARGUMENT';
 
-function readRelayBrowserFrame(data, options) {
+function readRelayVideo(data, options) {
+  if (options?.liveExtensions?.showerVideo) {
+    const packet = readShowerPacket(data);
+    if (packet) return packet;
+  }
   if (options?.liveExtensions?.browserScreencast !== true) throw invalid('relay frames must be text frames');
   const packet = readBrowserStreamPacket(data);
   if (!packet) throw invalid('invalid browser stream packet');
@@ -343,7 +348,7 @@ function readUnavailable(frame) {
  * Role legality of control frames is enforced by the relay server, not here.
  */
 export function readClientFrame(data, isBinary = false, options) {
-  if (isBinary) return readRelayBrowserFrame(data, options);
+  if (isBinary) return readRelayVideo(data, options);
   const frame = parseFrame(data);
   if (frame.type === 'browser-egress') return readBrowserEgress(frame);
   const scopeFrame = readScopeClientFrame(frame);
@@ -382,7 +387,7 @@ export function readClientFrame(data, isBinary = false, options) {
  * "Ready first" ordering is enforced by the link lifecycle, not here.
  */
 export function readServerFrame(data, isBinary = false, options) {
-  if (isBinary) return readRelayBrowserFrame(data, options);
+  if (isBinary) return readRelayVideo(data, options);
   const frame = parseFrame(data);
   if (frame.type === 'browser-egress') return readBrowserEgress(frame);
   const scopeFrame = readScopeServerFrame(frame);

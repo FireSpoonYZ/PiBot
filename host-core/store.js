@@ -27,6 +27,7 @@ function toBot(row, primaryBotId) {
     role: row.role,
     description: row.description ?? '',
     cwd: row.cwd,
+    computerUseMode: row.computer_use_mode,
     modelRef: row.model_ref,
     primaryConversationId: row.primary_conversation_id,
     createdAt: row.created_at,
@@ -128,7 +129,11 @@ function initSchema(db, expectedDeviceId) {
       }
     }
     // Additive v5 metadata only: old Hosts can still read the DB; existing previews have no known entry ID.
-    if (!db.prepare('PRAGMA table_info(bots)').all().some((column) => column.name === 'last_reply_entry_id')) {
+    const columns = new Set(db.prepare('PRAGMA table_info(bots)').all().map(column => column.name));
+    if (!columns.has('computer_use_mode')) {
+      db.exec("ALTER TABLE bots ADD COLUMN computer_use_mode TEXT NOT NULL DEFAULT 'shower' CHECK (computer_use_mode IN ('shower', 'native'))");
+    }
+    if (!columns.has('last_reply_entry_id')) {
       db.exec(`
         ALTER TABLE bots ADD COLUMN last_reply_entry_id INTEGER;
         ALTER TABLE bots ADD COLUMN last_reply_lineage TEXT;
@@ -196,6 +201,7 @@ export function openStore(dataRoot, expectedDeviceId) {
     );
     const stmtGetBotExtensionSettings = db.prepare('SELECT * FROM bot_extension_settings WHERE bot_id = ?');
     const stmtUpdateBotCwd = db.prepare('UPDATE bots SET cwd = ? WHERE bot_id = ?');
+    const stmtUpdateComputerUse = db.prepare('UPDATE bots SET computer_use_mode = ? WHERE bot_id = ?');
     const stmtUpdateBotProfile = db.prepare('UPDATE bots SET role = COALESCE(?, role), description = COALESCE(?, description) WHERE bot_id = ?');
 
     const getPrimaryBotId = () => {
@@ -378,6 +384,10 @@ export function openStore(dataRoot, expectedDeviceId) {
       createBot, getBot, setBotCwd, updateBotProfile, findByRequest, listBots,
       setPrimaryBot, archiveBot, unarchiveBot, deleteBot, recordBotActivity, clearBotReply, listExpiredArchivedBots,
       getBotExtensionSettings,
+      setBotComputerUseMode(botId, mode) {
+        stmtUpdateComputerUse.run(mode, botId);
+        return getBot(botId);
+      },
       close,
     };
   } catch (err) {

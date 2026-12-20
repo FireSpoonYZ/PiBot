@@ -24,9 +24,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-/** Same limits as center-server/server.js; uploads stream past bodyLimit. */
+/** Match center-server/client-releases.js MAX_ARTIFACT_BYTES (server.js keeps 100 MiB globally). */
 const BODY_LIMIT = 1024 * 1024;
-const UPLOAD_LIMIT = 100 * 1024 * 1024;
+const UPLOAD_LIMIT = 2 * 1024 * 1024 * 1024;
 const PUBLIC_URL = 'https://center.example';
 
 function decodeBase64(text, what) {

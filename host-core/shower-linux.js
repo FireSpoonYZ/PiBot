@@ -7,6 +7,7 @@
 // automatically. Cleanup stops only the process groups this backend started and
 // removes only its own temporary dirs: never pkill, never adopt or reuse a display
 // owned by someone else.
+import { videoSize, videoArgs, splitVideo } from './shower-linux-video.js';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -112,7 +113,7 @@ function capabilities() {
   return {
     // Linux launches programs only: no app catalog or desktop-entry layer.
     launchKinds: ['process'],
-    inputKinds: ['click', 'drag', 'scroll', 'key', 'text'],
+    inputKinds: ['pointer', 'click', 'drag', 'scroll', 'key', 'text'],
     keys: [...CAPABILITY_KEYS],
     nativePreview: false,
   };
@@ -1247,6 +1248,46 @@ export function createLinuxShowerBackend({ dataRoot } = {}) {
     return sessionView(state);
   }
 
+  async function* video(record, { codec, fps, signal, qos, channel }) {
+    const state = requireReady(requireSession(record));
+    // FFmpeg CLI can't retune a live libx264 encoder. Keep the display and
+    // input channel; a replacement process starts its own GOP with an IDR.
+    const { imageWidth, imageHeight } = videoSize(state, codec);
+    while (!state.released && !signal.aborted) {
+      channel.refresh = false;
+      const rate = codec === 'jpeg' ? Math.min(8, fps) : qos.fps;
+      const kbps = codec === 'jpeg' ? 0 : qos.bitrate(imageWidth, imageHeight);
+      const { args } = videoArgs(state, codec, rate, kbps);
+      for await (const packet of encode(state, args, codec, signal)) {
+        yield { ...packet, codec, width: state.width, height: state.height, imageWidth, imageHeight };
+        if (codec === 'h264' && (channel.refresh || rate !== qos.fps ||
+            kbps !== qos.bitrate(imageWidth, imageHeight))) break;
+      }
+    }
+  }
+
+  async function* encode(state, args, codec, signal) {
+    checkAborted(signal);
+    const child = spawn(state.programs.ffmpeg, args, {
+      env: sessionEnv(state), detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    state.apps.add(child);
+    const stop = () => child.stdout.destroy();
+    child.once('error', stop);
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      for await (const packet of splitVideo(child.stdout, codec)) {
+        if (state.released || signal.aborted) return;
+        yield packet;
+      }
+      if (!signal.aborted && !state.released) throw messageError('SHOWER_UNSUPPORTED', 'FFmpeg stream ended');
+    } finally {
+      signal.removeEventListener('abort', stop);
+      state.apps.delete(child);
+      await stopChild(child);
+    }
+  }
+
   async function frame(record, limits = {}, { signal } = {}) {
     checkAborted(signal);
     const state = requireReady(requireSession(record));
@@ -1291,6 +1332,18 @@ export function createLinuxShowerBackend({ dataRoot } = {}) {
     checkAborted(signal);
     // Ownership first: a wrong/released sessionId is refused before input is judged.
     const state = requireReady(requireSession(record));
+    if (value?.type === 'pointer') {
+      if (source !== 'human') throw messageError('SHOWER_UNSUPPORTED', 'Interactive viewer required');
+      const { phase, x, y, width, height, button } = value;
+      const id = { left: '1', middle: '2', right: '3', back: '8' }[button];
+      if (phase !== 'cancel' && (width !== state.width || height !== state.height)) {
+        throw messageError('SHOWER_SESSION_MISMATCH', 'Display dimensions changed');
+      }
+      const args = phase === 'cancel' ? [] : ['mousemove', String(x), String(y)];
+      if (phase !== 'move' && phase !== 'hover') args.push(phase === 'down' ? 'mousedown' : 'mouseup', id);
+      await xdotool(state, args, signal);
+      return { sessionId: state.sessionId, type: 'pointer' };
+    }
     const action = inputAction(value);
     checkAborted(signal);
     await injectInput(state, action, signal);
@@ -1381,5 +1434,5 @@ export function createLinuxShowerBackend({ dataRoot } = {}) {
     }
   }
 
-  return { platform: 'linux', status, ensure, frame, input, secretInput, launch, cua, release, close };
+  return { platform: 'linux', status, ensure, frame, video, input, secretInput, launch, cua, release, close };
 }
