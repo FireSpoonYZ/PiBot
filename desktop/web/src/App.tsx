@@ -1778,6 +1778,7 @@ class App extends Component<AppProps, AppState> {
     const needsArchiveBridge = view === 'settings' && this.state.settingsTab === 'advanced';
     const filesTransport = this.getDesktopFilesTransport();
     const centerFilesAvailable = Boolean(filesTransport) && this.canRequestCenter();
+    const centerTransport = this.getCenterTransport();
 
     let overlayWorkspaceNode: ReactNode = null;
     if (this.state.centerAccessDenied && (view === 'center-admin' || view === 'files')) {
@@ -1879,6 +1880,7 @@ class App extends Component<AppProps, AppState> {
             onArchiveBridge={this.handleArchiveBridge}
             onOpenSendRecords={this.openSendRecords}
             onOpenCenterAdmin={this.openCenterAdminSettings}
+            centerTransport={centerTransport}
             filesTransport={centerFilesAvailable ? filesTransport : null}
             quoteFileRequest={this.state.quoteFileRequest}
             onQuoteFileConsumed={this.handleQuoteFileConsumed}

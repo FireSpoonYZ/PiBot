@@ -30,8 +30,8 @@ Bot 可通过 `tool_search` 按需加载内置管理工具。Center 可以把同
 | OAuth scope | 能力与前提 |
 | --- | --- |
 | `pibot:amap:read`、`pibot:amap:write` | [高德地图](amap.md)查询、生成个人地图。使用手机位置时另授 `pibot:location:read`，保留坐标系和精度。 |
-| `pibot:taxi:read`、`pibot:taxi:write` | [高德打车](amap.md)查询及交易请求。地图和打车共用一个 Web 服务 Key、独立启停。启用打车会同时加载 Bot 指引和工具；正式下单、取消须用户在连接器页核对当前方案并确认，不能由工具代签。 |
-| `pibot:mijia:read`、`pibot:mijia:write` | [米家](mijia.md)家庭、设备和状态查询，或设备控制。需另装可选服务并由本人扫码，只允许选定家庭内明确共享的设备。空选择不共享。 |
+| `pibot:taxi:read`、`pibot:taxi:write` | [高德打车](amap.md)查询及交易请求。地图和打车共用一个 Web 服务 Key、独立启停，关闭一方不影响另一方状态。启用打车会同时加载 Bot 指引和工具；正式下单、取消须由中心所有者本人确认（PiBot 前台主对话内直接显示确认卡，外部 MCP 需中心已配置公开地址后返回本中心 `/ride/<proposalId>` 精确审批链接由本人登录核对；若取消产生费用须再次确认），不同会话与外部授权彼此隔离，不能由工具代签。 |
+| `pibot:mijia:read`、`pibot:mijia:write` | [米家](mijia.md)家庭、设备和状态查询，或设备控制。独立运行环境获取与本人扫码授权相互独立；支持跨家庭精确选择明确共享的设备（合计最多 256 台），空选择不共享，只读或不可安全控制的设备不可写入。 |
 
 ## 共享手机应用
 

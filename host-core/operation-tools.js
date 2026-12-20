@@ -20,7 +20,7 @@ export function createOperationInstaller(registry, options) {
   };
 }
 
-export function createOperationTools({ host, getHarness, getCenterClient, dataPrivacy, getConnectorTools }) {
+export function createOperationTools({ host, getHarness, getCenterClient, dataPrivacy, getConnectorTools, isForegroundUserTurn }) {
   const flags = getConnectorTools?.();
   return operationCatalog
     .filter(({ audiences, domain }) => audiences.includes('bot') && operationEnabled(domain, flags))
@@ -33,11 +33,33 @@ export function createOperationTools({ host, getHarness, getCenterClient, dataPr
       try {
         context.abortSignal?.throwIfAborted();
         if (!operationEnabled(domain, getConnectorTools?.())) throw Object.assign(new Error('Connector disabled'), { code: 'FORBIDDEN' });
-        const { botId } = await resolveBotIdentity(host, getHarness(), api.conversationId, context);
+        const identity = await resolveBotIdentity(host, getHarness(), api.conversationId, context);
+        const { botId } = identity;
+        let taxiConversationId;
+        if (domain === 'taxi') {
+          // Only a verified foreground user primary turn (with a real task owner chain) may carry
+          // taxiConversationId or request taxi writes; background/work reads stay isolated without it.
+          const foreground = identity.kind === 'primary' &&
+            identity.scopeId === null &&
+            api?.taskId !== undefined &&
+            api?.taskId !== null &&
+            typeof identity.conversationId === 'string' &&
+            identity.conversationId.trim() !== '' &&
+            typeof isForegroundUserTurn === 'function' &&
+            await isForegroundUserTurn(api, context) === true;
+          if (foreground) {
+            taxiConversationId = identity.conversationId;
+          } else if (!readOnly) {
+            throw Object.assign(new Error('Taxi order and cancel requests require an active foreground user primary chat'), { code: 'FORBIDDEN' });
+          }
+        }
         const center = getCenterClient();
         if (!center) throw Object.assign(new Error('Center is offline'), { code: 'CENTER_OFFLINE' });
         if (!readOnly) await dataPrivacy?.assertExportAllowed(api.conversationId, { operation: name, callContext: context });
-        const result = await center.callOperation({ botId, name, args }, context.abortSignal);
+        const payload = taxiConversationId !== undefined
+          ? { botId, name, args, taxiConversationId }
+          : { botId, name, args };
+        const result = await center.callOperation(payload, context.abortSignal);
         return { output: [{ type: 'text', text: JSON.stringify(result) }] };
       } catch (error) {
         context.abortSignal?.throwIfAborted();

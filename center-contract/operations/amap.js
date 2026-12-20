@@ -43,7 +43,7 @@ export const operations = Object.freeze([
 ]);
 
 // Original PiBot instructions, based on the public AMap ride-hailing workflow and tool contracts.
-export const taxiGuidance = `高德打车（中国大陆）：叫车、预约、询价走 taxi_plan；普通路线用地图。家、公司等别名、城市不明确、上下车点不唯一或跨城时先问清；当前位置要具体地点，不用 IP 或坐标猜上车点。结合本轮明确要求和用户已告知的偏好，快车对应经济，一口价对应特惠，人数较多提醒确认座位。预约核实北京时间、出发或到达二选一。选点列出候选和地址，让用户选，名称原样带 pointId 续查。展示实际上下车点、途经点、时间、已选及可选车型与预估价，允许自由调整；改条件需保留其他有效偏好、去掉 pointId、重新报价并展示。询价不下单。用户要下单时用本次 planId 请求 taxi_order，取消时先 taxi_query 核清订单，用对应 orderId 请求 taxi_cancel。请求不等于成功：请本人到中心管理 → 连接器 → 高德刷新核对并确认，若取消有费用或二次确认，等本人再决定。不得自行批准、重复交易或把未决说成成功；超时、不确定或提交后先查单并以高德 App 为准。勿在聊天索取 Key、验证码等；仅本人在连接器配置，车内录音录像授权和免密支付签约在高德 App 办。发票或客服请到高德地图打车页头像入口，客服电话 4008802252。`;
+export const taxiGuidance = `高德打车（中国大陆）：叫车、预约、询价走 taxi_plan；普通路线用地图。家、公司等别名、城市不明确、上下车点不唯一或跨城时先问清；当前位置要具体地点，不用 IP 或坐标猜上车点。结合本轮明确要求和用户已告知的偏好，快车对应经济，一口价对应特惠，人数较多提醒确认座位。预约核实北京时间、出发或到达二选一。选点列出候选和地址，让用户选，名称原样带 pointId 续查。拿到报价后完整展示实际上下车点、途经点、时间、已选及可选车型与预估价，允许随时调整；改条件需保留其他有效偏好、去掉 pointId、重新报价并展示（若仍要叫车则用新 planId 重新提请确认）。区分意图：仅询价或比价时只调 taxi_plan 展示报价，不要调 taxi_order；用户明确要求叫车或预约且地点、时间、选点已确定时，在同一轮内拿到最终报价后即用本次 planId 调 taxi_order 发起确认，不要先让用户在聊天里答复“同意/确认”后再二次确认。取消订单先调 taxi_query 核清目标订单，确认用户要取消指定订单后即用对应 orderId 调 taxi_cancel 发起确认。提请不等于成功：PiBot 对话内会直接显示确认卡，由本人在当前卡上点击一次直接提交；若返回 reviewUrl（外部 MCP 场景），请原样提供该链接由本人登录中心核对确认，勿引导去管理设置页查找。若取消产生费用需再次确认，仍等本人在更新后的卡上决定。仅在用户本人直接发起的对话中提请，不得自行批准、把普通聊天文本当授权、重复提交或把未决/未知说成成功；超时、不确定或提交后先查单并以高德 App 为准。勿在聊天索取 Key、验证码等；Key 与开关仅本人在连接器配置，车内录音录像授权和免密支付签约在高德 App 办。发票或客服请到高德地图打车页头像入口，客服电话 4008802252。`;
 
 const ref = { type: 'string', pattern: '^[a-f0-9-]{36}$' };
 const time = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2} [0-2]\\d:[0-5]\\d$', description: '北京时间 yyyy-MM-dd HH:mm；即时用车省略。' };
@@ -62,6 +62,6 @@ export const taxiOperations = Object.freeze([
     }, required: ['origin', 'destination', 'origin_city', 'destination_city'],
   }),
   readOperation({ name: 'taxi_query', description: '查高德打车订单；查详情用此前返回的 orderId；不要猜测订单标识。', properties: { orderId: ref, scene: choice('列表', '详情') } }),
-  writeOperation({ name: 'taxi_order', description: '请本人在中心管理 → 连接器 → 高德确认最新已展示报价。仅发起确认，不等于下单成功，不得重复请求。', properties: { planId: ref }, required: ['planId'] }),
-  destructiveOperation({ name: 'taxi_cancel', description: '请本人在中心管理 → 连接器 → 高德确认取消指定订单，可能需再次确认；先查询核对，不等于已取消。', properties: { orderId: ref }, required: ['orderId'] }),
+  writeOperation({ name: 'taxi_order', description: '用本次已展示报价的 planId 发起下单确认（仅发起待确认，不等于下单成功）。仅在用户明确要求叫车或预约时调用，纯询价勿调；PiBot 对话内直接展示确认卡，外部 MCP 返回 reviewUrl 由本人登录核对确认。卡上点击一次即授权提交，勿先让用户口头答复再重复确认，不得重复请求。', properties: { planId: ref }, required: ['planId'] }),
+  destructiveOperation({ name: 'taxi_cancel', description: '用已查得的 orderId 发起取消订单确认（仅发起待确认，不等于已取消，若有取消费需本人再次确认）。先用 taxi_query 核清目标订单；PiBot 对话内直接展示确认卡，外部 MCP 返回 reviewUrl 由本人登录核对确认，勿引导去管理页，不得重复请求。', properties: { orderId: ref }, required: ['orderId'] }),
 ]);

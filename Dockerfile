@@ -23,18 +23,10 @@ LABEL org.opencontainers.image.source="https://github.com/FireSpoonYZ/PiBot"
 # Bot learning runs Python only in the Center. Bookworm provides Python 3.11
 # for center-server/learning-engine/vendor/. Set PIBOT_LEARNING_PYTHON to
 # select an interpreter explicitly; the default is python3.
+# python3-venv is also included for the isolated Mi Home runtime.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 \
+    && apt-get install -y --no-install-recommends python3 python3-venv \
     && rm -rf /var/lib/apt/lists/*
-# Optional stand-alone Mi Home stdio service. Review docs/mijia.md before opting in.
-ARG INSTALL_MIJIA=false
-RUN --mount=type=bind,source=center-server/mijia/requirements.txt,target=/tmp/mijia-requirements.txt \
-    if [ "$INSTALL_MIJIA" = "true" ]; then \
-      apt-get update && apt-get install -y --no-install-recommends python3-venv \
-      && rm -rf /var/lib/apt/lists/* \
-      && python3 -m venv /opt/pibot-mijia \
-      && /opt/pibot-mijia/bin/pip install --no-cache-dir -r /tmp/mijia-requirements.txt; \
-    fi
 # Official Bitwarden CLI for the Vaultwarden adapter
 # (center-server/vaultwarden-client.js): pinned version, pure-JS package with no
 # native optional deps so amd64 and arm64 builds work identically. Installed
@@ -85,6 +77,17 @@ COPY --chown=node:node LICENSE THIRD_PARTY_NOTICES.md ./
 COPY --chown=node:node licenses/ ./licenses/
 COPY --chown=node:node plugins/ ./plugins/
 RUN mkdir -p /data && chown node:node /data
+# Stand-alone Mi Home stdio runtime placed last so switching INSTALL_MIJIA keeps
+# earlier app and CLI layers cached. Local builds pre-install pinned wheels into
+# read-only /opt/pibot-mijia; public builds pass INSTALL_MIJIA=false and install
+# on first start into a private node-owned /opt/pibot-mijia.
+ARG INSTALL_MIJIA=true
+COPY --chmod=0755 scripts/install-mijia.mjs /app/scripts/install-mijia.mjs
+RUN if [ "$INSTALL_MIJIA" = "true" ]; then \
+      node /app/scripts/install-mijia.mjs --target /opt/pibot-mijia --requirements /app/center-server/mijia/requirements.txt; \
+    else \
+      mkdir -p /opt/pibot-mijia && chown node:node /opt/pibot-mijia && chmod 0700 /opt/pibot-mijia; \
+    fi
 USER node
 EXPOSE 8080
-CMD ["node", "center-server/cli.js"]
+CMD ["sh", "-c", "[ -x /opt/pibot-mijia/bin/python ] || node /app/scripts/install-mijia.mjs --target /opt/pibot-mijia --background || true; exec node /app/center-server/cli.js"]

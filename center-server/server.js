@@ -220,7 +220,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
     });
     files = openCenterFiles({ dataRoot, store, notifyAll: (event) => routes?.notifyAll?.(event) });
     const amapConfig = openAmapConfig(store);
-    amap = openAmap({ requireKey: amapConfig.requireKey });
+    amap = openAmap({ requireKey: amapConfig.requireKey, publicUrl: publicOrigin.origin });
     mijia = await openMijia({ record: connectorRecord(store, 'mijia'), publicUrl, notifyAll: () => routes?.notifyAll() });
     routes = registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, connectors: { amapConfig, amap, mijia }, google: { accounts: googleAccounts, rules: googleRules, gateway: googleWorkspaceMcp }, files, createOperations: openOperations, listReleases, setReleasePublished });
     webChat = registerWebChatRoutes(app, { store, bridge, publicUrl });

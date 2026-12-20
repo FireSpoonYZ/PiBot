@@ -6,6 +6,7 @@ export PATH
 SERVICE_USER="pibot-center"
 SERVICE_GROUP="pibot-center"
 DATA_DIR="/var/lib/pibot-center"
+MIJIA_DIR="/opt/pibot-mijia"
 ETC_DIR="/etc/pibot-center"
 ENV_FILE="/etc/pibot-center/center.env"
 UNIT="pibot-center.service"
@@ -35,6 +36,14 @@ case "${1:-}" in
     mkdir -p "$DATA_DIR"
     chown "$SERVICE_USER:$SERVICE_GROUP" "$DATA_DIR"
     chmod 0700 "$DATA_DIR"
+
+    if [ ! -e "$MIJIA_DIR" ] && [ ! -L "$MIJIA_DIR" ]; then
+      mkdir -p "$MIJIA_DIR"
+      : > "$MIJIA_DIR/.pibot-managed"
+      chown -R "$SERVICE_USER:$SERVICE_GROUP" "$MIJIA_DIR"
+      chmod 0700 "$MIJIA_DIR"
+      chmod 0600 "$MIJIA_DIR/.pibot-managed"
+    fi
 
     if [ -d "$ETC_DIR" ]; then
       chown "root:$SERVICE_GROUP" "$ETC_DIR"

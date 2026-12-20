@@ -1,4 +1,7 @@
-# Optional stand-alone stdio server; see docs/mijia.md before installing.
+# Stand-alone Mi Home stdio runtime installed into an isolated virtualenv with
+# --only-binary=:all: via scripts/install-mijia.mjs (opt out with
+# PIBOT_MIJIA_INSTALL=false). Review THIRD_PARTY_NOTICES.md and docs/mijia.md
+# for upstream licenses and distribution boundaries.
 miot-mcp==2.1.0
 mijiaAPI==5.0.0
 mcp==1.30.0

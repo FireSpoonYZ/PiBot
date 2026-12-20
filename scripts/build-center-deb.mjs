@@ -184,6 +184,11 @@ function stageSharedPayload(workDir) {
   run(process.execPath, [path.join(appStage, 'scripts', 'prepare-builtin-plugins.mjs')]);
   rmSync(path.join(appStage, 'scripts'), { recursive: true, force: true });
   rmSync(path.join(appStage, 'build', 'builtin-plugin-source'), { recursive: true, force: true });
+  writeLf(
+    path.join(appStage, 'scripts', 'install-mijia.mjs'),
+    readFileSync(path.join(ROOT, 'scripts', 'install-mijia.mjs'), 'utf8'),
+    0o755,
+  );
 
   console.log(`Installing pinned @bitwarden/cli@${BW_CLI_VERSION} ...`);
   const bwDir = path.join(appStage, 'bitwarden-cli');
@@ -271,6 +276,7 @@ function buildDebForArch({ version, target, appStage, cacheDir, workDir, outDir 
     'usr/lib',
     'usr/lib/pibot-center',
     'usr/lib/pibot-center/bin',
+    'usr/lib/pibot-center/scripts',
     'usr/lib/systemd',
     'usr/lib/systemd/system',
     'usr/share',
@@ -293,7 +299,7 @@ function buildDebForArch({ version, target, appStage, cacheDir, workDir, outDir 
     'Section: net',
     'Priority: optional',
     `Architecture: ${target.debArch}`,
-    'Depends: adduser, ca-certificates, python3',
+    'Depends: adduser, ca-certificates, python3, python3-venv',
     `Installed-Size: ${installedSizeKb}`,
     'Maintainer: PiBot Maintainers <https://github.com/FireSpoonYZ/PiBot>',
     'Homepage: https://github.com/FireSpoonYZ/PiBot',
@@ -317,12 +323,23 @@ function buildDebForArch({ version, target, appStage, cacheDir, workDir, outDir 
   rmSync(pkgRoot, { recursive: true, force: true });
 
   const fields = execFileSync('dpkg-deb', ['--field', debFile], { encoding: 'utf8' });
+  // The bundled Node dependencies alone list tens of thousands of files.
+  const contents = execFileSync('dpkg-deb', ['--contents', debFile], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
   if (
     !/^Package: pibot-center$/m.test(fields) ||
     fields.match(/^Version: (.+)$/m)?.[1] !== version ||
-    fields.match(/^Architecture: (.+)$/m)?.[1] !== target.debArch
+    fields.match(/^Architecture: (.+)$/m)?.[1] !== target.debArch ||
+    !/^Depends:.*\bpython3-venv\b/m.test(fields)
   ) {
     throw new Error(`DEB metadata verification failed for ${debFile}:\n${fields}`);
+  }
+  if (
+    !contents.includes('./usr/lib/pibot-center/scripts/install-mijia.mjs') ||
+    !contents.includes('./usr/lib/pibot-center/center-server/mijia/requirements.txt') ||
+    contents.includes('opt/pibot-mijia') ||
+    /mijiaapi/i.test(contents)
+  ) {
+    throw new Error(`DEB payload verification failed for ${debFile}`);
   }
   return debFile;
 }
@@ -331,14 +348,24 @@ async function smokeTestDeb(debFile, workDir) {
   console.log(`Running smoke test on ${debFile} ...`);
   const extractRoot = path.join(workDir, 'smoke-extract');
   const dataRoot = path.join(workDir, 'smoke-data');
-  rmSync(extractRoot, { recursive: true, force: true });
-  rmSync(dataRoot, { recursive: true, force: true });
+  const mijiaDir = path.join(workDir, 'smoke-mijia');
+  const optOutDir = path.join(workDir, 'smoke-mijia-optout');
+  const manualDir = path.join(workDir, 'smoke-mijia-manual');
+  const checkHome = path.join(workDir, 'smoke-mijia-check-home');
+  for (const dir of [extractRoot, dataRoot, mijiaDir, optOutDir, manualDir, checkHome]) {
+    rmSync(dir, { recursive: true, force: true });
+  }
   mkdirSync(extractRoot, { recursive: true });
   mkdirSync(dataRoot, { recursive: true, mode: 0o700 });
+  mkdirSync(mijiaDir, { recursive: true, mode: 0o700 });
+  mkdirSync(optOutDir, { recursive: true, mode: 0o700 });
+  mkdirSync(manualDir, { recursive: true, mode: 0o700 });
+  mkdirSync(path.join(checkHome, '.miot-mcp'), { recursive: true, mode: 0o700 });
 
   run('dpkg-deb', ['-x', debFile, extractRoot]);
   const nodeBin = path.join(extractRoot, 'usr', 'lib', 'pibot-center', 'bin', 'node');
   const cliJs = path.join(extractRoot, 'usr', 'lib', 'pibot-center', 'center-server', 'cli.js');
+  const installMijiaJs = path.join(extractRoot, 'usr', 'lib', 'pibot-center', 'scripts', 'install-mijia.mjs');
   const webRoot = path.join(extractRoot, 'usr', 'lib', 'pibot-center', 'center-web', 'dist');
   const bwJs = path.join(
     extractRoot,
@@ -352,6 +379,29 @@ async function smokeTestDeb(debFile, workDir) {
     'build',
     'bw.js',
   );
+  const mijiaPython = path.join(mijiaDir, 'bin', 'python');
+  const cleanMijiaEnv = { ...process.env };
+  delete cleanMijiaEnv.PIBOT_MIJIA_PYTHON;
+  delete cleanMijiaEnv.PIBOT_MIJIA_INSTALL;
+
+  // Verify Mijia opt-out and manual-directory preservation before launching background install
+  execFileSync(nodeBin, [installMijiaJs, '--target', optOutDir], {
+    env: { ...cleanMijiaEnv, PIBOT_MIJIA_INSTALL: 'false' },
+    stdio: 'inherit',
+  });
+  if (existsSync(path.join(optOutDir, 'bin', 'python'))) {
+    throw new Error('PIBOT_MIJIA_INSTALL=false must not create a Mijia virtualenv');
+  }
+  writeFileSync(path.join(manualDir, 'keep.txt'), 'manual\n', 'utf8');
+  let manualRejected = false;
+  try {
+    execFileSync(nodeBin, [installMijiaJs, '--target', manualDir], { env: cleanMijiaEnv, stdio: 'ignore' });
+  } catch {
+    manualRejected = true;
+  }
+  if (!manualRejected || readFileSync(path.join(manualDir, 'keep.txt'), 'utf8') !== 'manual\n') {
+    throw new Error('install-mijia.mjs must not overwrite a non-managed manual directory');
+  }
 
   // Verify password-hash subcommand with bundled Node
   const hashOut = execFileSync(nodeBin, [cliJs, 'password-hash'], {
@@ -362,17 +412,29 @@ async function smokeTestDeb(debFile, workDir) {
     throw new Error(`Unexpected password-hash output: ${hashOut}`);
   }
 
+  // Trigger default non-blocking Mijia background install (mirroring pibot-center.service HOME=dataRoot)
+  writeFileSync(path.join(mijiaDir, '.pibot-managed'), 'pibot-mijia\n', { mode: 0o600 });
+  const bgStart = Date.now();
+  execFileSync(nodeBin, [installMijiaJs, '--target', mijiaDir, '--background'], {
+    env: { ...cleanMijiaEnv, HOME: dataRoot },
+    stdio: 'inherit',
+  });
+  if (Date.now() - bgStart > 10_000) {
+    throw new Error('install-mijia.mjs --background must return immediately without waiting for network');
+  }
+
   // Boot Center in setup mode on ephemeral localhost port and verify HTTP + WebSocket upgrade
   const port = 28080 + Math.floor(Math.random() * 2000);
   const child = spawn(nodeBin, [cliJs], {
     env: {
-      ...process.env,
+      ...cleanMijiaEnv,
       NODE_ENV: 'production',
       CENTER_DATA_ROOT: dataRoot,
       CENTER_LISTEN_HOST: '127.0.0.1',
       CENTER_PORT: String(port),
       CENTER_WEB_ROOT: webRoot,
       PIBOT_BW_CLI: bwJs,
+      PIBOT_MIJIA_PYTHON: mijiaPython,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -415,6 +477,32 @@ async function smokeTestDeb(debFile, workDir) {
       throw new Error(`Center exited with non-zero code ${exitCode} on SIGTERM`);
     }
 
+    // Wait for default background Mijia install to finish and verify offline imports + zero dataRoot pollution
+    let mijiaReady = false;
+    for (let i = 0; i < 480; i++) {
+      const installing = existsSync(path.join(mijiaDir, '.installing'));
+      if (!installing) {
+        mijiaReady = existsSync(mijiaPython);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    if (!mijiaReady) {
+      throw new Error(`Mijia background install failed or did not produce ${mijiaPython}`);
+    }
+    execFileSync(mijiaPython, ['-I', '-c', 'import mcp, mijiaAPI, mcp_server.mcp_server'], {
+      env: { ...cleanMijiaEnv, HOME: checkHome, MIJIA_LOG_LEVEL: 'CRITICAL' },
+      stdio: 'inherit',
+    });
+    const dataEntries = readdirSync(dataRoot).sort();
+    if (dataEntries.length !== 1 || dataEntries[0] !== 'center-setup-token') {
+      throw new Error(`Mijia setup polluted CENTER_DATA_ROOT: ${dataEntries.join(', ')}`);
+    }
+    execFileSync(nodeBin, [installMijiaJs, '--target', mijiaDir], {
+      env: cleanMijiaEnv,
+      stdio: 'inherit',
+    });
+
     // Also verify full ready mode + /v1/link WebSocket upgrade
     const encKey = randomBytes(32).toString('hex');
     const sessKey = randomBytes(32).toString('hex');
@@ -424,7 +512,7 @@ async function smokeTestDeb(debFile, workDir) {
 
     const readyChild = spawn(nodeBin, [cliJs], {
       env: {
-        ...process.env,
+        ...cleanMijiaEnv,
         NODE_ENV: 'production',
         CENTER_DATA_ROOT: dataRootReady,
         CENTER_LISTEN_HOST: '127.0.0.1',
@@ -435,6 +523,7 @@ async function smokeTestDeb(debFile, workDir) {
         CENTER_SESSION_KEY_HEX: sessKey,
         CENTER_OWNER_PASSWORD_HASH: hashOut,
         PIBOT_BW_CLI: bwJs,
+        PIBOT_MIJIA_PYTHON: mijiaPython,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -506,10 +595,15 @@ async function smokeTestDeb(debFile, workDir) {
     }
   } finally {
     try { child.kill('SIGKILL'); } catch { /* already exited */ }
-    rmSync(extractRoot, { recursive: true, force: true });
-    rmSync(dataRoot, { recursive: true, force: true });
+    try {
+      const lockPid = Number(readFileSync(path.join(mijiaDir, '.installing'), 'utf8').trim());
+      if (Number.isInteger(lockPid) && lockPid > 0) process.kill(lockPid, 'SIGTERM');
+    } catch { /* no active background installer */ }
+    for (const dir of [extractRoot, dataRoot, mijiaDir, optOutDir, manualDir, checkHome]) {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
-  console.log('Smoke test passed (setup mode, ready mode, builtin plugins, and /v1/link WebSocket upgrade).');
+  console.log('Smoke test passed (setup mode, ready mode, Mijia default install/opt-out/isolation, builtin plugins, and /v1/link WebSocket upgrade).');
 }
 
 async function main() {

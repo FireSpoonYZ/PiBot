@@ -287,6 +287,9 @@ import {
   useUploadProgressStripState,
   useWebFileDropZone,
 } from './useCenterFilesHooks';
+import type { CenterTransport } from '../../../web/src/center-admin/types';
+import { getCenterAdminScopeKey } from '../../../web/src/center-admin/cache';
+import { TaxiApproval } from '../../../web/src/TaxiApproval';
 import type { QuoteFileRequest } from './App';
 import './BotChats.css';
 
@@ -2427,6 +2430,7 @@ export function PrimaryChatPane({
   onRunTaskAction,
   onRetryTaskAction,
   onDismissTaskAction,
+  centerTransport = null,
   filesTransport = null,
   quoteFileRequest = null,
   onQuoteFileConsumed,
@@ -2487,6 +2491,7 @@ export function PrimaryChatPane({
   onRunTaskAction?: (action: PendingTaskChatActionInput, options?: { rethrow?: boolean }) => Promise<boolean>;
   onRetryTaskAction?: () => void;
   onDismissTaskAction?: () => void;
+  centerTransport?: CenterTransport | null;
   filesTransport?: CenterFilesTransport | null;
   quoteFileRequest?: QuoteFileRequest | null;
   onQuoteFileConsumed?: (seq: number) => void;
@@ -5031,9 +5036,77 @@ export function PrimaryChatPane({
       if (banner) setTaskBannerBusy(false);
     }
   }, [onRunTaskAction, tasks, taskScopeKey, bot.deviceId, bot.botId, emitTransientEvent]);
+  const taxiTarget = useMemo(() => {
+    if (isArchived) return null;
+    const deviceId = typeof bot.deviceId === 'string' ? bot.deviceId.trim() : '';
+    const botId = typeof bot.botId === 'string' ? bot.botId.trim() : '';
+    const conversationId = typeof bot.primaryConversationId === 'string' ? bot.primaryConversationId.trim() : '';
+    if (!deviceId || !botId || !conversationId) return null;
+    return { kind: 'bot', deviceId, botId, conversationId } as const;
+  }, [isArchived, bot.deviceId, bot.botId, bot.primaryConversationId]);
+
+  const taxiCenterReady = Boolean(centerTransport) && !centerInterrupted && centerApi.transportConnected;
+
+  const missingPrimaryConversationRefreshRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (isArchived || !taxiCenterReady || taxiTarget || !pageActive) return;
+    const attemptKey = `${sess}|${bot.deviceId}|${bot.botId}`;
+    if (missingPrimaryConversationRefreshRef.current === attemptKey) return;
+    missingPrimaryConversationRefreshRef.current = attemptKey;
+    onLiveActivityRef.current?.();
+  }, [isArchived, taxiCenterReady, taxiTarget, pageActive, sess, bot.deviceId, bot.botId]);
+
+  const taxiTransportScope = centerTransport ? getCenterAdminScopeKey(centerTransport) : '';
+  const taxiMountKey = centerTransport && taxiTarget
+    ? JSON.stringify([
+        taxiTransportScope,
+        taxiTarget.deviceId,
+        taxiTarget.botId,
+        taxiTarget.conversationId,
+      ])
+    : null;
+  const [taxiVisible, setTaxiVisible] = useState(false);
+  useEffect(() => {
+    setTaxiVisible(false);
+  }, [taxiMountKey]);
+
+  const taxiActive = Boolean(
+    pageActive &&
+    chatWorkspaceActive &&
+    transcriptVisible &&
+    !isArchived &&
+    taxiCenterReady,
+  );
+  const taxiDisabled = !taxiCenterReady;
+  const taxiLive = !livePaused ? live : null;
+
   const primaryDockItems = useMemo<ConditionDockItem[]>(() => {
     if (isArchived) return [];
     const items: ConditionDockItem[] = [];
+
+    if (centerTransport && taxiTarget && taxiMountKey) {
+      items.push({
+        id: 'taxi-approval',
+        priority: 95,
+        tone: 'attention',
+        label: t('打车确认', 'Ride confirmation'),
+        collapsible: false,
+        hidden: !taxiVisible,
+        render: () => (
+          <TaxiApproval
+            key={taxiMountKey}
+            transport={centerTransport}
+            target={taxiTarget}
+            active={taxiActive}
+            disabled={taxiDisabled}
+            live={taxiLive}
+            refreshKey={sess}
+            variant="inline"
+            onVisibilityChange={setTaxiVisible}
+          />
+        ),
+      });
+    }
 
     if (!livePaused && activeQuestionnaire) {
       items.push({
@@ -5214,6 +5287,14 @@ export function PrimaryChatPane({
     return items;
   }, [
     isArchived,
+    centerTransport,
+    taxiTarget,
+    taxiMountKey,
+    taxiVisible,
+    taxiActive,
+    taxiDisabled,
+    taxiLive,
+    sess,
     livePaused,
     activeQuestionnaire,
     online,
@@ -5647,7 +5728,7 @@ export function PrimaryChatPane({
           }}
           hasQuoteReply={Boolean(!activeEditing && quoteReply)}
           onCancelQuoteReply={() => setQuoteReply(null)}
-          hasDockedQuestionnaire={Boolean(!livePaused && activeQuestionnaire)}
+          hasDockedQuestionnaire={Boolean((!livePaused && activeQuestionnaire) || taxiVisible)}
           bottomLeftControl={
             <QuickModelEffortPopover
               api={centerApi}
@@ -6105,6 +6186,7 @@ export function BotChats({
   onTaskWaitingCountChange,
   onOpenSendRecords,
   onOpenCenterAdmin,
+  centerTransport = null,
   filesTransport = null,
   quoteFileRequest = null,
   onQuoteFileConsumed,
@@ -6126,6 +6208,7 @@ export function BotChats({
   onTaskWaitingCountChange?: (count: number) => void;
   onOpenSendRecords?: (target?: SendRecordsTarget) => void;
   onOpenCenterAdmin?: (tab?: CenterAdminTab) => void;
+  centerTransport?: CenterTransport | null;
   filesTransport?: CenterFilesTransport | null;
   quoteFileRequest?: QuoteFileRequest | null;
   onQuoteFileConsumed?: (seq: number) => void;
@@ -8325,6 +8408,7 @@ export function BotChats({
             onRead={markViewed}
             pageActive={chatWorkspaceActive && !stage}
             chatWorkspaceActive={chatWorkspaceActive && stageVisible}
+            centerTransport={centerTransport}
             filesTransport={filesTransport}
             quoteFileRequest={!stage ? quoteFileRequest : null}
             onQuoteFileConsumed={onQuoteFileConsumed}

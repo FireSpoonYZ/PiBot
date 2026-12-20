@@ -31,7 +31,11 @@ import {
   BOT_AVATAR_EYE_STYLES,
   BOT_AVATAR_MOUTH_STYLES,
 } from '../center-contract/operations/bots.js';
+import { taxiOperations } from '../center-contract/operations/amap.js';
 import { isValidReadingBotGroups } from '../center-contract/reading-sync.js';
+
+const TAXI_OPERATIONS = new Set(taxiOperations.map(op => op.name));
+const TAXI_WRITE_OPERATIONS = new Set(taxiOperations.filter(op => !op.readOnly).map(op => op.name));
 
 const HOST_EVENT_CAPABILITIES = JSON.stringify({ protocol: CENTER_HOST_EVENTS_PROTOCOL, events: [...CENTER_HOST_ADVERTISED_EVENTS] });
 // Explicit whitelist of SSE event names permitted on /api/host/events.
@@ -1418,14 +1422,35 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     }, async (req) => {
       const { deviceId } = req.centerDevice;
       const body = object(req.body);
-      if (Object.keys(body).some(key => !['botId', 'name', 'args'].includes(key))) fail('INVALID_ARGUMENT', 'Unexpected field');
-      const botId = text(body.botId, 'botId');
       const name = text(body.name, 'name');
-      if (!store.isDeviceOAuthGrantEnabled(deviceId) ||
-          !store.listDeviceBots(deviceId).some(bot => bot.botId === botId && !bot.archivedAt)) {
+      const isTaxi = TAXI_OPERATIONS.has(name);
+      const allowedFields = isTaxi ? ['botId', 'name', 'args', 'taxiConversationId'] : ['botId', 'name', 'args'];
+      if (Object.keys(body).some(key => !allowedFields.includes(key))) fail('INVALID_ARGUMENT', 'Unexpected field');
+      const botId = text(body.botId, 'botId');
+      const hasTaxiConversation = isTaxi && Object.hasOwn(body, 'taxiConversationId') && body.taxiConversationId !== undefined;
+      if (hasTaxiConversation) assertId(body.taxiConversationId, 'taxiConversationId');
+      const args = object(body.args);
+      const activeBot = store.isDeviceOAuthGrantEnabled(deviceId)
+        ? store.listDeviceBots(deviceId).find(bot => bot.botId === botId && !bot.archivedAt)
+        : null;
+      if (!activeBot) {
         fail('FORBIDDEN', 'Device management permission and an active local Bot are required');
       }
-      return operations.call({ kind: 'bot', deviceId, botId }, name, object(body.args));
+      const actor = { kind: 'bot', deviceId, botId };
+      if (isTaxi) {
+        if (hasTaxiConversation) {
+          const primaryConversationId = typeof activeBot.primaryConversationId === 'string' && activeBot.primaryConversationId.trim() !== ''
+            ? activeBot.primaryConversationId
+            : null;
+          if (!primaryConversationId || body.taxiConversationId !== primaryConversationId) {
+            fail('FORBIDDEN', 'Taxi conversation does not match the active Bot primary conversation');
+          }
+          actor.conversationId = primaryConversationId;
+        } else if (TAXI_WRITE_OPERATIONS.has(name)) {
+          fail('FORBIDDEN', 'Verified primary chat conversation is required for taxi order or cancel requests');
+        }
+      }
+      return operations.call(actor, name, args);
     });
   }
   return { operations, notifyAll, notifyInstallation, notifyDevice: notify, close() { closed = true; unsubscribeBotDirectoryStore?.(); unsubscribeBridgeDirectory?.(); antigravityRoutes.close(); taskCoordinator.close?.(); for (const set of streams.values()) for (const stream of set) stream.reply.end(); streams.clear(); } };

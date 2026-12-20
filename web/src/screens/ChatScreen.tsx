@@ -135,6 +135,8 @@ import {
 } from '../hub/shared';
 import { RemotePendingComposer, type RemotePendingComposerProps } from './RemotePendingComposer';
 import type { CaptureRemoteQueueEditor } from '../queuedRecall';
+import type { CenterTransport } from '../center-admin';
+import { TaxiApproval, type TaxiApprovalTarget } from '../TaxiApproval';
 import {
   type ActionController,
   type ActiveEditingTurn,
@@ -268,6 +270,14 @@ export interface ChatScreenProps {
   googleContext?: GoogleChatCardContext;
   onOpenBrowser?: () => void;
   browserTakeoverHint?: string | null;
+
+  // Taxi approval integration
+  taxiTransport?: CenterTransport | null;
+  taxiTarget?: TaxiApprovalTarget | null;
+  taxiActive?: boolean;
+  taxiDisabled?: boolean;
+  taxiLive?: BotLiveState | null;
+  taxiRefreshKey?: number | string;
 
   // Admission & stop actions
   onRequestStop(): void;
@@ -439,6 +449,12 @@ export function ChatScreen({
   googleContext,
   onOpenBrowser,
   browserTakeoverHint,
+  taxiTransport = null,
+  taxiTarget = null,
+  taxiActive = false,
+  taxiDisabled = false,
+  taxiLive = null,
+  taxiRefreshKey,
   onRequestStop,
   canStopBot,
   isStoppingBot,
@@ -1546,9 +1562,65 @@ export function ChatScreen({
     });
   }
 
+  const taxiMountKey =
+    !isArchived && taxiTransport && taxiTarget
+      ? taxiTarget.kind === 'bot'
+        ? JSON.stringify([taxiTarget.deviceId, taxiTarget.botId, taxiTarget.conversationId])
+        : JSON.stringify(['proposal', taxiTarget.proposalId])
+      : null;
+  const taxiMountKeyRef = useRef(taxiMountKey);
+  taxiMountKeyRef.current = taxiMountKey;
+  const [taxiVisibleState, setTaxiVisibleState] = useState<{ key: string; visible: boolean }>({
+    key: '',
+    visible: false,
+  });
+  useEffect(() => {
+    if (!taxiMountKey) {
+      setTaxiVisibleState(prev => (prev.key || prev.visible ? { key: '', visible: false } : prev));
+    }
+  }, [taxiMountKey]);
+  const taxiVisible = Boolean(
+    taxiMountKey && taxiVisibleState.key === taxiMountKey && taxiVisibleState.visible,
+  );
+  const handleTaxiVisibilityChange = useCallback(
+    (nextVisible: boolean) => {
+      if (!taxiMountKey || taxiMountKeyRef.current !== taxiMountKey) return;
+      setTaxiVisibleState(prev =>
+        prev.key === taxiMountKey && prev.visible === nextVisible
+          ? prev
+          : { key: taxiMountKey, visible: nextVisible },
+      );
+    },
+    [taxiMountKey],
+  );
+
   const dockItems = useMemo<ConditionDockItem[]>(() => {
     if (isArchived) return [];
     const items: ConditionDockItem[] = [];
+
+    if (taxiTransport && taxiTarget && taxiMountKey) {
+      items.push({
+        id: 'taxi-approval',
+        priority: 95,
+        tone: 'attention',
+        label: t('打车确认', 'Ride confirmation'),
+        collapsible: false,
+        hidden: !taxiVisible,
+        render: () => (
+          <TaxiApproval
+            key={taxiMountKey}
+            transport={taxiTransport}
+            target={taxiTarget}
+            active={taxiActive}
+            disabled={taxiDisabled}
+            live={taxiLive}
+            refreshKey={taxiRefreshKey}
+            variant="inline"
+            onVisibilityChange={handleTaxiVisibilityChange}
+          />
+        ),
+      });
+    }
 
     if (activeDockedQa) {
       items.push({
@@ -1723,6 +1795,15 @@ export function ChatScreen({
     return items;
   }, [
     isArchived,
+    taxiTransport,
+    taxiTarget,
+    taxiMountKey,
+    taxiVisible,
+    taxiActive,
+    taxiDisabled,
+    taxiLive,
+    taxiRefreshKey,
+    handleTaxiVisibilityChange,
     activeDockedQa,
     activeBot.archivedAt,
     botPanelConnected,

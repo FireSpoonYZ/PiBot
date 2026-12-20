@@ -145,20 +145,87 @@ export interface AmapStatus {
   taxiEnabled: boolean;
 }
 
+export type TaxiPendingQuery =
+  | { deviceId: string; botId: string; conversationId: string }
+  | { proposalId: string };
+
+export type TaxiPendingSource =
+  | { kind: 'bot'; deviceId: string; botId: string; conversationId: string }
+  | { kind: 'oauth'; clientId: string };
+
+export interface TaxiPending {
+  id: string;
+  proposalId: string;
+  action: 'create' | 'cancel' | 'confirmCancel';
+  createdAt?: number;
+  expiresAt: number;
+  source: TaxiPendingSource;
+  summary: string;
+  request?: Record<string, unknown>;
+  details: Record<string, unknown>;
+  order?: Record<string, unknown>;
+}
+
 export interface TaxiDecision {
-  pending: { id: string; action: 'create' | 'cancel' | 'confirmCancel'; summary: string; expiresAt: number } | null;
+  pending: TaxiPending | null;
   status?: 'submitted' | 'rejected' | 'confirmCancel' | 'unknown' | 'failed';
+}
+
+export interface MijiaSelection {
+  homeId: string;
+  deviceIds: string[];
+}
+
+export type MijiaUnavailableReason =
+  | 'installing'
+  | 'not_installed'
+  | 'start_failed'
+  | 'service_unavailable';
+
+export interface MijiaHome {
+  id: string;
+  name: string;
+  shared?: boolean;
+  selectable?: boolean;
+}
+
+export type MijiaDeviceTopology = 'standalone' | 'channel' | 'parent';
+
+export type MijiaDeviceReason =
+  | 'multi_channel_parent'
+  | 'unmapped_channel'
+  | 'unsupported_virtual'
+  | 'duplicate_device_id';
+
+export interface MijiaDevice {
+  id: string;
+  homeId: string;
+  name: string;
+  room: string;
+  model: string;
+  online: boolean | null;
+  shared?: boolean;
+  topology?: MijiaDeviceTopology;
+  parentId?: string;
+  channelSiid?: number;
+  selectable?: boolean;
+  readOnly?: boolean;
+  reason?: MijiaDeviceReason;
 }
 
 export interface MijiaStatus {
   revision: number | null;
   state: 'unavailable' | 'disconnected' | 'pending' | 'connected' | 'expired';
   linked?: boolean;
+  installed?: boolean;
+  reason?: MijiaUnavailableReason;
   qr?: string;
+  qrExpiresAt?: number;
+  selections?: MijiaSelection[];
   homeId: string;
   deviceIds: string[];
-  homes: { id: string; name: string }[];
-  devices: { id: string; homeId: string; name: string; room: string; model: string; online: boolean | null }[];
+  homes: MijiaHome[];
+  devices: MijiaDevice[];
 }
 
 export interface CenterAdminPanelProps {

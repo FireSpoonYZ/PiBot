@@ -20,9 +20,11 @@ docker compose -f compose.yaml -f compose.https.yaml ps
 
 镜像内置固定版本的 Bitwarden CLI `@bitwarden/cli@2026.10.1`，用于 Vaultwarden 外部密码库。`bw serve` 只在容器回环上运行。自管部署可用 `PIBOT_BW_CLI` 指定可信的绝对路径，Vault 登录资料在中心设置页输入。 [Vault 文档](vault.md)
 
+公开的 GHCR 发行镜像以 `INSTALL_MIJIA=false` 构建，不随镜像层打包或再分发米家第三方 Python 依赖，仅预装 `python3-venv`、固定清单与安装脚本。容器启动时以非 root `node` 身份在后台将预编译 wheel 安装到私有 `/opt/pibot-mijia`（不阻塞主服务启动，不触碰 `/data`，也不会自动扫码或开放设备）；需要禁用时设置 `PIBOT_MIJIA_INSTALL=false`，或通过 `PIBOT_MIJIA_PYTHON` 指定自定义解释器绝对路径。 [米家文档](mijia.md)
+
 ### 使用 DEB 包在 Ubuntu / Debian 直接部署
 
-无需 Docker 时，可从发行页下载 `PiBot-<VERSION>-center-linux-amd64.deb`（或 `arm64`）直接安装。DEB 包内置固定版本的 Node.js `26.13.0` 与 `@bitwarden/cli@2026.10.1`（安装目录 `/usr/lib/pibot-center`，数据目录 `/var/lib/pibot-center`，配置文件 `/etc/pibot-center/center.env`），与桌面端 `e-launcher-desktop` 包互不冲突：
+无需 Docker 时，可从发行页下载 `PiBot-<VERSION>-center-linux-amd64.deb`（或 `arm64`）直接安装。DEB 包内置固定版本的 Node.js `26.13.0` 与 `@bitwarden/cli@2026.10.1`（安装目录 `/usr/lib/pibot-center`，数据目录 `/var/lib/pibot-center`，配置文件 `/etc/pibot-center/center.env`），依赖系统 `python3` 与 `python3-venv`，与桌面端 `e-launcher-desktop` 包互不冲突：
 
 ```sh
 sudo apt install ./PiBot-<VERSION>-center-linux-amd64.deb
@@ -30,7 +32,7 @@ sudo pibot-center status
 sudo pibot-center setup-token
 ```
 
-服务 `pibot-center.service` 默认监听本机回环 `127.0.0.1:8080`；按下方反向代理章节配置 HTTPS/WSS 后，即可在网页使用 `sudo pibot-center setup-token` 输出的初始化码完成首次设置（也可编辑 `/etc/pibot-center/center.env` 后执行 `sudo systemctl restart pibot-center`）。覆盖安装新版本 `.deb` 会自动重启服务并完整保留 `/etc/pibot-center/center.env` 与 `/var/lib/pibot-center` 数据。
+服务 `pibot-center.service` 默认监听本机回环 `127.0.0.1:8080`；按下方反向代理章节配置 HTTPS/WSS 后，即可在网页使用 `sudo pibot-center setup-token` 输出的初始化码完成首次设置（也可编辑 `/etc/pibot-center/center.env` 后执行 `sudo systemctl restart pibot-center`）。DEB 包不随包打包米家第三方 Python 依赖，安装阶段只由 `postinst` 创建归属非特权 `pibot-center` 用户的 `/opt/pibot-mijia`（`0700`），不会在 `postinst` 中以 `root` 联网拉包；首次启动 `pibot-center.service` 时由 `pibot-center` 用户在后台按固定清单获取预编译 wheel（不阻塞主服务，可在 `/etc/pibot-center/center.env` 设 `PIBOT_MIJIA_INSTALL=false` 关闭）。覆盖安装新版本 `.deb` 会自动重启服务并完整保留 `/etc/pibot-center/center.env` 与 `/var/lib/pibot-center` 数据；`purge` 仅在 `/opt/pibot-mijia` 存在托管标记 `.pibot-managed` 时清理该目录，并始终保留 `/var/lib/pibot-center`。
 
 ### 从源码构建中心镜像
 
@@ -38,7 +40,7 @@ sudo pibot-center setup-token
 sh scripts/center-build.sh
 ```
 
-在 Compose 中将中心的 `image` 改为 `pibot-center:local`，再用上述命令启动。Dockerfile 使用 Node.js `26.13.0`，分别按锁文件安装中心前端、中心服务与 Host 依赖，构建网页并准备内置插件。镜像包含 Bot 学习所需的 Python。桌面和 Android 客户端使用各自的 Node 运行时。
+在 Compose 中将中心的 `image` 改为 `pibot-center:local`，再用上述命令启动。Dockerfile 使用 Node.js `26.13.0`，分别按锁文件安装中心前端、中心服务与 Host 依赖，构建网页并准备内置插件；镜像包含 Bot 学习所需的 Python，且默认 `INSTALL_MIJIA=true` 在构建期预装固定版本的米家独立运行环境到只读 `/opt/pibot-mijia`（支持运行时离线启动；传 `--build-arg INSTALL_MIJIA=false` 可跳过构建期预装，对外再分发包含该组件的镜像前须先核对 [米家许可与分发说明](mijia.md) 与 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)）。桌面和 Android 客户端使用各自的 Node 运行时。
 
 ## 反向代理
 

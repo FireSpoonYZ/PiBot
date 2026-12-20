@@ -280,6 +280,17 @@
 }
 .ca-switch.is-on::before { background: var(--signal-primary); }
 .ca-switch.is-on .ca-switch-thumb { transform: translateX(16px); background: var(--signal-primary-ink); }
+.ca-switch[aria-disabled='true'] { opacity: .55; cursor: not-allowed; }
+.ca-switch.is-locked[aria-disabled='true'] { cursor: pointer; }
+.ca-switch[aria-busy='true'] { cursor: progress; }
+.ca-switch-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+.ca-amap-status:not(:empty) { margin-top: var(--space-2); }
 .ca-pill, .ca-tag {
   display: inline-flex;
   align-items: center;

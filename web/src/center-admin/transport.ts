@@ -70,6 +70,7 @@ import type {
   McpOAuthStart,
   McpOAuthStatus,
   MemoryPolicyView,
+  MijiaSelection,
   MijiaStatus,
   Model,
   ModelConfig,
@@ -98,6 +99,7 @@ import type {
   SetupRequest,
   SetupStatus,
   TaxiDecision,
+  TaxiPendingQuery,
   UpdateRequest,
   UpdateWebhookRequest,
   WebhookEvent,
@@ -130,14 +132,69 @@ export function errorMessage(err: unknown, fallback = t('操作失败', 'Operati
   return fallback;
 }
 
+export const AMAP_SETTINGS_TIMEOUT_MS = 15_000;
+export const TAXI_PENDING_TIMEOUT_MS = 15_000;
+export const TAXI_DECISION_TIMEOUT_MS = 30_000;
+
+interface ConnectorTimeoutConfig {
+  timeoutMs: number;
+  isDecision: boolean;
+}
+
+function connectorTimeoutConfig(
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  path: string,
+): ConnectorTimeoutConfig | null {
+  if (path === '/api/connectors/amap') {
+    return { timeoutMs: AMAP_SETTINGS_TIMEOUT_MS, isDecision: false };
+  }
+  if (method === 'GET' && (path === '/api/connectors/amap/pending' || path.startsWith('/api/connectors/amap/pending?'))) {
+    return { timeoutMs: TAXI_PENDING_TIMEOUT_MS, isDecision: false };
+  }
+  if (method === 'POST' && path === '/api/connectors/amap/decision') {
+    return { timeoutMs: TAXI_DECISION_TIMEOUT_MS, isDecision: true };
+  }
+  return null;
+}
+
+function createTimeoutError(isDecision: boolean): CenterApiError {
+  return new CenterApiError(
+    'TIMEOUT',
+    isDecision
+      ? t('提交超时，结果不确定。请在高德 App 核实，勿重复提交。', 'Submission timed out with an unknown outcome. Check Amap and do not resubmit.')
+      : t('请求超时，请检查网络连接后刷新核对状态', 'Request timed out. Check your network and refresh to verify status.'),
+    504,
+  );
+}
+
 const MAX_BROKER_ADMIN_CONCURRENCY = 5;
 let activeBrokerAdminCalls = 0;
 const brokerAdminWaiters: Array<() => void> = [];
 
-async function withBrokerAdminSlot<T>(fn: () => Promise<T>): Promise<T> {
+async function withBrokerAdminSlot<T>(
+  fn: () => Promise<T>,
+  queueTimeout?: ConnectorTimeoutConfig | null,
+): Promise<T> {
   if (activeBrokerAdminCalls >= MAX_BROKER_ADMIN_CONCURRENCY) {
-    await new Promise<void>(resolve => {
-      brokerAdminWaiters.push(resolve);
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const waiter = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        resolve();
+      };
+      brokerAdminWaiters.push(waiter);
+      if (queueTimeout) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          const index = brokerAdminWaiters.indexOf(waiter);
+          if (index >= 0) brokerAdminWaiters.splice(index, 1);
+          reject(createTimeoutError(queueTimeout.isDecision));
+        }, queueTimeout.timeoutMs);
+      }
     });
   }
   activeBrokerAdminCalls += 1;
@@ -177,6 +234,7 @@ function inferBrokerErrorStatus(
   }
   if (upperCode === 'FORBIDDEN') return 403;
   if (upperCode === 'CENTER_OFFLINE') return 503;
+  if (upperCode === 'TIMEOUT') return 504;
 
   return fallbackStatus;
 }
@@ -199,8 +257,10 @@ export function createBrokerCenterTransport(
       }
       const params: Record<string, unknown> = { method, path };
       if (body !== undefined) params.body = body;
+      const timeoutConfig = connectorTimeoutConfig(method, path);
       try {
-        const result = await withBrokerAdminSlot(() => brokerCall('center_admin_request', params));
+        // Bound slot-queue wait only; once dispatched, hold the slot until the host call settles so writes never overlap.
+        const result = await withBrokerAdminSlot(() => brokerCall('center_admin_request', params), timeoutConfig);
         if (result && typeof result === 'object' && 'error' in result) {
           const maybeErr = (result as ApiError).error;
           if (maybeErr && typeof maybeErr === 'object' && typeof maybeErr.message === 'string') {
@@ -270,41 +330,68 @@ export function createFetchCenterTransport(options: FetchCenterTransportOptions 
         headers.set('content-type', 'application/json');
       }
 
-      let response: Response;
-      try {
-        response = await fetch(`${baseUrl}${path}`, {
-          method,
-          credentials: 'same-origin',
-          cache: 'no-store',
-          headers,
-          body: body === undefined ? undefined : isFormData ? (body as FormData) : JSON.stringify(body),
-        });
-      } catch {
-        if (options.onOffline) options.onOffline();
-        else if (typeof window !== 'undefined') window.dispatchEvent(new Event('center-offline'));
-        throw new CenterApiError('CENTER_OFFLINE', t('无法连接中心', 'Unable to connect to center'), 503);
+      const timeoutConfig = connectorTimeoutConfig(method, path);
+      // Use standard AbortController + setTimeout for macOS 13.5 WKWebView / Android 13 WebView / WebKitGTK 2.40 compatibility.
+      const controller = timeoutConfig && typeof AbortController !== 'undefined' ? new AbortController() : null;
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      if (controller && timeoutConfig) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutConfig.timeoutMs);
       }
 
-      if (!response.ok) {
-        if (response.status === 401 && path !== '/api/session' && !path.startsWith('/api/session/qr')) {
-          if (options.onUnauthorized) options.onUnauthorized();
-          else if (typeof window !== 'undefined') window.dispatchEvent(new Event('center-unauthenticated'));
-        }
-        const payload = (await response.json().catch(() => null)) as ApiError | null;
-        if (payload?.error?.code === 'CENTER_OFFLINE') {
+      try {
+        let response: Response;
+        try {
+          response = await fetch(`${baseUrl}${path}`, {
+            method,
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers,
+            body: body === undefined ? undefined : isFormData ? (body as FormData) : JSON.stringify(body),
+            ...(controller ? { signal: controller.signal } : {}),
+          });
+        } catch {
+          if (timedOut && timeoutConfig) {
+            throw createTimeoutError(timeoutConfig.isDecision);
+          }
           if (options.onOffline) options.onOffline();
           else if (typeof window !== 'undefined') window.dispatchEvent(new Event('center-offline'));
+          throw new CenterApiError('CENTER_OFFLINE', t('无法连接中心', 'Unable to connect to center'), 503);
         }
-        throw new CenterApiError(
-          payload?.error?.code || 'HTTP_ERROR',
-          payload?.error?.message || t(`请求失败 (${response.status})`, `Request failed (${response.status})`),
-          response.status,
-          payload?.error?.details,
-        );
-      }
 
-      if (response.status === 204) return undefined as T;
-      return response.json() as Promise<T>;
+        if (!response.ok) {
+          if (response.status === 401 && path !== '/api/session' && !path.startsWith('/api/session/qr')) {
+            if (options.onUnauthorized) options.onUnauthorized();
+            else if (typeof window !== 'undefined') window.dispatchEvent(new Event('center-unauthenticated'));
+          }
+          const payload = (await response.json().catch(() => null)) as ApiError | null;
+          if (payload?.error?.code === 'CENTER_OFFLINE') {
+            if (options.onOffline) options.onOffline();
+            else if (typeof window !== 'undefined') window.dispatchEvent(new Event('center-offline'));
+          }
+          throw new CenterApiError(
+            payload?.error?.code || 'HTTP_ERROR',
+            payload?.error?.message || t(`请求失败 (${response.status})`, `Request failed (${response.status})`),
+            response.status,
+            payload?.error?.details,
+          );
+        }
+
+        if (response.status === 204) return undefined as T;
+        try {
+          return (await response.json()) as T;
+        } catch (err) {
+          if (timedOut && timeoutConfig) {
+            throw createTimeoutError(timeoutConfig.isDecision);
+          }
+          throw err;
+        }
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
     },
   };
 }
@@ -313,9 +400,62 @@ const enc = encodeURIComponent;
 const botPath = (deviceId: string, botId: string) => `/api/devices/${enc(deviceId)}/bots/${enc(botId)}`;
 const instPath = (installationId: string) => `/api/installations/${enc(installationId)}`;
 
+function buildTaxiPendingPath(query: TaxiPendingQuery): string {
+  if (!query || typeof query !== 'object') {
+    throw new CenterApiError('INVALID_ARGUMENT', t('缺少打车确认查询条件', 'Missing ride confirmation query'), 400);
+  }
+  const record = query as unknown as Record<string, unknown>;
+  const hasProposalId = Object.prototype.hasOwnProperty.call(record, 'proposalId') && record.proposalId !== undefined;
+  const hasScope = ['deviceId', 'botId', 'conversationId'].some(
+    key => Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined,
+  );
+  if (hasProposalId && hasScope) {
+    throw new CenterApiError('INVALID_ARGUMENT', t('不能同时指定确认单号和会话标识', 'Cannot combine proposalId with conversation scope'), 400);
+  }
+  const params = new URLSearchParams();
+  if (hasProposalId) {
+    const proposalId = typeof record.proposalId === 'string' ? record.proposalId.trim() : '';
+    if (!proposalId) {
+      throw new CenterApiError('INVALID_ARGUMENT', t('缺少有效的打车确认单号', 'Missing valid ride proposal ID'), 400);
+    }
+    params.set('proposalId', proposalId);
+  } else {
+    const deviceId = typeof record.deviceId === 'string' ? record.deviceId.trim() : '';
+    const botId = typeof record.botId === 'string' ? record.botId.trim() : '';
+    const conversationId = typeof record.conversationId === 'string' ? record.conversationId.trim() : '';
+    if (!deviceId || !botId || !conversationId) {
+      throw new CenterApiError('INVALID_ARGUMENT', t('缺少完整的会话标识', 'Missing complete conversation scope'), 400);
+    }
+    params.set('deviceId', deviceId);
+    params.set('botId', botId);
+    params.set('conversationId', conversationId);
+  }
+  return `/api/connectors/amap/pending?${params.toString()}`;
+}
+
 export function createCenterApi(transport: CenterTransport) {
   const req = <T,>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown) =>
     transport.request<T>(method, path, body);
+
+  function selectMijia(revision: number | null, selections: MijiaSelection[]): Promise<MijiaStatus>;
+  function selectMijia(revision: number | null, homeId: string, deviceIds: string[]): Promise<MijiaStatus>;
+  function selectMijia(
+    revision: number | null,
+    selectionsOrHomeId: MijiaSelection[] | string,
+    deviceIds?: string[],
+  ): Promise<MijiaStatus> {
+    if (Array.isArray(selectionsOrHomeId)) {
+      return req<MijiaStatus>('PUT', '/api/connectors/mijia', {
+        revision,
+        selections: selectionsOrHomeId.map(({ homeId, deviceIds: ids }) => ({ homeId, deviceIds: [...ids] })),
+      });
+    }
+    return req<MijiaStatus>('PUT', '/api/connectors/mijia', {
+      revision,
+      homeId: selectionsOrHomeId,
+      deviceIds: [...(deviceIds ?? [])],
+    });
+  }
 
   return {
     // Session & QR Login
@@ -573,13 +713,13 @@ export function createCenterApi(transport: CenterTransport) {
     saveAmap: ({ revision, mapEnabled, taxiEnabled }: AmapStatus, key?: string) =>
       req<AmapStatus>('PUT', '/api/connectors/amap', { revision, mapEnabled, taxiEnabled, ...(key ? { key } : {}) }),
     removeAmap: (revision: number | null) => req<AmapStatus>('DELETE', '/api/connectors/amap', { revision }),
-    getPendingTaxi: () => req<TaxiDecision>('GET', '/api/connectors/amap/pending'),
+    getPendingTaxi: async (query: TaxiPendingQuery) =>
+      req<TaxiDecision>('GET', buildTaxiPendingPath(query)),
     decideTaxi: (id: string, approve: boolean) =>
       req<TaxiDecision>('POST', '/api/connectors/amap/decision', { id, approve }),
     getMijia: () => req<MijiaStatus>('GET', '/api/connectors/mijia'),
     loginMijia: (revision: number | null) => req<MijiaStatus>('POST', '/api/connectors/mijia/login', { revision }),
-    selectMijia: (revision: number | null, homeId: string, deviceIds: string[]) =>
-      req<MijiaStatus>('PUT', '/api/connectors/mijia', { revision, homeId, deviceIds }),
+    selectMijia,
     disconnectMijia: (revision: number | null) => req<MijiaStatus>('DELETE', '/api/connectors/mijia', { revision }),
 
     // Google Workspace

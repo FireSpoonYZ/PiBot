@@ -18,7 +18,7 @@ Environment=CENTER_PORT=8080
 Environment=CENTER_WEB_ROOT=/usr/lib/pibot-center/center-web/dist
 Environment=PIBOT_BW_CLI=/usr/lib/pibot-center/bitwarden-cli/node_modules/@bitwarden/cli/build/bw.js
 EnvironmentFile=-/etc/pibot-center/center.env
-ExecStart=/usr/lib/pibot-center/bin/node /usr/lib/pibot-center/center-server/cli.js
+ExecStart=/bin/sh -c '/usr/lib/pibot-center/bin/node /usr/lib/pibot-center/scripts/install-mijia.mjs --target /opt/pibot-mijia --background || true; exec /usr/lib/pibot-center/bin/node /usr/lib/pibot-center/center-server/cli.js'
 Restart=on-failure
 RestartSec=5
 UMask=0077

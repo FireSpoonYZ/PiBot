@@ -5,7 +5,7 @@ import { ArrowLeft, Inbox, Search, Settings, X } from 'lucide-react';
 import type { BotDirectoryEntry } from '../../host-core/index.js';
 import { botDirectoryKey } from '../../host-core/bot-directory-sync.js';
 import { chatKey, selectChat } from './directory';
-import type { CenterAdminTab } from '../../web/src/center-admin/types';
+import type { CenterAdminTab, CenterTransport } from '../../web/src/center-admin/types';
 import type { CenterFilesTransport } from '../../web/src/center-files/types';
 import type { BrokerClient } from '../../web/src/connection/brokerClient';
 import { BotReadScope } from '../../web/src/botReadScope';
@@ -26,6 +26,7 @@ import './chat.css';
 export interface ChatPageProps {
   api: BrokerClient;
   bots: BotDirectoryEntry[] | null;
+  centerTransport: CenterTransport;
   filesTransport: CenterFilesTransport;
   interrupted: boolean;
   directoryError: boolean;
@@ -42,6 +43,7 @@ const CHAT_NAMESPACE = 'center-web';
 export default function ChatPage({
   api,
   bots,
+  centerTransport,
   filesTransport,
   interrupted,
   directoryError,
@@ -435,6 +437,7 @@ export default function ChatPage({
                 onRead={markViewed}
                 pageActive={!pendingView}
                 chatWorkspaceActive={stageVisible && !pendingView}
+                centerTransport={centerTransport}
                 filesTransport={filesTransport}
                 webChat
               />

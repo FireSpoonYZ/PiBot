@@ -460,3 +460,49 @@ APKs do not bundle Linux binaries.
 - License: Apache License 2.0; the full upstream license text is retained at
   [`licenses/rtk-1.3.0-Apache-2.0.txt`](licenses/rtk-1.3.0-Apache-2.0.txt) and
   bundled inside `rtk.tgz` as `LICENSE-RTK-APACHE-2.0.txt`.
+
+## Mi Home (`miot-mcp`, `mijiaAPI`, and Python `mcp`)
+
+The Center's Mi Home connector invokes a separate local Python stdio MCP
+process whose pinned direct dependencies are listed in
+[`center-server/mijia/requirements.txt`](center-server/mijia/requirements.txt).
+PiBot does not vendor or embed the source code of these Python packages:
+
+- **Public distributions** (official GitHub Releases `pibot-center` `.deb`
+  packages and published GHCR `pibot-center` container images built with
+  `INSTALL_MIJIA=false`): do **not** bundle or redistribute `miot-mcp`,
+  `mijiaAPI`, or Python `mcp`. They include only PiBot's pinned requirement
+  list and `scripts/install-mijia.mjs` so each operator's deployment can fetch
+  prebuilt wheels directly from PyPI into an isolated virtualenv on first start
+  (opt out with `PIBOT_MIJIA_INSTALL=false`).
+- **Self-built local images** (`Dockerfile` default `INSTALL_MIJIA=true`):
+  pre-install the pinned wheels into `/opt/pibot-mijia` at build time for the
+  builder's own use. Anyone who redistributes a container image built with
+  `INSTALL_MIJIA=true` must satisfy all applicable upstream license obligations
+  (including GPL-3.0-or-later corresponding source requirements for `mijiaAPI`
+  and license notices for installed transitive wheels).
+
+Pinned direct packages:
+
+- **miot-mcp 2.1.0** (<https://github.com/javen-yan/miot-mcp>, commit
+  `4ba9dcc51bd6f0e09fd8849b06a3aa2deab71fd9`,
+  <https://pypi.org/project/miot-mcp/2.1.0/>): MIT License
+  (`Copyright (c) 2025 ealine`).
+- **mijiaAPI 5.0.0** (<https://github.com/Do1e/mijia-api>,
+  <https://pypi.org/project/mijiaAPI/5.0.0/>): Package metadata declares
+  `GPL-3.0-or-later` and ships the verbatim GPL-3.0 license text (retained in
+  this repository at [`licenses/GPL-3.0.txt`](licenses/GPL-3.0.txt)). GPL-3.0
+  itself does not prohibit commercial use; however, the upstream repository
+  README separately includes a study-only / non-commercial notice
+  ("仅供学习交流使用，不得用于商业用途"), creating an unresolved upstream
+  licensing ambiguity that operators should review before commercial use or
+  redistribution.
+- **mcp 1.30.0** (Model Context Protocol Python SDK,
+  <https://github.com/modelcontextprotocol/python-sdk>,
+  <https://pypi.org/project/mcp/1.30.0/>): MIT License
+  (`Copyright (c) 2024 Anthropic, PBC`).
+
+Transitive wheels installed from PyPI carry their upstream license files inside
+each package's `.dist-info` metadata directory (permissive licenses such as
+MIT, BSD, Apache-2.0, PSF-2.0, MIT-CMU, and MIT-0, plus `certifi` under
+MPL-2.0).

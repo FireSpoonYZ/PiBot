@@ -117,6 +117,7 @@ import { CapabilitiesPage } from './bot-settings/CapabilitiesPage';
 import { formatBotModelSummary, type BotModelDisplayInput } from './bot-settings/modelDisplay';
 import { createBrokerCenterTransport } from './center-admin';
 import { copyToClipboard } from './center-admin/primitives';
+import type { TaxiApprovalTarget } from './TaxiApproval';
 import {
   FilesPanel,
   flattenBodyParts,
@@ -1490,7 +1491,7 @@ export function HostPage({
         key,
         deviceId: b.deviceId,
         botId: b.botId,
-        primaryConversationId: b.primaryConversationId,
+        primaryConversationId: b.primaryConversationId || remoteMirror?.primaryConversationId,
         role: b.role,
         description: (b as HostBot & { description?: string }).description ?? '',
         cwd: b.cwd,
@@ -6521,6 +6522,71 @@ export function HostPage({
   }, [activeBot, botPanelConnected, effectiveChatLive?.tools, t]);
   const toolScopeKey = JSON.stringify([botPanelIdentityKey, activeBot?.primaryConversationId, botPanelConnected]);
 
+  const taxiTransport = inTauriUi && confirmedCenter && !centerRevoked ? mobileCenterTransport : null;
+  const taxiCenterReady = Boolean(taxiTransport && centerConn.ready && !shellConnPhase.ipcReconnecting);
+  const taxiBotArchived = Boolean(chatScreenBot?.archivedAt);
+  const taxiBotHostKind = chatScreenBot?.hostKind ?? '';
+  const taxiBotDeviceId = typeof chatScreenBot?.deviceId === 'string' ? chatScreenBot.deviceId.trim() : '';
+  const taxiBotId = typeof chatScreenBot?.botId === 'string' ? chatScreenBot.botId.trim() : '';
+  const taxiBotConversationId = typeof chatScreenBot?.primaryConversationId === 'string'
+    ? chatScreenBot.primaryConversationId.trim()
+    : '';
+  const taxiTarget = useMemo<TaxiApprovalTarget | null>(() => {
+    if (taxiBotArchived || !taxiBotDeviceId || !taxiBotId || !taxiBotConversationId) return null;
+    if (taxiBotHostKind === 'local' && (!confirmedLocalId || taxiBotDeviceId !== confirmedLocalId)) {
+      return null;
+    }
+    return { kind: 'bot', deviceId: taxiBotDeviceId, botId: taxiBotId, conversationId: taxiBotConversationId };
+  }, [taxiBotArchived, taxiBotHostKind, taxiBotDeviceId, taxiBotId, taxiBotConversationId, confirmedLocalId]);
+  const missingTaxiConversationRefreshRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active || !chatVisible || !taxiBotHostKind || taxiBotArchived || !taxiCenterReady || taxiTarget) return;
+    if (taxiBotConversationId) return;
+    const canRefresh = taxiBotHostKind === 'local'
+      ? localHost?.phase === 'running'
+      : remoteConnected;
+    if (!canRefresh) return;
+    const attemptKey = JSON.stringify([
+      scopeAccountKey,
+      connectionEpoch,
+      taxiBotHostKind,
+      taxiBotDeviceId,
+      taxiBotId,
+    ]);
+    if (missingTaxiConversationRefreshRef.current === attemptKey) return;
+    missingTaxiConversationRefreshRef.current = attemptKey;
+    if (taxiBotHostKind === 'local') {
+      void syncLocalBots().catch(() => {});
+    } else {
+      void loadRemoteBots().catch(() => {});
+    }
+  }, [
+    active,
+    chatVisible,
+    taxiBotHostKind,
+    taxiBotArchived,
+    taxiBotDeviceId,
+    taxiBotId,
+    taxiBotConversationId,
+    taxiCenterReady,
+    taxiTarget,
+    localHost?.phase,
+    remoteConnected,
+    scopeAccountKey,
+    connectionEpoch,
+    syncLocalBots,
+    loadRemoteBots,
+  ]);
+  const taxiLive =
+    chatVisible &&
+    chatScreenBot &&
+    chatScreenBot.key === activeBot?.key &&
+    !recoveringChat &&
+    !chatObservationError
+      ? (effectiveChatLive ?? null)
+      : null;
+  const taxiRefreshKey = `${connectionEpoch}|${taxiBotHostKind === 'remote' ? (remoteIdentity?.generation ?? '') : ''}`;
+
   useEffect(() => {
     setVaultTargetKey(null);
   }, [screen, botPanelIdentityKey]);
@@ -7353,6 +7419,12 @@ export function HostPage({
           googleContext={mobileGoogleContext}
           onOpenBrowser={openBotBrowser}
           browserTakeoverHint={browserTakeoverHint}
+          taxiTransport={taxiTransport}
+          taxiTarget={taxiTarget}
+          taxiActive={Boolean(active && chatVisible && !taxiBotArchived && taxiCenterReady && taxiTarget)}
+          taxiDisabled={!taxiCenterReady}
+          taxiLive={taxiLive}
+          taxiRefreshKey={taxiRefreshKey}
           onRequestStop={() => stop.request(() => requestStopBot(chatScreenBot))}
           canStopBot={canStopBot}
           isStoppingBot={isStoppingBot}

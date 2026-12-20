@@ -966,6 +966,7 @@ export async function openRuntime(options) {
   }));
   const installOperations = createOperationInstaller(registry, {
     host, getHarness: () => harness, getCenterClient: () => centerRuntime.getClient(), dataPrivacy,
+    isForegroundUserTurn,
   });
   installOperations(centerRuntime.snapshot.connectorTools);
   registry.install(defineExtension({

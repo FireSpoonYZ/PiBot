@@ -45,11 +45,78 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build single-arch release image for default-path verification
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: INSTALL_MIJIA=false
+          load: true
+          tags: pibot-center:ci-release
+          cache-from: type=gha
+      - name: Verify published image default Mijia path and opt-out
+        shell: bash
+        run: |
+          set -euo pipefail
+          vol_rel="pibot-ci-rel-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          vol_opt="pibot-ci-opt-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          c_rel="pibot-ci-rel-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          c_opt="pibot-ci-opt-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            docker rm -f "$c_rel" "$c_opt" >/dev/null 2>&1 || true
+            docker volume rm -f "$vol_rel" "$vol_opt" >/dev/null 2>&1 || true
+            docker rmi -f pibot-center:ci-release >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run --rm --entrypoint sh pibot-center:ci-release -c \
+            'test ! -e /opt/pibot-mijia/bin/python && test "$(stat -c %U:%a /opt/pibot-mijia)" = "node:700"'
+
+          docker volume create "$vol_rel" >/dev/null
+          docker run -d --name "$c_rel" -v "$vol_rel:/data" pibot-center:ci-release >/dev/null
+          health_ok=0
+          for _ in $(seq 1 30); do
+            if docker exec "$c_rel" node -e "fetch('http://127.0.0.1:8080/api/health').then(r=>r.json()).then(d=>{if(d.status!=='setup')process.exit(1)}).catch(()=>process.exit(1))"; then
+              health_ok=1
+              break
+            fi
+            sleep 0.5
+          done
+          [ "$health_ok" -eq 1 ] || { echo "Published Center image did not reach setup status immediately"; exit 1; }
+
+          mijia_ok=0
+          for _ in $(seq 1 240); do
+            if docker exec "$c_rel" sh -c 'test ! -e /opt/pibot-mijia/.installing'; then
+              if docker exec "$c_rel" sh -c 'test -x /opt/pibot-mijia/bin/python'; then
+                mijia_ok=1
+              fi
+              break
+            fi
+            sleep 1
+          done
+          [ "$mijia_ok" -eq 1 ] || { echo "Mijia default background install did not complete"; exit 1; }
+          docker exec "$c_rel" sh -c 'tmp=$(mktemp -d) && mkdir -m 700 "$tmp/.miot-mcp" && HOME="$tmp" MIJIA_LOG_LEVEL=CRITICAL /opt/pibot-mijia/bin/python -I -c "import mcp, mijiaAPI, mcp_server.mcp_server" && rm -rf "$tmp"'
+          docker exec "$c_rel" sh -c 'test "$(ls -A /data | grep -vx lost+found)" = "center-setup-token"'
+
+          docker volume create "$vol_opt" >/dev/null
+          docker run -d --name "$c_opt" -e PIBOT_MIJIA_INSTALL=false -v "$vol_opt:/data" pibot-center:ci-release >/dev/null
+          opt_ok=0
+          for _ in $(seq 1 30); do
+            if docker exec "$c_opt" node -e "fetch('http://127.0.0.1:8080/api/health').then(r=>r.json()).then(d=>{if(d.status!=='setup')process.exit(1)}).catch(()=>process.exit(1))"; then
+              opt_ok=1
+              break
+            fi
+            sleep 0.5
+          done
+          [ "$opt_ok" -eq 1 ] || { echo "Opt-out Center image did not reach setup status"; exit 1; }
+          sleep 2
+          docker exec "$c_opt" sh -c 'test ! -e /opt/pibot-mijia/bin/python && test ! -e /opt/pibot-mijia/.installing'
       - id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
+          build-args: INSTALL_MIJIA=false
           push: ${{ inputs.release || false }}
           tags: ${{ steps.image.outputs.name }}:sha-${{ inputs.source-sha || github.sha }}
           cache-from: type=gha
@@ -94,6 +161,8 @@ jobs:
           key: center-deb-node-${{ runner.os }}-${{ hashFiles('scripts/build-center-deb.mjs') }}
           restore-keys: |
             center-deb-node-${{ runner.os }}-
+      - name: Install python3-venv for DEB smoke test
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-venv
       - name: Verify product version consistency
         shell: bash
         env:

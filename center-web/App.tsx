@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Loader2, LogOut, MessagesSquare, Monitor, Moon, RefreshCw, Sun, WifiOff } from 'lucide-react';
 import { CenterAdminPanel, clearCenterAdminCache, type CenterAdminTab, type CenterTransport } from '../web/src/center-admin';
@@ -18,6 +18,7 @@ import { useChatDirectory } from './chat/useChatDirectory';
 import { useReplyNotifications } from './chat/ReplyNotifications';
 
 const ChatPage = lazy(() => import('./chat/ChatPage'));
+const RideApproval = lazy(() => import('./pages/RideApproval'));
 
 type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -58,20 +59,12 @@ function ReadyShell({
   workspace,
   interrupted,
   onRetry,
-  theme,
-  themeLabel,
-  themeShortLabel,
-  onCycleTheme,
-  onLogout,
+  actions,
 }: {
   workspace: Workspace;
   interrupted: boolean;
   onRetry: () => void;
-  theme: ThemeMode;
-  themeLabel: string;
-  themeShortLabel: string;
-  onCycleTheme: () => void;
-  onLogout: () => void;
+  actions: ReactNode;
 }) {
   const t = useText();
   const location = useLocation();
@@ -90,37 +83,6 @@ function ReadyShell({
   const directory = useChatDirectory(workspace.chat, workspace.transport, interrupted, onRetry);
   const notificationButton = useReplyNotifications(directory.bots, directory.onSelect);
   const backLabel = t('返回聊天', 'Back to chats');
-  const logoutLabel = t('退出登录', 'Sign out');
-  const actions = (
-    <>
-      <button
-        type="button"
-        className="cw-icon-btn"
-        onClick={onCycleTheme}
-        aria-label={themeLabel}
-        title={themeLabel}
-      >
-        {theme === 'system' ? (
-          <Monitor size={19} aria-hidden="true" />
-        ) : theme === 'dark' ? (
-          <Moon size={19} aria-hidden="true" />
-        ) : (
-          <Sun size={19} aria-hidden="true" />
-        )}
-        <span className="cw-topbar-label">{themeShortLabel}</span>
-      </button>
-      <button
-        type="button"
-        className="cw-icon-btn"
-        aria-label={logoutLabel}
-        title={logoutLabel}
-        onClick={onLogout}
-      >
-        <LogOut size={19} aria-hidden="true" />
-        <span className="cw-topbar-label">{logoutLabel}</span>
-      </button>
-    </>
-  );
 
   if (location.pathname === '/') {
     const openAdmin = (tab: CenterAdminTab = 'providers') => handleTabChange(tab);
@@ -142,6 +104,7 @@ function ReadyShell({
         <ChatPage
           {...directory}
           api={workspace.chat.api}
+          centerTransport={workspace.transport}
           filesTransport={workspace.filesTransport}
           interrupted={interrupted}
           onAdmin={openAdmin}
@@ -477,18 +440,69 @@ export default function App() {
     );
   }
 
+  const logoutLabel = t('退出登录', 'Sign out');
+  const shellActions = (
+    <>
+      <button
+        type="button"
+        className="cw-icon-btn"
+        onClick={cycleTheme}
+        aria-label={themeLabel}
+        title={themeLabel}
+      >
+        {theme === 'system' ? (
+          <Monitor size={19} aria-hidden="true" />
+        ) : theme === 'dark' ? (
+          <Moon size={19} aria-hidden="true" />
+        ) : (
+          <Sun size={19} aria-hidden="true" />
+        )}
+        <span className="cw-topbar-label">{themeShortLabel}</span>
+      </button>
+      <button
+        type="button"
+        className="cw-icon-btn"
+        aria-label={logoutLabel}
+        title={logoutLabel}
+        onClick={handleLogout}
+      >
+        <LogOut size={19} aria-hidden="true" />
+        <span className="cw-topbar-label">{logoutLabel}</span>
+      </button>
+    </>
+  );
+
+  const loginElement = (
+    <Login
+      onSuccess={() => {
+        if (stateRef.current !== 'anonymous') return;
+        cancelProbe();
+        void refresh();
+      }}
+    />
+  );
+
   const readyElement = state === 'anonymous' ? null : (
     <NoticeProvider key={state.workspace.key}>
       <ReadyShell
         workspace={state.workspace}
         interrupted={state.interrupted}
         onRetry={retry}
-        theme={theme}
-        themeLabel={themeLabel}
-        themeShortLabel={themeShortLabel}
-        onCycleTheme={cycleTheme}
-        onLogout={handleLogout}
+        actions={shellActions}
       />
+    </NoticeProvider>
+  );
+
+  const rideElement = state === 'anonymous' ? null : (
+    <NoticeProvider key={state.workspace.key}>
+      <Suspense fallback={<main className="cw-auth-page" role="status">{t('加载打车确认…', 'Loading ride approval…')}</main>}>
+        <RideApproval
+          transport={state.workspace.transport}
+          interrupted={state.interrupted}
+          onRetry={retry}
+          actions={shellActions}
+        />
+      </Suspense>
     </NoticeProvider>
   );
 
@@ -496,16 +510,14 @@ export default function App() {
     <BrowserRouter>
       {state === 'anonymous' ? (
         <Routes>
-          <Route path="/login" element={<Login onSuccess={() => {
-            if (stateRef.current !== 'anonymous') return;
-            cancelProbe();
-            void refresh();
-          }} />} />
+          <Route path="/login" element={loginElement} />
+          <Route path="/ride/:proposalId" element={loginElement} />
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
       ) : (
         <Routes>
           <Route path="/" element={readyElement} />
+          <Route path="/ride/:proposalId" element={rideElement} />
           <Route path="/login" element={<Navigate to="/" replace />} />
           <Route path="/models" element={<Navigate to="/providers" replace />} />
           <Route path="/providers/:providerId/models" element={<Navigate to="/providers" replace />} />
