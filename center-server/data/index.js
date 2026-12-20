@@ -7,6 +7,7 @@ import Ajv from 'ajv';
 import deepmerge from 'deepmerge';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import { normalizeBotLastReply } from '../../center-contract/host-events.js';
+import { stripLegacyAudioInput } from '../../center-contract/model-selection.js';
 import { assertPublicCredentialId } from '../auth.js';
 import { webhookStore } from './webhooks.js';
 import { googleRulesStore } from './google-rules.js';
@@ -447,17 +448,23 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
   }
   // Snapshot/turn model fields exclude Center-only catalog bookkeeping (`source`) so Host validators see wire fields only.
   const snapshotModelFields = ['id', 'name', 'api', 'baseUrl', 'headers', 'contextWindow', 'maxTokens', 'input', 'reasoning', 'thinkingLevelMap', 'cost', 'compat', 'inputLimits', 'promptCache', 'samplingParams', 'samplingParamsByThinkingLevel', 'enabled', 'revision'];
+  function pickSnapshotModel(model) {
+    const picked = pick(model, snapshotModelFields);
+    if (!Object.hasOwn(picked, 'input')) return picked;
+    const input = stripLegacyAudioInput(picked.input);
+    return input === picked.input ? picked : { ...picked, input };
+  }
   function executionModels(providers) {
     return Object.fromEntries(providers.map((provider) => [
       provider.id,
-      provider.enabled ? store.listModels(provider.id).map((model) => pick(model, snapshotModelFields)) : [],
+      provider.enabled ? store.listModels(provider.id).map(pickSnapshotModel) : [],
     ]));
   }
   function sanitizeSnapshotModels(models) {
     if (!object(models)) return models;
     return Object.fromEntries(Object.entries(models).map(([id, list]) => [
       id,
-      Array.isArray(list) ? list.map((model) => object(model) ? pick(model, snapshotModelFields) : model) : list,
+      Array.isArray(list) ? list.map((model) => object(model) ? pickSnapshotModel(model) : model) : list,
     ]));
   }
   function googleWorkspaceProducts() {

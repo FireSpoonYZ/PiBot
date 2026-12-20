@@ -12,6 +12,7 @@ import { normalizeHindsightConfig, parseHindsightOptions } from './hindsight-con
 import { normalizeRuntimeExtensions, resolveRuntimeExtensions } from './extension-manager.js';
 import { readInputObject } from './cli-input.js';
 import { withBillionContextOutputRepair } from './request-context.js';
+import { stripLegacyAudioInput } from '../center-contract/model-selection.js';
 
 const DEFAULT_CONTEXT_WINDOW = 256 * 1024;
 const DEFAULT_MAX_TOKENS = 1024;
@@ -491,9 +492,11 @@ export function applyCenterModels(snapshot, existingModels, authResolver, antigr
     native: provider.native,
     authMode: provider.authMode,
     ...(provider.headers === undefined ? {} : { headers: provider.headers }),
-    models: (snapshot.models[provider.id] ?? []).filter((model) => model.enabled).map(
-      (model) => Object.fromEntries(Object.entries(model).filter(([key]) => RUNTIME_MODEL_FIELDS.has(key)))
-    ),
+    models: (snapshot.models[provider.id] ?? []).filter((model) => model.enabled).map((model) => {
+      const picked = Object.fromEntries(Object.entries(model).filter(([key]) => RUNTIME_MODEL_FIELDS.has(key)));
+      if (Object.hasOwn(picked, 'input')) picked.input = stripLegacyAudioInput(picked.input);
+      return picked;
+    }),
   }));
   const normalized = validateProviders(providers, { allowAntigravity: true });
   const botModels = {};

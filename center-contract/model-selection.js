@@ -9,3 +9,9 @@ export function applyBotModelOverridePatch(current, patch) {
   }
   return next;
 }
+
+// Drop legacy 'audio' modality only when 'text' is also present; leave other invalid shapes untouched for validators.
+export function stripLegacyAudioInput(input) {
+  if (!Array.isArray(input) || !input.includes('text') || !input.includes('audio')) return input;
+  return input.filter((kind) => kind !== 'audio');
+}

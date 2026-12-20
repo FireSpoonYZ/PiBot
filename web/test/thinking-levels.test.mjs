@@ -6,13 +6,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openCenterStore } from '../../center-server/data/index.js';
 import { createHandlers } from '../../center-server/operations/center-admin.js';
-import { applyBotModelOverridePatch } from '../../center-contract/model-selection.js';
-import { parseRuntimeConfig, describeModelCatalog } from '../../host-core/runtime-models.js';
+import { applyBotModelOverridePatch, stripLegacyAudioInput } from '../../center-contract/model-selection.js';
+import { applyCenterModels, parseRuntimeConfig, describeModelCatalog } from '../../host-core/runtime-models.js';
 import {
   GLOBAL_DEFAULT_THINKING_LEVEL,
   INHERIT_THINKING_LEVEL,
+  VISIBLE_THINKING_LEVELS,
   resolveThinkingLevelState,
+  thinkingLevelLabel,
 } from '../src/bot-settings/thinkingLevels.ts';
+import {
+  normalizeModelInputForSave,
+  parseModelExtraThinkingState,
+  toggleThinkingLevelInExtraJson,
+} from '../src/center-admin/modelEditorHelpers.ts';
 
 const centerPiModels = await import(
   new URL('../../center-server/node_modules/@earendil-works/pi-ai/dist/models.js', import.meta.url)
@@ -379,4 +386,123 @@ test('switching models preserves stored thinkingLevel preferences including xhig
 
   const hookSrc = fs.readFileSync(path.join(ROOT, 'web/src/bot-settings/useBotModelConfig.ts'), 'utf8');
   assert.match(hookSrc, /selectModelRef:\s*value\s*=>\s*commit\(\{\s*modelRef:\s*value\s*\?\?\s*null\s*\}\)/);
+});
+
+test('model thinkingLevelMap editor preserves custom mappings, minimal, other fields, and blocks empty reasoning', () => {
+  assert.deepEqual(VISIBLE_THINKING_LEVELS, VISIBLE_LEVELS);
+  for (const level of VISIBLE_THINKING_LEVELS) {
+    assert.equal(thinkingLevelLabel(level, zh), ZH_LABELS[level]);
+    assert.doesNotMatch(thinkingLevelLabel(level, en), /minimal/i);
+  }
+
+  // Default empty extra JSON enables off/low/medium/high only.
+  const def = parseModelExtraThinkingState('{}');
+  assert.equal(def.valid, true);
+  assert.deepEqual(def.checked, { off: true, low: true, medium: true, high: true, xhigh: false, max: false });
+  assert.equal(def.hasReasoningLevel, true);
+
+  // Toggling preserves custom mappings, hidden minimal, and unrelated fields; re-enabling restores custom values.
+  const initialJson = JSON.stringify({
+    compat: { thinkingFormat: 'custom' },
+    thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low_wire', high: 'high_wire', xhigh: 'xh_wire' },
+  });
+  let remembered = {};
+  let res = toggleThinkingLevelInExtraJson(initialJson, 'high', false, remembered);
+  assert.ok(res);
+  remembered = res.remembered;
+  assert.deepEqual(JSON.parse(res.extraJson), {
+    compat: { thinkingFormat: 'custom' },
+    thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low_wire', high: null, xhigh: 'xh_wire' },
+  });
+  res = toggleThinkingLevelInExtraJson(res.extraJson, 'high', true, remembered);
+  assert.ok(res);
+  assert.equal(JSON.parse(res.extraJson).thinkingLevelMap.high, 'high_wire');
+
+  // Re-enabling off from null (no custom value) deletes the key instead of writing "off".
+  res = toggleThinkingLevelInExtraJson(res.extraJson, 'off', true, res.remembered);
+  assert.ok(res);
+  assert.equal(Object.hasOwn(JSON.parse(res.extraJson).thinkingLevelMap, 'off'), false);
+
+  // Toggling xhigh off and back on restores its custom value; enabling max writes explicit "max".
+  res = toggleThinkingLevelInExtraJson(res.extraJson, 'xhigh', false, res.remembered);
+  assert.ok(res);
+  assert.equal(Object.hasOwn(JSON.parse(res.extraJson).thinkingLevelMap, 'xhigh'), false);
+  res = toggleThinkingLevelInExtraJson(res.extraJson, 'xhigh', true, res.remembered);
+  assert.ok(res);
+  assert.equal(JSON.parse(res.extraJson).thinkingLevelMap.xhigh, 'xh_wire');
+  res = toggleThinkingLevelInExtraJson(res.extraJson, 'max', true, res.remembered);
+  assert.ok(res);
+  assert.equal(JSON.parse(res.extraJson).thinkingLevelMap.max, 'max');
+
+  // Invalid JSON or non-object thinkingLevelMap disables controls and never overwrites draft.
+  for (const broken of ['{ bad', '[]', '{"thinkingLevelMap": null}', '{"thinkingLevelMap": []}', '{"thinkingLevelMap":{"high":false}}', '{"thinkingLevelMap":{"oops":"max"}}']) {
+    assert.equal(parseModelExtraThinkingState(broken).valid, false);
+    assert.equal(toggleThinkingLevelInExtraJson(broken, 'low', false, {}), null);
+  }
+
+  // Empty reasoning levels (only off or none) are detected to block saving when reasoning=true.
+  const hasEnabledReasoningLevel = thinkingLevelMap =>
+    parseModelExtraThinkingState(JSON.stringify({ thinkingLevelMap })).hasReasoningLevel;
+  assert.equal(hasEnabledReasoningLevel({ low: null, medium: null, high: null }), false);
+  assert.equal(hasEnabledReasoningLevel({ off: null, low: null, medium: null, high: null }), false);
+  assert.equal(hasEnabledReasoningLevel({ off: null, low: null, medium: null, high: 'high' }), true);
+
+  // Input modality save normalization drops legacy audio and always includes text.
+  assert.deepEqual(normalizeModelInputForSave(['text', 'audio']), ['text']);
+  assert.deepEqual(normalizeModelInputForSave(['text', 'image', 'audio']), ['text', 'image']);
+  assert.deepEqual(normalizeModelInputForSave(['audio']), ['text']);
+});
+
+test('legacy audio input compatibility filters only text+audio in Center snapshots and Host applyCenterModels', () => {
+  assert.deepEqual(stripLegacyAudioInput(['text', 'audio']), ['text']);
+  assert.deepEqual(stripLegacyAudioInput(['text', 'image', 'audio']), ['text', 'image']);
+  assert.deepEqual(stripLegacyAudioInput(['audio']), ['audio']);
+  assert.deepEqual(stripLegacyAudioInput(['image', 'audio']), ['image', 'audio']);
+  assert.deepEqual(stripLegacyAudioInput(['text', 'audio', 'video']), ['text', 'video']);
+
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-audio-compat-'));
+  const store = openCenterStore({ dataRoot, encryptionKey: new Uint8Array(32).fill(7) });
+  try {
+    store.putProvider({
+      id: 'acme',
+      name: 'Acme',
+      api: 'openai-completions',
+      baseUrl: 'https://acme.example/v1',
+      credentialRef: null,
+      enabled: true,
+      configured: true,
+    }, null);
+    store.putModel('acme', {
+      id: 'legacy-audio',
+      name: 'Legacy Audio',
+      contextWindow: 128000,
+      maxTokens: 4096,
+      input: ['text', 'image', 'audio'],
+      reasoning: false,
+      enabled: true,
+    }, null);
+
+    // DB keeps original stored input; executionModels strips audio for snapshots.
+    assert.deepEqual(store.listModels('acme')[0].input, ['text', 'image', 'audio']);
+    const snapshot = store.getDeviceSnapshot('dev-1', 'https://center.example');
+    assert.deepEqual(snapshot.models.acme[0].input, ['text', 'image']);
+
+    // Host applyCenterModels also accepts legacy Center snapshots with text+audio, but rejects audio-only or unknown kinds.
+    const oldCenterSnapshot = {
+      ...snapshot,
+      models: { acme: [{ ...snapshot.models.acme[0], input: ['text', 'audio'] }] },
+    };
+    const { models } = applyCenterModels(oldCenterSnapshot);
+    assert.deepEqual(models.getModels('acme')[0].input, ['text']);
+
+    for (const invalidInput of [['audio'], ['image', 'audio'], ['text', 'audio', 'video']]) {
+      assert.throws(() => applyCenterModels({
+        ...snapshot,
+        models: { acme: [{ ...snapshot.models.acme[0], input: invalidInput }] },
+      }));
+    }
+  } finally {
+    store.close();
+    fs.rmSync(dataRoot, { recursive: true, force: true });
+  }
 });

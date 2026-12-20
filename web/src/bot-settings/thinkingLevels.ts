@@ -2,7 +2,7 @@
 // 统一各页面的可选档位、标签、实际生效值、偏好保留与跟随全局状态；任何界面永不展示 minimal。
 import type { ThinkingLevel } from '../../../center-contract/index.js';
 
-type VisibleThinkingLevel = Exclude<ThinkingLevel, 'minimal'>;
+export type VisibleThinkingLevel = Exclude<ThinkingLevel, 'minimal'>;
 type TranslateFn = (zh: string, en: string) => string;
 
 /** Bot 级控件中表示「跟随全局」的哨兵值。 */
@@ -26,7 +26,7 @@ const THINKING_LEVEL_ORDER: readonly ThinkingLevel[] = [
 ] as const;
 
 /** 界面允许展示的档位顺序（过滤掉 minimal）。 */
-const VISIBLE_THINKING_LEVELS: readonly VisibleThinkingLevel[] = [
+export const VISIBLE_THINKING_LEVELS: readonly VisibleThinkingLevel[] = [
   'off',
   'low',
   'medium',
@@ -122,7 +122,7 @@ function isVisibleThinkingLevel(value: unknown): value is VisibleThinkingLevel {
 }
 
 /** 统一界面标签；仅接收可见档位，绝不输出 minimal / 极低 / 极简。 */
-function thinkingLevelLabel(level: VisibleThinkingLevel, t: TranslateFn): string {
+export function thinkingLevelLabel(level: VisibleThinkingLevel, t: TranslateFn): string {
   switch (level) {
     case 'off': return t('关闭', 'Off');
     case 'low': return t('低', 'Low');
