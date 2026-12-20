@@ -491,10 +491,14 @@ export function createControlClient({ url, token, fetch: fetchImpl = globalThis.
       return request('POST', ['v1', 'shower', 'frame'], { ...callOptions(options), body: { ...target, sessionId, limits } });
     },
     sendShowerInput(target, sessionId, input, options) {
-      return request('POST', ['v1', 'shower', 'input'], { ...callOptions(options), body: { ...target, sessionId, input } });
+      return request('POST', ['v1', 'shower', 'input'], {
+        ...callOptions(options), body: { ...target, sessionId, input, viewId: options?.viewId },
+      });
     },
     takeoverShower(target, sessionId, options) {
-      return request('POST', ['v1', 'shower', 'takeover'], { ...callOptions(options), body: { ...target, sessionId } });
+      return request('POST', ['v1', 'shower', 'takeover'], {
+        ...callOptions(options), body: { ...target, sessionId, viewId: options?.viewId },
+      });
     },
     releaseShowerSession(target, sessionId, options) {
       return request('POST', ['v1', 'shower', 'release'], { ...callOptions(options), body: { ...target, sessionId } });

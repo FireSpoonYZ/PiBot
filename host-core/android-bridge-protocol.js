@@ -136,6 +136,7 @@ export const BRIDGE_CLIENT_OPERATIONS = new Set([
   'global_task_changes',
   'rename_device',
   'call',
+  'shower_send',
   'settings_get',
   'settings_set',
   'service_status',
@@ -436,6 +437,7 @@ const SHOWER_SURFACE_ACTIONS = new Map([
   ['status', null],
   ['ensure', 'options'],
   ['frame', 'limits'],
+  ['nextVideo', 'options'],
   ['input', 'input'],
   ['secretInput', null],
   ['launch', 'target'],
@@ -469,7 +471,7 @@ const BOT_BROWSER_TASK_ID_RE = /^(human|agent):[0-9a-fA-F-]{8,64}$/;
 function normalizeShowerSurfaceArguments(value) {
   const action = value.action;
   if (typeof action !== 'string' || !SHOWER_SURFACE_ACTIONS.has(action)) {
-    throw invalid('INVALID_ARGUMENT', 'shower_surface action must be status, ensure, frame, input, secretInput, launch or release');
+    throw invalid('INVALID_ARGUMENT', 'shower_surface action must be status, ensure, frame, nextVideo, input, secretInput, launch or release');
   }
   if (!SHOWER_SURFACE_SOURCES.has(value.source)) {
     throw invalid('INVALID_ARGUMENT', "shower_surface source must be 'agent' or 'human'");

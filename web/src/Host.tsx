@@ -102,6 +102,7 @@ import type {
   ScopeInfo,
   ShowerTarget,
 } from '../../host-core/index.js';
+import { showerSubscriber } from './screen/showerStream';
 import { BotScreenPanel, type ShowerCall } from './BotScreenPanel';
 import BotBrowserPanel from './bot-browser/BotBrowserPanel';
 import { createAndroidNativePresenter } from './bot-browser/androidNativePresenter';
@@ -6519,6 +6520,9 @@ export function HostPage({
     if (!browserViaRelay || !browserProfileId || !browserDeviceId || browserGeneration === undefined) return null;
     return { kind: 'relay', profileId: browserProfileId, generation: browserGeneration, targetDeviceId: browserDeviceId };
   }, [browserViaRelay, browserProfileId, browserGeneration, browserDeviceId]);
+  const subscribeShower = useMemo(() => showerSubscriber(
+    remoteClientRef.current?.api, showerRemoteReady ? showerIdentity : null, showerBotId,
+  ), [showerPreviewKey]);
   const subscribeBrowserFrames = useMemo(
     () => createBrowserFrameSubscriber(browserApi, browserRelayIdentity, showerBotId ?? undefined),
     [browserApi, browserRelayIdentity, showerBotId],
@@ -7790,6 +7794,7 @@ export function HostPage({
           }}
           showerTarget={showerTarget}
           showerCall={showerCall}
+          subscribe={subscribeShower}
           showerConnected={showerConnected}
           onInterrupt={async () => {
             if (activeBot.hostKind === 'local') {

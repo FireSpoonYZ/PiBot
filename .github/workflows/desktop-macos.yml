@@ -74,7 +74,7 @@ jobs:
       - name: Install pinned Rust toolchain
         run: |
           set -euo pipefail
-          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown --no-self-update
           rustup default 1.99.1
           rustc --version
           cargo --version

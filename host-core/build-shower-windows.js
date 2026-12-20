@@ -8,9 +8,9 @@
 //
 // MSTSCLib interop for the mstscax.dll ActiveX control is generated at build time by
 // InteropGenerator.cs into native/windows/build/MSTSCLib.dll; no generated interop
-// binary is committed and no tlbimp, PowerShell, NuGet package or extra SDK is used.
-// Both outputs are git-ignored build artifacts: the Node adapter spawns the fixed
-// build path, and deployment copies the two files, it never rebuilds on the target.
+// binary is committed. The companion MF encoder uses the desktop MSVC toolchain.
+// All outputs are git-ignored build artifacts: the Node adapter spawns the fixed
+// build path, and deployment copies the executable and both DLLs; there is no rebuild on the target.
 //
 // usage: node host-core/build-shower-windows.js
 import { execFile } from 'node:child_process';
@@ -157,12 +157,15 @@ async function main() {
   const sources = hostSources();
   mkdirSync(BUILD_DIR, { recursive: true });
   const interop = await buildInterop();
+  await run('cmd.exe', ['/d', '/c', 'build-avc.cmd'], 'Media Foundation encoder (MSVC x64)');
+  const encoder = requireFile(path.join(BUILD_DIR, 'ShowerAvc.dll'), 'Shower video encoder');
   const exe = await buildHost(sources);
   process.stdout.write(
     JSON.stringify({
       done: true,
       exe: display(exe),
       interop: display(interop),
+      encoder: display(encoder),
       sources: sources.map(display),
     }) + '\n'
   );

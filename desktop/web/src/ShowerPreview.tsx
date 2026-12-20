@@ -1,7 +1,7 @@
 // 统一 Shower 预览/接管面板：Android / Windows / Linux 共用同一份组件与协议类型。
 // 平台差异只在 props.call 适配器（桌面 = RemoteControlMethodMap，Android 本机 = BotHost.call），
 // 因此这里只 import type host-core 的公共数据形状，不引入任何 Node/平台句柄。
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, CompositionEvent, KeyboardEvent, PointerEvent } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Maximize2, Minimize2, Monitor, X } from 'lucide-react';
@@ -19,6 +19,8 @@ import {
   useTopLayerClose,
 } from '../../../web/src/components/ui/Overlay';
 import { useText } from '../../../web/src/ui';
+import { useShowerStream, type SubscribeShower } from '../../../web/src/screen/showerStream';
+import { sourcePoint as canvasPoint, useShowerPointer } from '../../../web/src/screen/showerPointer';
 import './ShowerPreview.css';
 
 export interface ShowerPreviewProps {
@@ -26,6 +28,7 @@ export interface ShowerPreviewProps {
   call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   /** 当前目标；scopeId 缺省表示主会话。 */
   target: ShowerTarget;
+  subscribe?: SubscribeShower;
   botName?: string;
   /** 客户端 transport 连接；false 时停止轮询且不把旧帧当实时画面。 */
   connected: boolean;
@@ -186,7 +189,7 @@ function asFrame(v: unknown): ShowerFrame | null {
   };
 }
 
-export function ShowerPreview({ call, target, botName, connected, onClose, variant }: ShowerPreviewProps) {
+export function ShowerPreview({ call, subscribe, target, botName, connected, onClose, variant }: ShowerPreviewProps) {
   const t = useText();
   const tRef = useRef(t);
   tRef.current = t;
@@ -221,7 +224,7 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
   const actionSeqRef = useRef(0);
   const busyRef = useRef(false);
   /** 实际挂载的图像元素：剧场/分屏切换会重挂载 img，必须随挂载点回调更新，供滚轮原生监听重新绑定。 */
-  const [imgEl, setImgEl] = useState<HTMLImageElement | null>(null);
+  const [imgEl, setImgEl] = useState<HTMLImageElement | HTMLCanvasElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const theaterRef = useRef<HTMLDivElement | null>(null);
   /** 剧场舞台元素：打开剧场后作为初始聚焦点（onOpenAutoFocus 的 currentTarget 不是 DOM 节点，必须用显式 ref）。 */
@@ -247,8 +250,24 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
   const canKey = inputKinds.includes('key');
   const canText = inputKinds.includes('text');
   const supportedKeys = capabilities?.keys ?? [];
-  const inputEnabled =
-    connected && visible && phase === 'ready' && sessionIdNow !== null && takeoverSessionId === sessionIdNow;
+  const inputError = useCallback((code: string) => {
+    if (code === 'SHOWER_SESSION_MISMATCH') setTakeoverSessionId(null);
+    setActionError(code);
+  }, []);
+  const stream = useShowerStream(subscribe, connected && visible && phase === 'ready' ? sessionIdNow : null, inputError);
+  const playingRef = useRef(stream.ready);
+  playingRef.current = stream.ready;
+  const legacyRef = useRef(stream.legacy);
+  legacyRef.current = stream.legacy;
+  const attachVideo = useCallback((el: HTMLCanvasElement | null) => {
+    stream.attach(el);
+    setImgEl(el);
+  }, [stream.attach]);
+  const liveFrame = stream.legacy && frame && session && frame.sessionId === session.sessionId ? frame : null;
+  const live = connected && visible && phase === 'ready' && (stream.ready || !!liveFrame);
+  const controlKey = stream.legacy ? sessionIdNow : stream.viewId;
+  const inputEnabled = live && !!controlKey && takeoverSessionId === controlKey;
+  const pointer = useShowerPointer(stream, inputEnabled && !stream.legacy && canClick, session?.platform !== 'android');
   const canForwardEscape = inputEnabled && canKey && supportedKeys.includes('ESCAPE');
   useEffect(() => {
     setReleaseConfirmation(null);
@@ -260,9 +279,6 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
     getElement: () => theaterRef.current,
     onClose: () => setIsFullscreen(false),
   });
-  // 严格会话归属：旧会话/旧目标的帧不渲染。
-  const liveFrame = frame && session && frame.sessionId === session.sessionId ? frame : null;
-  const live = connected && visible && phase === 'ready' && !!liveFrame;
   const unsupported = [
     !canClick ? 'click' : '',
     !canDrag ? 'drag' : '',
@@ -279,7 +295,7 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
         ? t('还没有桌面环境，请先创建。', 'No desktop environment yet. Start one first.')
         : phase !== 'ready'
           ? t(`环境未就绪（${phaseText(phase, t)}），输入不可用。`, `Environment not ready (${phaseText(phase, t)}); input unavailable.`)
-          : takeoverSessionId !== sessionIdNow
+          : !inputEnabled
             ? t('需先点“接管控制”，RPC 返回后才开放输入。', 'Click "Take over" first; input opens once confirmed.')
             : null;
 
@@ -303,18 +319,23 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
     const epoch = epochRef.current;
     setActionError(null);
     try {
+      if (stream.send && input.type !== 'click' && input.type !== 'drag') {
+        stream.send(input);
+        return;
+      }
       await call('sendShowerInput', { ...base, sessionId: sid, input });
     } catch (e) {
       if (epoch === epochRef.current) {
         const t = tRef.current;
+        if (codeOf(errText(e)) === 'SHOWER_SESSION_MISMATCH') setTakeoverSessionId(null);
         setActionError(t(`输入未确认：${errText(e)}（不会自动重发）`, `Input unconfirmed: ${errText(e)} (not auto-retried)`));
       }
     }
   }
 
   // 最新值引用：供只挂一次的原生 wheel/指针路径读取，不因渲染重建监听。
-  const sessionRef = useRef<ShowerSession | null>(null);
-  sessionRef.current = session;
+  const sessionRef = useRef<{ width: number; height: number } | null>(null);
+  sessionRef.current = stream.width && stream.height ? { width: stream.width, height: stream.height } : session;
   const sendRef = useRef(sendInput);
   sendRef.current = sendInput;
   const inputEnabledRef = useRef(false);
@@ -331,7 +352,7 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, []);
 
-  // 轮询：可见期间每 1000ms 单飞一次（status，ready 再取 frame）；目标/连接/可见性变化即作废旧请求。
+  // Streaming only needs occasional session checks. Snapshot calls are for older peers.
   useEffect(() => {
     const epoch = ++epochRef.current;
     actionSeqRef.current += 1;
@@ -365,21 +386,28 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
         }
         setSession(s);
         setPollError(null);
-        if (!s.sessionId || s.phase !== 'ready') return;
+        if (!s.sessionId || s.phase !== 'ready' || !legacyRef.current) return;
         const f = asFrame(await call('getShowerFrame', { ...base, sessionId: s.sessionId }));
         // 会话/目标已变或帧不属于同一 sessionId：丢弃，不重放。
         if (stopped || epoch !== epochRef.current) return;
         if (!f || f.sessionId !== s.sessionId) return;
         setFrame(f);
       } catch (e) {
-        if (!stopped && epoch === epochRef.current) setPollError(errText(e));
+        if (!stopped && epoch === epochRef.current) {
+          setPollError(errText(e));
+          if (playingRef.current) return;
+          setSession(null);
+          setFrame(null);
+          setTakeoverSessionId(null);
+        }
       } finally {
         inflight = false;
       }
     };
     void tick();
+    let ticks = 0;
     const timer = window.setInterval(() => {
-      void tick();
+      if (!playingRef.current || ++ticks % 5 === 0) void tick();
     }, 1000);
     return () => {
       stopped = true;
@@ -390,7 +418,7 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
   // 滚轮：原生非被动监听，把三种 deltaMode 折成整数轮格；小增量累积后再发。
   // 依赖实际挂载的 imgEl（而非只挂一次的 ref）：剧场打开/关闭重挂载 img 后监听会解绑旧元素并绑到新元素。
   useEffect(() => {
-    const el = imgEl;
+    const el: HTMLElement | null = imgEl;
     if (!live || !el) return;
     const handler = (ev: WheelEvent): void => {
       if (!inputEnabledRef.current || !canScrollRef.current) return;
@@ -408,8 +436,12 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
       if (dy === 0 && dx === 0) return;
       wheelAccRef.current.y -= dy;
       wheelAccRef.current.x -= dx;
-      const x = clampInt(((ev.clientX - r.left) * s.width) / r.width, 0, s.width - 1);
-      const y = clampInt(((ev.clientY - r.top) * s.height) / r.height, 0, s.height - 1);
+      const point = el instanceof HTMLCanvasElement ? canvasPoint(el, ev.clientX, ev.clientY, s.width, s.height) : {
+        x: clampInt(((ev.clientX - r.left) * s.width) / r.width, 0, s.width - 1),
+        y: clampInt(((ev.clientY - r.top) * s.height) / r.height, 0, s.height - 1),
+      };
+      if (!point) return;
+      const { x, y } = point;
       void sendRef.current(
         dx !== 0 ? { type: 'scroll', x, y, deltaX: dx, deltaY: dy } : { type: 'scroll', x, y, deltaY: dy },
       );
@@ -454,6 +486,7 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
   }
 
   function refreshFrame(): void {
+    if (!stream.legacy) { stream.refresh(); return; }
     void runAction('frame', async (seq) => {
       const t = tRef.current;
       const sid = sessionIdNow;
@@ -480,14 +513,17 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
         setActionError(t('还没有桌面环境，请先创建。', 'No desktop environment yet. Start one first.'));
         return;
       }
-      const s = asSession(await call('takeoverShower', { ...base, sessionId: sid }));
+      if (!controlKey || !live) return;
+      const s = asSession(await call('takeoverShower', {
+        ...base, sessionId: sid, ...(stream.viewId ? { viewId: stream.viewId } : {}),
+      }));
       if (seq !== actionSeqRef.current) return;
-      if (!s || s.sessionId !== sid) {
+      if (!s || s.sessionId !== sid || s.phase !== 'ready') {
         setActionError(t('接管结果未确认或会话已被替换，输入未开放。', 'Takeover was not confirmed or session changed; input remains locked.'));
         return;
       }
       setSession(s);
-      setTakeoverSessionId(sid);
+      setTakeoverSessionId(controlKey);
       if (!desktop) {
         setNotice(t('已接管：输入发往该环境；新回合会重新截图，无需交还。', 'In control: inputs go to this environment; next turn recaptures automatically.'));
       }
@@ -570,11 +606,16 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
   function onKeyDown(ev: KeyboardEvent<HTMLElement>): void {
     if (!inputEnabled) return;
     // IME 组合中不拦截空格/回车等候选确认键，避免抢走输入法提交。
-    if (ev.nativeEvent.isComposing) return;
+    if (ev.nativeEvent.isComposing || (ev.key === 'Tab' && (ev.shiftKey || ev.target instanceof HTMLCanvasElement))) return;
     const name = keyNameOf(ev);
     if (!name) return;
     const combo = ev.ctrlKey || ev.altKey || ev.metaKey;
     const special = !!KEY_NAMES[ev.key] || /^F([1-9]|1[0-2])$/.test(ev.key);
+    if (ev.target instanceof HTMLCanvasElement && !combo && !special && ev.key.length === 1 && canText) {
+      ev.preventDefault();
+      void sendInput({ type: 'text', text: ev.key });
+      return;
+    }
     // 无修饰的字母/数字走文本与 IME 路径，避免与组合输入冲突。
     if (!combo && !special) return;
     ev.preventDefault();
@@ -638,7 +679,7 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
   const pollCode = codeOf(pollError);
   const sessionCode = session?.error?.code ?? null;
   const actionCode = codeOf(actionError);
-  const takenOver = takeoverSessionId !== null && takeoverSessionId === sessionIdNow;
+  const takenOver = inputEnabled;
   const statusClass = !connected || !live ? 'idle' : takenOver ? 'busy' : 'live';
 
   const statusBlock = (
@@ -775,13 +816,32 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
     </>
   );
 
-  const frameBlock = live && liveFrame ? (
+  const frameBlock = !stream.legacy && connected && visible && phase === 'ready' ? (
+    <>
+      <canvas
+        ref={attachVideo}
+        className={`shower-frame ${inputEnabled ? 'interactive' : ''}`}
+        style={{ display: stream.ready ? undefined : 'none' }}
+        aria-label={t('虚拟屏实时画面', 'Live virtual display')}
+        tabIndex={0}
+        {...pointer}
+        onKeyDown={onKeyDown}
+        onContextMenu={e => e.preventDefault()}
+        onAuxClick={e => e.preventDefault()}
+      />
+      {!stream.ready && <div className="shower-empty" role="status">
+        {stream.error ? t('画面中断，已暂停输入。', 'Stream interrupted. Input paused.') + ' ' + stream.error
+          : t('正在连接视频…', 'Connecting video…')}
+      </div>}
+    </>
+  ) : live && liveFrame ? (
     <img
       ref={setImgEl}
       className={`shower-frame ${inputEnabled ? 'interactive' : ''}`}
       src={`data:${liveFrame.mimeType};base64,${liveFrame.data}`}
       alt={t('桌面环境画面', 'Desktop environment view')}
       draggable={false}
+      onError={() => { setFrame(null); setTakeoverSessionId(null); }}
       onPointerDown={onPointerDown}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
@@ -818,7 +878,7 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
     </Button>
   ) : showViewFrame ? (
     <Button size="sm" onClick={refreshFrame} disabled={busy !== null}>
-      {busy === 'frame' ? t('读取画面中…', 'Loading frame…') : t('查看画面', 'View frame')}
+      {stream.legacy ? t('查看画面', 'View frame') : t('重新连接', 'Reconnect')}
     </Button>
   ) : readySession && !takenOver ? (
     <div className="shower-controls">
@@ -903,6 +963,7 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
           </span>
         ) : null}
         {sessionIdNow ? <span>{t(`会话 ${sessionIdNow}`, `Session ${sessionIdNow}`)}</span> : null}
+        {stream.ready && <span>{stream.mode === 'h264' ? 'H.264' : 'MJPEG'} · {stream.width}×{stream.height}</span>}
         {capabilitiesBlock}
         {metaBlock}
         {!desktop && inputHint ? <span>{inputHint}</span> : null}
@@ -915,7 +976,13 @@ export function ShowerPreview({ call, target, botName, connected, onClose, varia
 
   const toolbar = (
     <footer className="shower-footer">
+      {stream.legacy && live && <span className="hint">{t('截图兼容模式', 'Snapshot compatibility mode')}</span>}
       {controlsBlock}
+      {session?.platform === 'android' && inputEnabled && (
+        <Button size="sm" variant="secondary" onClick={() => void sendInput({ type: 'key', key: 'BACK' })}>
+          {t('安卓返回', 'Android Back')}
+        </Button>
+      )}
       {inputEnabled && (!desktop || canText || canKey) ? inputBlock : null}
       {isFullscreen && inputEnabled ? (
         <span className="hint">

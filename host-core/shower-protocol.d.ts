@@ -37,7 +37,7 @@ export type ShowerErrorCode =
   | 'SHOWER_BACKEND_FAILED';
 
 export type ShowerLaunchKind = 'app' | 'process';
-export type ShowerInputKind = 'click' | 'drag' | 'scroll' | 'key' | 'text';
+export type ShowerInputKind = 'pointer' | 'click' | 'drag' | 'scroll' | 'key' | 'text';
 export type ShowerPointerButton = 'left' | 'right' | 'middle';
 export type ShowerKeyModifier = 'CTRL' | 'ALT' | 'SHIFT' | 'META';
 export type ShowerMimeType = 'image/jpeg' | 'image/png';
@@ -144,7 +144,21 @@ export interface ShowerTextInput {
   text: string;
 }
 
+/** Interactive viewing only: scoped to an attached viewer after successful takeover. */
+export interface ShowerPointerInput {
+  type: 'pointer';
+  viewId: string;
+  gestureId: string;
+  phase: 'down' | 'move' | 'up' | 'cancel' | 'hover';
+  button: ShowerPointerButton | 'back';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export type ShowerInput =
+  | ShowerPointerInput
   | ShowerClickInput
   | ShowerDragInput
   | ShowerScrollInput
@@ -187,4 +201,5 @@ export function normalizeShowerCreate(value?: unknown): ShowerCreateOptions;
 export function normalizeShowerInput(value: unknown): ShowerInput;
 export function normalizeShowerLaunch(value: unknown): ShowerLaunch;
 export function normalizeShowerFrameLimits(value?: unknown): Required<ShowerFrameLimits>;
+export function normalizeShowerViewId(value: unknown): string;
 export function normalizeShowerSessionId(value: unknown): string;

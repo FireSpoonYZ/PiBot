@@ -20,7 +20,7 @@ export interface MobileRemoteClient {
 }
 
 /**
- * 一条本页拥有的远端观察：opening/live/closing 都占一个 8 槽名额，直到原生确认取消。
+ * 本页拥有的远端观察：opening/live/closing 期间保留记录，直到原生确认取消。
  * stopListener 可立即调用（幂等）；记录身份留到取消被确认。
  */
 interface OwnedObservation {
@@ -28,6 +28,7 @@ interface OwnedObservation {
   readonly epoch: number;
   readonly connection: boolean;
   readonly isScope: boolean;
+  readonly isShower: boolean;
   readonly emit: (event: DesktopObservationEvent) => void;
   stopListener: () => Promise<void>;
   /** 按 id 合并的取消完成 Promise（在途或已失败待再次关闭）。 */
@@ -40,7 +41,7 @@ const MAX_OWNED_OBSERVATIONS = 8;
 const MAX_OWNED_SCOPE_OBSERVATIONS = 32;
 
 export function createMobileRemoteClient(): MobileRemoteClient {
-  // observationId → 本页拥有的观察：它同时是 8 槽准入与取消责任表。
+  // observationId → 本页拥有的观察：负责准入和取消。
   const sinks = new Map<string, OwnedObservation>();
   // 会话代：invalidate/dispose/流失败时前进，旧代排队任务执行前据此失效。
   let sessionEpoch = 0;
@@ -54,7 +55,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
   };
 
   // 按 id 合并取消：同一记录只发一次 native unobserve，重复关闭拿到同一个完成 Promise；
-  // 成功才删除记录，失败保留记录（仍占 8 槽）供再次关闭或会话收尾。
+  // 成功才删除记录，失败保留记录供再次关闭或会话收尾。
   const closeOwned = (record: OwnedObservation): Promise<void> => {
     if (record.closing) return record.closing;
     const { observationId, epoch } = record;
@@ -92,9 +93,10 @@ export function createMobileRemoteClient(): MobileRemoteClient {
       });
     },
     async observe(observationId, targetDeviceId, target, onEvent) {
-      // 任何 await 之前预占 8 槽之一：opening/已关闭未确认都算，满则明确未派发。
+      // 任何 await 之前登记：opening/已关闭未确认都算，满则明确未派发。
       const connection = target.kind === 'connection';
       const isScope = target.kind === 'scopes';
+      const isShower = target.kind === 'shower';
       if (connection) {
         for (const [id, sink] of sinks.entries()) {
           if (sink.connection && id !== observationId) {
@@ -106,7 +108,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
       if ((connection ? [...sinks.values()].some((sink) => sink.connection)
         : isScope
           ? [...sinks.values()].filter((sink) => !sink.connection && sink.isScope).length >= MAX_OWNED_SCOPE_OBSERVATIONS
-          : [...sinks.values()].filter((sink) => !sink.connection && !sink.isScope).length >= MAX_OWNED_OBSERVATIONS) || sinks.has(observationId)) {
+          : !isShower && [...sinks.values()].filter(sink => !sink.connection && !sink.isScope && !sink.isShower).length >= MAX_OWNED_OBSERVATIONS) || sinks.has(observationId)) {
         throw new DesktopRemoteError({
           code: 'RPC_BUSY',
           message: '远端观察数已达上限',
@@ -115,7 +117,7 @@ export function createMobileRemoteClient(): MobileRemoteClient {
       }
       const epoch = sessionEpoch;
       const record: OwnedObservation = {
-        observationId, epoch, connection, isScope, emit: onEvent, stopListener: () => Promise.resolve(), closing: null,
+        observationId, epoch, connection, isScope, isShower, emit: onEvent, stopListener: () => Promise.resolve(), closing: null,
       };
       sinks.set(observationId, record);
       const owned = (): boolean => epoch === sessionEpoch && sinks.get(observationId) === record;

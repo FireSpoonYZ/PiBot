@@ -184,7 +184,7 @@ npm ci --prefix host-core
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 npm ci --prefix center-server
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-rustup target add --toolchain 1.99.1 aarch64-linux-android x86_64-linux-android
+rustup target add --toolchain 1.99.1 aarch64-linux-android x86_64-linux-android wasm32-unknown-unknown
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 & .\scripts\prepare-node-mobile.ps1
@@ -205,7 +205,7 @@ Linux 使用相同 SDK 与 npm/Rust 准备步骤。运行 `pwsh -NoProfile -File
 - 法务资源已验证（限定范围）：删除生成片段后重新完整构建双 ABI `assembleDebug`+`assembleDebugAndroidTest` exit 0、片段自动重建且字节一致；新 APK 相对上一验收包只增加 `META-INF/LICENSE`、`META-INF/LICENSE.txt`、`META-INF/NOTICE` 三个条目，其余全部原条目（DEX/.so/所有 assets/res）按相同 ZIP 顺序单次解压 SHA256 完全一致；4 个 Jackson 2.15.3 依赖各自的 `META-INF/LICENSE`/`NOTICE` 共 8 项均包含在合并后的完整文本中；zipalign `-P16` 与原签名通过。此为父在本机做的限定验收，不等于远端 CI 已验证。
 - Rust 依赖的完整通知仍由 `build-mobile.js` 汇总到 assets 的 `THIRD_PARTY_NOTICES.txt`，与上面的 Maven/jar 法务资源是两件事。
 - 产品版本从根 package.json 读取，versionCode 独立递增，debug/release 签名分离；applicationId、原业务数据路径、ABI 选择、16 KiB 页对齐与既有 Shower/Pi 资产管线保留。
-- GitHub Actions `apk.yml` 在 Gradle 之前用 runner 自带 `rustup` 装固定 Rust 1.99.1（minimal）与两个 Android target（不改本机工具链、不新增 action 依赖）；该步骤属于已实现的接线，**尚未在真实 GitHub runner 上执行**。本地构建只需本机已装 Rust，不需要这一步。
+- GitHub Actions `apk.yml` 在 Gradle 之前用 runner 自带 `rustup` 装固定 Rust 1.99.1（minimal）、两个 Android target 和 Shower 自适应控制器的 WASM target（不改本机工具链、不新增 action 依赖）；该步骤属于已实现的接线，**尚未在真实 GitHub runner 上执行**。本地构建需准备上述目标。
 
 ## 验证边界（父助手限定范围）
 

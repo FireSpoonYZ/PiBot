@@ -132,6 +132,12 @@ final class BotHostUiProtocol {
         return object("type", TYPE_RESPONSE, "id", id, "ok", false, "error", errorObject(failure));
     }
 
+    static boolean isShowerPicture(String event, JSONObject data) {
+        if (!EVENT_CLIENT_FRAME.equals(event)) return false;
+        JSONObject frame = data.optJSONObject("frame");
+        return frame != null && "shower-frame".equals(frame.optString("type"));
+    }
+
     static JSONObject event(String event, JSONObject data) {
         return object("type", TYPE_EVENT, "event", event, "data", data == null ? new JSONObject() : data);
     }

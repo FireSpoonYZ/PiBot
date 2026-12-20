@@ -156,7 +156,7 @@ namespace ELauncher.Shower
             return cancel != null && cancel.Cancelled;
         }
 
-        private static void ScaleToFit(int sourceWidth, int sourceHeight, int maxWidth, int maxHeight, out int width, out int height)
+        internal static void ScaleToFit(int sourceWidth, int sourceHeight, int maxWidth, int maxHeight, out int width, out int height)
         {
             width = sourceWidth;
             height = sourceHeight;
@@ -206,7 +206,7 @@ namespace ELauncher.Shower
             return null;
         }
 
-        private static Bitmap GrabScreen(Rectangle screen)
+        internal static Bitmap GrabScreen(Rectangle screen)
         {
             IntPtr screenDc = GetDC(IntPtr.Zero);
             if (screenDc == IntPtr.Zero) return null;

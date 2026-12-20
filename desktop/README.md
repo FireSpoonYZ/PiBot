@@ -95,6 +95,10 @@ macOS 暂不提供 Shower 虚拟屏与 Cua 桌面工具：Host 不注册这些�
 
 卸载时先在设置页「服务诊断与维护」中移除服务，再把 `PiBot.app` 移到废纸篓。Host 与客户端数据保留在下文的数据目录中，需要时手动删除。
 
+### Shower 实时预览
+
+将 Center、客户端和目标 Host 一并升级后，在 Bot 的虚拟屏面板看到首帧即可接管。H.264 视频通过现有 PiBot 链路传输，不需要安装 RustDesk 或连接它的服务器。编码速率随网络和解码负载调整；切换到 JPEG 或刷新画面不取消接管。若显示「截图兼容模式」，请检查三端版本。Windows 仍只访问已授权的 RDP 子会话，Linux 只访问私有 Xvnc。详见[跨平台说明](../docs/shower-cross-platform.md#interactive-remote-preview)。
+
 ## 数据与协议
 
 Tauri 窗口只运行界面。独立 Node broker 处理客户端连接与观察，独立 Host 处理模型、文件和工具；二者分别保存数据。
@@ -158,7 +162,7 @@ tail -n 50 "$HOME/Library/Application Support/e-launcher/host-service/logs/host.
 
 ## 构建
 
-使用 CI 的 **Node.js 26.13.0** 与 `rust-toolchain.toml` 固定的 **Rust 1.99.1**。先将该 Node 版本加入 PATH，再从仓库根安装依赖。
+使用 CI 的 **Node.js 26.13.0** 与 `rust-toolchain.toml` 固定的 **Rust 1.99.1**。先将该 Node 版本加入 PATH，再从仓库根安装依赖。Shower 的 RustDesk 视频控制器由 `rustc` 编译成 WASM；若工具链管理器未自动安装目标，先运行 `rustup target add --toolchain 1.99.1 wasm32-unknown-unknown`。
 
 ```sh
 npm ci
@@ -181,7 +185,7 @@ DEB 通过 `apt` 安装时解析运行依赖，其中包括 WebKitGTK、TigerVNC
 
 ### Windows x64
 
-CI 使用 Windows Server 2022 runner。源码构建使用 MSVC x64 Rust 工具链、Visual Studio C++ Build Tools 与 Windows SDK。Shower 组件使用 .NET Framework 4.8 提供的 `Framework64\csc.exe`，GUI 运行使用 WebView2。
+CI 使用 Windows Server 2022 runner。源码构建使用 MSVC x64 Rust 工具链、Visual Studio C++ Build Tools 与 Windows SDK。Shower 组件使用 .NET Framework 4.8 提供的 `Framework64\csc.exe`，Media Foundation 编码器 `ShowerAvc.dll` 由 `vswhere` 定位的 MSVC x64 工具链编译，随 `shower-windows.exe`、`MSTSCLib.dll` 一起分发。GUI 使用 WebView2。
 
 ```powershell
 npm run desktop:build -- --bundles nsis

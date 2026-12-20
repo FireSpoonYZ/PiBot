@@ -4,6 +4,7 @@
   "version": "0.0.54",
   "type": "module",
   "scripts": {
+    "pretest": "node host-core/build-shower-qos.js",
     "test": "node --test web/test/*.test.mjs",
     "build": "node host-core/build-mobile.js --web",
     "center:build": "npm --prefix center-web run build",
