@@ -953,6 +953,8 @@ test('Mijia runtimeState handles explicit Python, installing marker and disable 
     if (error?.code !== 'EPERM' && error?.code !== 'EACCES') throw error;
   }
 
+  // Remove the symlink before creating a regular marker; writeFile would follow it.
+  await rm(markerPath, { force: true });
   // Executable explicit PIBOT_MIJIA_PYTHON is masked while a live install marker is active unless opt-out is set.
   await writeFile(pythonPath, '#!/bin/sh\n', 'utf8');
   await chmod(pythonPath, 0o755);
