@@ -14,6 +14,7 @@ import { registerAntigravityRoutes } from './antigravity-routes.js';
 import { ANTIGRAVITY_PROVIDER_ID } from '../center-contract/antigravity.js';
 import { registerTaskRoutes } from './tasks.js';
 import { registerGoogleWorkspaceRoutes } from './google-workspace/routes.js';
+import { connectorTools, registerConnectorRoutes } from './connectors.js';
 import { GOOGLE_TOOL_CALL_BODY_LIMIT } from './google-workspace/constants.js';
 import { registerCenterFileRoutes } from './files-routes.js';
 import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
@@ -245,7 +246,7 @@ function assertConfigCredentials(schema, value) {
 }
 
 
-export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, files, createOperations, listReleases, setReleasePublished }) {
+export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, files, connectors, createOperations, listReleases, setReleasePublished }) {
   const streams = new Map();
   let closed = false;
   // Named events carry at most a small JSON hint (never business content);
@@ -953,6 +954,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   function snapshot(deviceId) {
     const value = store.getDeviceSnapshot(deviceId, linkUrl);
     for (const id of Object.keys(value.credentials)) assertPublicCredentialId(id);
+    if (connectors) value.connectorTools = connectorTools(connectors);
     return value;
   }
   // Host 配置/部署条件读：标签是进程内随机密钥对 (域, 设备, 正文) 的 HMAC，不含也不可反推
@@ -1120,6 +1122,7 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     return { status: 'approved', authenticated: true, csrfToken: reply.generateCsrf() };
   });
   registerWebhookRoutes(app, { store, bridge, route, host, publicUrl, notify: deviceId => notify(deviceId, 'webhook-ready') });
+  if (connectors) registerConnectorRoutes(app, { owner, mutation, notifyAll, ...connectors });
   if (google) registerGoogleWorkspaceRoutes(app, { route, store, bridge, notifyDevice: notify, notifyAll, learning, packages, publicUrl, google });
   const taskCoordinator = registerTaskRoutes({
     route,
@@ -1398,6 +1401,8 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   }, 4 * 1024);
   const operations = createOperations?.({
     store, packages, bridge, execution, skills, learning, botManagement, catalog, notify, notifyAll, notifyInstallation, publicUrl, action, files,
+    amap: connectors?.amap, mijia: connectors?.mijia,
+    connectorTools: () => connectors && connectorTools(connectors),
     // Invoke the same domain callback, not a synthetic HTTP request or an owner session.
     owner: (method, path, input) => invokeOwnerAction(ownerActions, method, path, input),
   });

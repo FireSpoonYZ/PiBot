@@ -21,7 +21,25 @@ Bot 可通过 `tool_search` 按需加载内置管理工具。Center 可以把同
 ]
 ```
 
-权限按业务分组（`bots`、`capabilities`、`collaboration`、`automation`、`center`、`messages`），每组有独立 `read` / `write`；写权限不隐含读权限。**除 `messages` 限定到 `botTargets` 外，管理类 scope 可能影响整个 Center**（例如更改全局配置、提交自动化、向真实群发信）。只需聊天时，只授予 `messages` 权限。管理类写权限可以修改日程、群聊和自动化指令；这些普通 Bot 任务仍可使用该 Bot 已有的工具，不受外部问答的隔离规则保护。只向受信任的客户端开放对应的管理权限。用户确认、配对、信任证书、密钥和连接授权不在操作目录。安装或更新未经审核的可执行能力、全局启用能力包仍由所有者操作；已全局启用的能力可按 Bot 开关。
+权限按业务分组（`bots`、`capabilities`、`collaboration`、`automation`、`center`、`messages`、`files`、`file-policy`、`phone`、`express`、`location`、`amap`、`taxi`、`mijia`），按需分别授予 `read` / `write`，只读组没有 `write`；写权限不隐含读权限。**除 `messages` 限定到 `botTargets` 外，管理类 scope 可能影响整个 Center**（例如更改全局配置、提交自动化、向真实群发信）。只需聊天时，只授予 `messages` 权限。管理类写权限可以修改日程、群聊和自动化指令；这些普通 Bot 任务仍可使用该 Bot 已有的工具，不受外部问答的隔离规则保护。只向受信任的客户端开放对应的管理权限。用户确认、配对、信任证书、密钥和连接授权不在操作目录。安装或更新未经审核的可执行能力、全局启用能力包仍由所有者操作；已全局启用的能力可按 Bot 开关。
+
+## 云端连接器
+
+先由本人在「中心管理 → 连接器」配置。普通 Bot 通过 `tool_search` 使用启用的工具；外部 MCP 还必须取得独立 OAuth 授权，不沿用设备凭据。授权覆盖当前中心共享的资源，不限于 `botTargets`。停用后 Center 拒绝新调用；客户端刷新工具列表后可见变化。不要把 Key、登录二维码或授权信息粘贴到对话中。
+
+| OAuth scope | 能力与前提 |
+| --- | --- |
+| `pibot:amap:read`、`pibot:amap:write` | [高德地图](amap.md)查询、生成个人地图。使用手机位置时另授 `pibot:location:read`，保留坐标系和精度。 |
+| `pibot:taxi:read`、`pibot:taxi:write` | [高德打车](amap.md)查询及交易请求。地图和打车共用一个 Web 服务 Key、独立启停。启用打车会同时加载 Bot 指引和工具；正式下单、取消须用户在连接器页核对当前方案并确认，不能由工具代签。 |
+| `pibot:mijia:read`、`pibot:mijia:write` | [米家](mijia.md)家庭、设备和状态查询，或设备控制。需另装可选服务并由本人扫码，只允许选定家庭内明确共享的设备。空选择不共享。 |
+
+## 共享手机应用
+
+- 先由手机用户在[本机设置](../mobile/README.md#手机应用共享)按组开启。Bot 通过 `tool_search` 查找 `phone_` 工具，沿用调用端设备认证、中心管理授权及活跃 Bot 校验。目标 Android Host 可没有 Bot，不进行第二次推理。Center 只通过已有 `/v1/link` 中继调用声明 `X-PiBot-Phone-Apps: 2` 的手机；反向代理需保留此请求头。协议不匹配时不会投递，需同时更新 Center 和手机。
+- 外部客户端须单独申请 `pibot:phone:read`（发现设备及查询）或 `pibot:phone:write`（创建笔记、新建/改名/删除日程）。范围覆盖本中心所有已开启对应功能的手机，并不由 `botTargets` 限制。写不含读；`messages`、`center` 或其他旧 scope 不授予手机工具。通过 `dispatch_send_bot_message` 触发的隔离问答仍不能调用工具。
+- 负一屏包裹列表和快递公司查询仍属 `pibot:phone:read`；按件详情（含上游明确返回的取件码）另需 `pibot:express:read`，试用的增删追踪需 `pibot:express:write`。删除追踪不会取消寄件。`phone_location_current` 另需 `pibot:location:read` 和手机独立位置授权，返回 WGS84，不保证锁屏、后台一定可用。旧手机权限不含这些新增范围。
+- 先用 `phone_apps_list` 查看每台手机的 `deviceId`、在线状态和实际可用工具。只有一台登记的 Android 设备时可省略目标；多台时必须指定 `deviceId`，包括其他手机暂时离线的情况。指定设备不可用时不改投。日程查询及创建使用带时区的时间，例如 `2026-12-20T14:00:00+08:00`。改名和删除使用同一手机 `phone_calendar_query` 返回的 `eventId`。
+- 写操作须提供唯一、稳定的 `requestId`。Center 自动附带本次调用的截止时间，不是工具参数。手机在系统冻结后收到的过期写入不会补做；请保持手机和 Center 的系统时间同步。已交给应用的操作无法保证撤回。手机最多保存 256 条本地防重记录，按绑定和调用者区分，记录请求摘要和最小回执，不保存请求正文。同一请求与参数复用回执，参数不同返回 `REQUEST_CONFLICT`。超时、断线或 `PHONE_WRITE_UNCONFIRMED` 不能判定写入失败，先查看原应用，**不要换 ID、换设备或盲目重发**。清除数据、重新绑定或淘汰旧记录后不保证防重。
 
 ## 发消息和取回复
 

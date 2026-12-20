@@ -470,6 +470,8 @@ public final class BotHostUiBridgeService extends Service {
                 case "updateInstall":
                     validateUpdateParams(params, "stopActive");
                     return ClientUpdater.get(BotHostUiBridgeService.this).request(op, params);
+                case "phoneAppSettings":
+                    return manager.phoneAppSettings(params, this::clientSessionOpen);
                 case "clipboardSync":
                     return ClipboardSyncController.get(BotHostUiBridgeService.this).handleAction(params);
                 case "clipboardSyncSend":

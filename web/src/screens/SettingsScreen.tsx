@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  AppWindow,
   Archive,
   ArrowLeft,
   ArrowUpDown,
@@ -60,6 +61,7 @@ import { uuid } from '../hub/shared';
 import { Badge, Disclosure, Row, Section } from '../bot-settings/primitives';
 import { ClientUpdateSection, useClientUpdateSummary } from '../ClientUpdateSection';
 import { ClipboardSyncSection } from '../ClipboardSyncSection';
+import { PhoneAppSettingsSection } from './PhoneAppSettingsSection';
 import { ConfirmDialog, ListRow, Switch, registerOverlayBackHandler, type ListRowStatusTone } from '../components/ui';
 import type { CenterAdminTab, HubSettingsPage } from './types';
 
@@ -229,6 +231,8 @@ export function HubSettingsView({
   remoteProfiles,
   remoteIdentity,
   remoteConnected,
+  remoteDevices,
+  directoryCurrent,
   onRemoteDevices,
   onRemoteUpdated,
   archivedCount,
@@ -609,6 +613,7 @@ export function HubSettingsView({
     manual: t('局域网直连调试', 'Direct LAN debugging'),
     updates: t('客户端更新', 'Client update'),
     permissions: t('通知与后台权限', 'Notifications & background'),
+    'phone-apps': t('手机应用共享', 'Phone app sharing'),
     clipboard: t('剪贴板同步', 'Clipboard sync'),
     advanced: t('网络与排障', 'Network & troubleshooting'),
   };
@@ -808,6 +813,17 @@ export function HubSettingsView({
 
         {page === 'updates' && <ClientUpdateSection variant="mobile" />}
         {page === 'permissions' && <OnboardingPermissions />}
+        {page === 'phone-apps' && (
+          <PhoneAppSettingsSection
+            key={centerConn.bindingEpoch?.current}
+            online={directoryCurrent && remoteIdentity?.kind === 'relay'
+              ? remoteDevices.find(device => device.deviceId === centerDeviceId)?.online
+              : undefined}
+            refreshDirectory={onRemoteUpdated}
+            openConnection={() => onOpenPage('connection')}
+            openPermissions={() => onOpenPage('permissions')}
+          />
+        )}
 
         {page === 'advanced' && (
           <>
@@ -1056,6 +1072,13 @@ export function HubSettingsView({
               title={t('通知与后台权限', 'Notifications & background')}
               chevron
               onClick={() => onOpenPage('permissions')}
+            />
+            <ListRow
+              leading={<AppWindow />}
+              title={t('手机应用共享', 'Phone app sharing')}
+              subtitle={t('管理即时定位、快递、笔记和日历等共享权限', 'Manage location, parcel tracking, notes, calendar and more')}
+              chevron
+              onClick={() => onOpenPage('phone-apps')}
             />
             <ListRow
               leading={<ClipboardCheck />}

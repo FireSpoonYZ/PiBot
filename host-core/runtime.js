@@ -82,7 +82,7 @@ import { normalizeUserMessage } from './scope-protocol.js';
 import { normalizeBodyParts, extractCenterFileRefs } from '../center-contract/files.js';
 import { GOOGLE_SETUP_INSTALLATION_ID, GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW } from '../center-contract/google-workspace.js';
 import { createCommunicationTools } from './communication-tools.js';
-import { createOperationTools } from './operation-tools.js';
+import { createOperationInstaller } from './operation-tools.js';
 import { createCenterFilesTools } from './center-files-tools.js';
 import { createSessionSearchTool } from './session-search-tool.js';
 import { createCollaborationService } from './collaboration-service.js';
@@ -964,12 +964,10 @@ export async function openRuntime(options) {
       collaboration,
     }),
   }));
-  // 内置 Bot 管理技能目录：只渲染名称/描述索引，
-  // 完整 SKILL.md 由模型按目录经文件工具读取，不把整本手册塞进系统提示。
-  registry.install(defineExtension({
-    name: 'host.operations',
-    tools: createOperationTools({ host, getHarness: () => harness, getCenterClient: () => centerRuntime.getClient(), dataPrivacy }),
-  }));
+  const installOperations = createOperationInstaller(registry, {
+    host, getHarness: () => harness, getCenterClient: () => centerRuntime.getClient(), dataPrivacy,
+  });
+  installOperations(centerRuntime.snapshot.connectorTools);
   registry.install(defineExtension({
     name: 'host.center-files',
     tools: createCenterFilesTools({
@@ -1608,6 +1606,10 @@ export async function openRuntime(options) {
     plugins,
     registry,
     profileFor,
+    updateOperations(flags) {
+      const extension = installOperations(flags);
+      if (extension) coreExtensions = coreExtensions.map(item => item.name === extension.name ? extension : item);
+    },
     mcpDispatchExtension,
     centerRuntime,
     setOnline: (value) => { online = value; },
@@ -1659,7 +1661,7 @@ function parseBindingKey(key) {
   }
 }
 
-function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, profileFor, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, nativeCua, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
+function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, profileFor, updateOperations, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, nativeCua, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
   let closePromise = null;
   let closing = false;
   let centerOnline = false;
@@ -2944,6 +2946,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         const valid = snapshot?.protocol === 1 && snapshot.deviceId === host.deviceId &&
           Number.isSafeInteger(snapshot.revision) && snapshot.revision >= highestRevision;
         if (valid) {
+          updateOperations(snapshot.connectorTools);
           const credentials = snapshot.credentials ?? {};
           const desired = new Map((snapshot.bots ?? []).map((bot) => [bot.botId, bot]));
           for (const record of host.listBots()) {
@@ -3069,6 +3072,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         throw errWithCode('invalid or stale center snapshot', 'INVALID_ARGUMENT');
       }
       highestRevision = snapshot.revision;
+      updateOperations(snapshot.connectorTools);
       // 模型注册表只在执行字段变化时重建；Bot 选择不在此处发布。
       const nextRegistryKey = centerRegistryKey(snapshot);
       if (nextRegistryKey !== registryKey) {

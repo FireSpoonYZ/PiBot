@@ -40,6 +40,7 @@ import {
   RELAY_CLOSE,
 } from './relay-protocol.js';
 import { messageError } from './message-protocol.js';
+import { PHONE_APP_METHOD, PHONE_APP_PROTOCOL } from './remote-control-protocol.js';
 
 const OWNER_DB = 'device-link-owner.sqlite';
 // SQLITE_BUSY (5) / SQLITE_LOCKED (6)：另一个进程已持有本 dataRoot 的链路 owner。
@@ -136,6 +137,7 @@ export async function openDeviceLink(options) {
   // control 配置未提供则保持模块 8 legacy 行为；提供时由适配器构造同步完成完整
   // 校验（url/token），坏参数在任何文件/socket 创建前失败，绝不产生数据写入。
   const control = options.control !== undefined ? createLocalControlAdapter(options.control) : null;
+  const phoneApps = platform === 'android' && control && typeof options.nativeBridge === 'function';
 
   mkdirSync(dataRoot, { recursive: true });
   const releaseOwner = acquireDeviceLinkOwner(dataRoot);
@@ -318,7 +320,12 @@ export async function openDeviceLink(options) {
   // 已认证 ready 后的当前 socket。控制请求与消息投递泵完全分离。
   const receiver = createHostControlReceiver({
     deviceId: log.deviceId,
-    execute: control,
+    execute: !phoneApps ? control : (deviceId, method, params, call) => {
+      if (method !== PHONE_APP_METHOD) return control(deviceId, method, params, call);
+      return options.nativeBridge({
+        tool: 'phone_apps', actor: { kind: 'center', deviceId }, arguments: params,
+      }, { signal: call.signal });
+    },
     send: (frame) => (ready ? sendFrame(frame) : false),
   });
   const browserEgress = createBrowserEgressHost({
@@ -354,7 +361,10 @@ export async function openDeviceLink(options) {
     try {
       ws = new WebSocket(url.href, {
         ...(ca !== undefined ? { ca } : {}),
-        headers: { [LIVE_EXTENSIONS_HEADER_WIRE]: liveExtHeader, 'X-PiBot-Browser-Egress': '1' },
+        headers: {
+          [LIVE_EXTENSIONS_HEADER_WIRE]: liveExtHeader, 'X-PiBot-Browser-Egress': '1',
+          ...(phoneApps ? { 'X-PiBot-Phone-Apps': PHONE_APP_PROTOCOL } : {}),
+        },
         maxPayload: MAX_RELAY_FRAME_BYTES,
         perMessageDeflate: false,
         followRedirects: false,

@@ -505,6 +505,7 @@ details[open] > .ca-advanced-summary::before { transform: rotate(45deg); }
 }
 .ca-menu-item { flex-shrink: 0; justify-content: flex-start; text-align: start; color: var(--ink-primary); font-size: var(--text-md); }
 .ca-menu-item.is-danger { color: var(--state-danger-ink); }
+.ca-taxi-summary { white-space: pre-wrap; unicode-bidi: plaintext; }
 .ca-qr-box { display: grid; place-items: center; width: 100%; }
 .ca-qr-frame { width: min(240px, 100%); aspect-ratio: 1; display: grid; place-items: center; }
 .ca-qr-frame svg, .ca-qr-svg { display: block; width: 100%; height: 100%; }

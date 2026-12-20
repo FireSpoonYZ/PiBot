@@ -34,6 +34,7 @@ function getInitialTheme(): ThemeMode {
 function pathToTab(pathname: string): CenterAdminTab {
   if (pathname.startsWith('/devices')) return 'devices';
   if (pathname.startsWith('/capabilities')) return 'capabilities';
+  if (pathname.startsWith('/connectors')) return 'connectors';
   if (pathname.startsWith('/google')) return 'google';
   if (pathname.startsWith('/vault')) return 'vault';
   if (pathname.startsWith('/webhooks') || pathname.startsWith('/ops')) return 'webhooks';
@@ -514,6 +515,7 @@ export default function App() {
           <Route path="/providers" element={readyElement} />
           <Route path="/devices" element={readyElement} />
           <Route path="/capabilities" element={readyElement} />
+          <Route path="/connectors" element={readyElement} />
           <Route path="/google" element={readyElement} />
           <Route path="/google/*" element={<Navigate to="/google" replace />} />
           <Route path="/vault" element={readyElement} />

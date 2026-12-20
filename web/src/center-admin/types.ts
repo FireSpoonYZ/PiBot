@@ -136,7 +136,30 @@ export interface CenterTransport {
   ): Promise<T>;
 }
 
-export type CenterAdminTab = 'providers' | 'devices' | 'capabilities' | 'google' | 'vault' | 'webhooks' | 'files' | 'releases';
+export type CenterAdminTab = 'providers' | 'devices' | 'capabilities' | 'connectors' | 'google' | 'vault' | 'webhooks' | 'files' | 'releases';
+
+export interface AmapStatus {
+  revision: number | null;
+  configured: boolean;
+  mapEnabled: boolean;
+  taxiEnabled: boolean;
+}
+
+export interface TaxiDecision {
+  pending: { id: string; action: 'create' | 'cancel' | 'confirmCancel'; summary: string; expiresAt: number } | null;
+  status?: 'submitted' | 'rejected' | 'confirmCancel' | 'unknown' | 'failed';
+}
+
+export interface MijiaStatus {
+  revision: number | null;
+  state: 'unavailable' | 'disconnected' | 'pending' | 'connected' | 'expired';
+  linked?: boolean;
+  qr?: string;
+  homeId: string;
+  deviceIds: string[];
+  homes: { id: string; name: string }[];
+  devices: { id: string; homeId: string; name: string; room: string; model: string; online: boolean | null }[];
+}
 
 export interface CenterAdminPanelProps {
   transport: CenterTransport;

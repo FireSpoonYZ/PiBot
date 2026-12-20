@@ -59,12 +59,6 @@
   color: var(--ink-secondary);
 }
 
-/* bot-profile: topbar spacer keeps title centered when back is hidden (forced primary create). */
-.bot-profile-topbar-spacer {
-  width: var(--tap-min);
-  flex-shrink: 0;
-}
-
 .bot-create-screen .grok-subpage-topbar {
   grid-template-columns: minmax(var(--tap-min), 1fr) minmax(0, auto) minmax(max-content, 1fr);
 }
