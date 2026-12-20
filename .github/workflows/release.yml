@@ -32,6 +32,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       sha: ${{ steps.version.outputs.sha }}
       source_ref: ${{ steps.version.outputs.source_ref }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
       candidate_run: ${{ steps.version.outputs.candidate_run }}
     steps:
       - uses: actions/checkout@v7
@@ -47,7 +48,7 @@ jobs:
           CANDIDATE: ${{ inputs.candidate || false }}
         run: |
           set -euo pipefail
-          [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a release tag"; exit 1; }
+          [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Expected a release tag"; exit 1; }
           if [ "$CANDIDATE" = true ]; then
             SOURCE_REF="$GITHUB_SHA"
           else
@@ -56,11 +57,18 @@ jobs:
           git checkout --detach "$SOURCE_REF"
           SOURCE_COMMIT=$(git rev-parse HEAD)
           VERSION="${REQUESTED_TAG#v}"
+          PRERELEASE=false
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE=true; fi
           node scripts/release-check.mjs --tag "$REQUESTED_TAG"
-          git merge-base --is-ancestor "$SOURCE_COMMIT" origin/master
+          if [ "$PRERELEASE" = true ]; then
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/develop || git merge-base --is-ancestor "$SOURCE_COMMIT" origin/master
+          else
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/master
+          fi
           echo "tag=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
           echo "sha=$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
           echo "source_ref=$SOURCE_REF" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             echo "Version already released; published versions are immutable."
             exit 1
@@ -240,11 +248,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pibot-center"
           DIGEST=$(node -p "JSON.parse(require('fs').readFileSync('release-out/center-image.json')).digest")
-          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE@$DIGEST"
+          if [ "$PRERELEASE" = true ]; then
+            docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+            RELEASE_FLAGS=(--prerelease)
+          else
+            docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE@$DIGEST"
+            RELEASE_FLAGS=(--latest)
+          fi
           if [ -z "${MACOS_SKIPPED:-}" ]; then
             MACOS_LINE='- macOS（Apple Silicon，macOS 13.5+，实验性）：下载 macos-arm64.dmg；未经 Apple 公证，首次打开需在“系统设置 › 隐私与安全性”中选择“仍要打开”'
           else
@@ -270,4 +285,4 @@ jobs:
           Source: $SOURCE_COMMIT
           EOF
           gh release create "v$VERSION" release-out/* --target "$SOURCE_COMMIT" \
-            --title "PiBot v$VERSION" --notes-file release-notes.md --generate-notes --verify-tag --latest
+            --title "PiBot v$VERSION" --notes-file release-notes.md --generate-notes --verify-tag "${RELEASE_FLAGS[@]}"
