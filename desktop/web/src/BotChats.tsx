@@ -6778,7 +6778,7 @@ export function BotChats({
   const listDeviceId = currentDeviceId || (identity?.kind === 'local' ? identity.targetDeviceId
     : listProfile?.kind === 'relay' ? listProfile.deviceId : '');
   const botGroups = useBotGroups(
-    profileReady ? profileKey : null, boardBots, listDeviceId, groupItems, legacyPins, chatWorkspaceActive,
+    profileReady && profileKey ? profileKey : null, boardBots, listDeviceId, groupItems, legacyPins, chatWorkspaceActive,
   );
   const { forgetChat, error: listStorageError } = botGroups;
 
@@ -6981,7 +6981,7 @@ export function BotChats({
     ? botChatKey(selectedBot)
     : null;
   const { unread, unreadAfter, points, confirmed, markViewed, markRoomHistoryViewed: onRoomHistoryViewed, onDmRows } = useConversationUnread(
-    profileReady && profileKey ? profileKey : null, unreadRows, online ? api : undefined, legacyPins,
+    profileReady && profileKey ? profileKey : null, unreadRows, online ? api : undefined, legacyPins, botGroups,
   );
   useEffect(() => {
     for (const bot of bots) {

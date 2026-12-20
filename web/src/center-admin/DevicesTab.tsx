@@ -1761,10 +1761,10 @@ export function DevicesTab({
           open
           title={syncDevice.readingSyncEnabled ? t('关闭个人已读同步？', 'Disable personal read sync?') : t('开启个人已读同步？', 'Enable personal read sync?')}
           description={syncDevice.readingSyncEnabled
-            ? t(`「${syncDevice.name}」将停止共享已读进度和置顶顺序。如果这是最后一台设备，中心将清空本组的同步记录。`,
-              `“${syncDevice.name}” will stop sharing read progress and pin order. If it is the last device, the center will clear this group’s sync data.`)
-            : t(`仅为你本人使用的设备开启。「${syncDevice.name}」（${syncDevice.deviceId}）将与本中心已开启同步的其他设备共享已读进度和置顶顺序。此功能不传输消息正文。`,
-              `Only enable this for your own devices. “${syncDevice.name}” (${syncDevice.deviceId}) will share read progress and pin order with other devices in this center’s sync group. This feature does not send message content.`)}
+            ? t(`「${syncDevice.name}」将停止共享已读进度、Bot 分组及名称和旧版置顶顺序。如果这是最后一台设备，中心将清空本组的同步记录。`,
+              `“${syncDevice.name}” will stop sharing read progress, Bot groups and names, and legacy pin order. If it is the last device, the center will clear this group’s sync data.`)
+            : t(`仅为你本人使用的设备开启。「${syncDevice.name}」（${syncDevice.deviceId}）将与本中心已开启同步的其他设备共享已读进度、Bot 分组及名称和旧版置顶顺序。此功能不传输消息正文、草稿或附件。`,
+              `Only enable this for your own devices. “${syncDevice.name}” (${syncDevice.deviceId}) will share read progress, Bot groups and names, and legacy pin order with other devices in this center’s sync group. This feature does not send message content, drafts, or attachments.`)}
           confirmLabel={syncDevice.readingSyncEnabled ? t('关闭同步', 'Disable sync') : t('开启同步', 'Enable sync')}
           busy={readingSyncBusy}
           onCancel={() => setActiveModal(null)}

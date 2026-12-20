@@ -14,6 +14,7 @@ import {
   CENTER_TASKS_CHANGED_EVENT,
   normalizeTaskChangesResult,
 } from '../center-contract/host-events.js';
+import { isValidReadingBotGroups } from '../center-contract/reading-sync.js';
 import { createHash } from 'node:crypto';
 import { assertId } from './message-protocol.js';
 import { assertPendingBusinessKey, assertUuid } from './pending-store.js';
@@ -930,10 +931,10 @@ export function openDesktopClient(options) {
 
   function syncReading(params, signal) {
     if (!isBoundCenterRelay()) throw brokerError('NOT_CONNECTED', 'not-sent', 'reading sync requires the active Center relay');
-    rejectUnknownFields(params, new Set(['groupId', 'keys', 'updates', 'pins']), 'reading sync');
+    rejectUnknownFields(params, new Set(['groupId', 'keys', 'updates', 'pins', 'botGroups']), 'reading sync');
     const validKey = key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key);
     const validKeys = (keys, limit) => Array.isArray(keys) && keys.length <= limit && keys.every(validKey);
-    const { keys, groupId, updates, pins } = params;
+    const { keys, groupId, updates, pins, botGroups } = params;
     if (!validKeys(keys, 256) || (groupId !== undefined &&
         (typeof groupId !== 'string' || !groupId || groupId.length > 128))) throw invalid('invalid reading query');
     if (updates !== undefined) {
@@ -949,6 +950,7 @@ export function openDesktopClient(options) {
           !validKeys(pins.keys, 128) || new Set(pins.keys).size !== pins.keys.length) throw invalid('invalid pin order');
       rejectUnknownFields(pins, new Set(['revision', 'keys']), 'reading pins');
     }
+    if (botGroups !== undefined && !isValidReadingBotGroups(botGroups)) throw invalid('invalid bot groups');
     return runCenterAction(client => client.syncReading(params, signal));
   }
 

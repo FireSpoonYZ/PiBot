@@ -1,3 +1,5 @@
+import { isValidSyncedBotGroups, type SyncedBotGroups } from '../../../center-contract/reading-sync.js';
+
 /** A host entry number has meaning only on its own history branch, after the same reset.
  * A room's local database sequence is never comparable between replicas. */
 export interface ReplyCursor {
@@ -59,6 +61,8 @@ export class ReadingState {
   readonly pending = new Map<string, number>();
   groupId = '';
   pinBase: string[] | null = null;
+  groupBase: SyncedBotGroups | null = null;
+  groupsDirty = false;
   private readonly storageKey: string;
 
   constructor(namespace: string) {
@@ -86,6 +90,10 @@ export class ReadingState {
         if (Array.isArray(saved.pinBase) && saved.pinBase.every((k: unknown) => typeof k === 'string')) {
           this.pinBase = saved.pinBase;
         }
+        if (isValidSyncedBotGroups(saved.groupBase)) {
+          this.groupBase = { groups: saved.groupBase.groups, previous: saved.groupBase.previous };
+          this.groupsDirty = saved.groupsDirty === true;
+        }
         for (const [stream, position] of saved.pending) {
           if (typeof stream === 'string' && Number.isSafeInteger(position) && position > 0) this.pending.set(stream, position);
         }
@@ -99,8 +107,17 @@ export class ReadingState {
       localStorage.setItem(this.storageKey, JSON.stringify({
         markers: [...this.markers.values()], groupId: this.groupId,
         pending: [...this.pending], pinBase: this.pinBase,
+        groupBase: this.groupBase, groupsDirty: this.groupsDirty,
       }));
     } catch { /* The in-memory state still handles the current session. */ }
+  }
+
+  resetGroup(groupId = '') {
+    this.groupId = groupId;
+    this.pending.clear();
+    this.pinBase = null;
+    this.groupBase = null;
+    this.groupsDirty = false;
   }
 
   baseline(points: Iterable<ReadPoint>) {

@@ -197,7 +197,14 @@ test('center-connected bot_directory excludes internal relay client, keeps offli
     const key = 'f'.repeat(64);
     const acknowledged = await sync({ groupId, keys: [key], updates: [{ key, position: 42 }] });
     assert.equal(acknowledged.positions[key], 42);
+    const botGroups = {
+      revision: 0,
+      groups: [{ id: 'custom-1', name: 'Work', keys: ['bot:d:b'] }, { id: 'ungrouped', name: '', keys: [] }, { id: 'inactive', name: '', keys: [] }],
+      previous: {},
+    };
+    assert.equal((await sync({ groupId, keys: [], botGroups })).botGroups.revision, 1);
     await assert.rejects(sync({ groupId, keys: [], text: 'not a cursor' }), { code: 'INVALID_ARGUMENT' });
+    await assert.rejects(sync({ groupId, keys: [], botGroups: { ...botGroups, extra: 1 } }), { code: 'INVALID_ARGUMENT' });
 
     // Confirm raw relay devices-list includes center's internal relay client.
     const rawRelayDevices = await desktop.request('devices', { limit: 200 });

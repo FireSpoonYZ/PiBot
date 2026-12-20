@@ -36,18 +36,21 @@ test('pin edits preserve unseen devices and do not undo unrelated concurrent cha
   assert.deepEqual(mergePinOrder(['x', 'b'], ['a', 'b'], ['a', 'c']), ['x', 'c']);
 });
 
-function session(t, points, state) {
+function session(t, points, state, groups) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
   t.mock.method(performance, 'now', () => Date.now());
   globalThis.document = new EventTarget();
   globalThis.window = new EventTarget();
   const view = {
-    points, pins: [], reads: [],
-    onRead(point) { this.reads.push(point); },
-    applyPins(keys) { this.pins = keys; },
+    points, pins: [], reads: [], groups,
+    onRead(point) { view.reads.push(point); },
+    applyPins(keys) { view.pins = keys; },
   };
   let request = Promise.withResolvers();
-  const sync = startReadingSync(state, () => view, input => new Promise(resolve => {
+  const sync = startReadingSync(state, () => ({
+    ...view,
+    groups: view.groups && { ...view.groups },
+  }), input => new Promise(resolve => {
     request.resolve({ input, resolve });
   }));
   t.after(() => {
@@ -162,4 +165,157 @@ test('a large directory rotates bounded pages and a second pin edit survives its
   await setImmediate();
   assert.equal(view.reads.length, 1);
   assert.deepEqual(view.pins, []);
+});
+
+const groupsOf = (custom = [], ungrouped = [], inactive = [], previous = {}) => ({
+  groups: [...custom, { id: 'ungrouped', name: '', keys: ungrouped }, { id: 'inactive', name: '', keys: inactive }],
+  previous,
+});
+const withGroups = (revision, data) => ({ ...response, botGroups: { revision, ...data } });
+
+async function startGroupSync(t, initial, remote, { state = new ReadingState(''), points = new Map() } = {}) {
+  const groups = {
+    scope: 'test', editSeq: 0, current: initial, applied: [],
+    apply(next) { groups.applied.push(next); groups.current = next; },
+    edit(next) { groups.current = next; groups.editSeq += 1; },
+  };
+  const run = session(t, points, state, groups);
+  (await run.next()).resolve(remote ? withGroups(remote.revision, remote) : response);
+  return { ...run, state, groups };
+}
+
+test('old Center and oversized local groups skip group sync without blocking read receipts', async t => {
+  const state = new ReadingState('');
+  const first = primary(7);
+  state.groupId = response.groupId;
+  state.confirm(first, true);
+  const points = new Map([[first.key, first]]);
+  const local = groupsOf([{ id: 'custom-1', name: 'Work', keys: ['bot:desk:a'] }]);
+  const { next, groups } = await startGroupSync(t, local, null, { state, points });
+
+  const oldCenter = await next();
+  assert.equal('botGroups' in oldCenter.input, false);
+  assert.deepEqual(oldCenter.input.updates?.map(u => u.position), [7]);
+  // Center starts returning botGroups while local exceeds the 256-group wire limit.
+  const remote = groupsOf([{ id: 'custom-1', name: 'Remote', keys: ['bot:desk:a'] }]);
+  groups.current = groupsOf(Array.from({ length: 255 }, (_, i) => ({ id: `custom-${i + 1}`, name: `G${i + 1}`, keys: [] })));
+  const newer = primary(9);
+  points.set(newer.key, newer);
+  state.confirm(newer, true);
+  oldCenter.resolve({ ...withGroups(1, remote), positions: { [oldCenter.input.updates[0].key]: 7 } });
+  await setImmediate();
+
+  const oversized = await next(550);
+  assert.equal(oversized.input.botGroups, undefined);
+  assert.deepEqual(oversized.input.updates?.map(u => u.position), [9]);
+  oversized.resolve({ ...withGroups(1, remote), positions: { [oversized.input.updates[0].key]: 9 } });
+  await setImmediate();
+  assert.equal(state.pending.size, 0);
+  assert.equal(state.groupBase, null);
+  assert.deepEqual(groups.applied, []);
+});
+
+test('bot groups adopt remote on empty client, stay quiet on routine reorder, and apply remote updates', async t => {
+  const remote = groupsOf([{ id: 'custom-1', name: 'Work', keys: ['bot:desk:a'] }], ['bot:phone:b', 'bot:phone:c']);
+  const { next, state, groups } = await startGroupSync(t, groupsOf(), { revision: 1, ...remote });
+
+  const adopt = await next();
+  assert.equal(adopt.input.botGroups, undefined);
+  adopt.resolve(withGroups(1, remote));
+  await setImmediate();
+  assert.deepEqual(groups.applied, [remote]);
+  assert.deepEqual(state.groupBase, remote);
+
+  // Local autoRise reorders ungrouped without bumping editSeq or groupsDirty.
+  groups.current = groupsOf([{ id: 'custom-1', name: 'Work', keys: ['bot:desk:a'] }], ['bot:phone:c', 'bot:phone:b']);
+  const quiet = await next(1200);
+  assert.equal(quiet.input.botGroups, undefined);
+  quiet.resolve(withGroups(1, remote));
+  await setImmediate();
+  assert.equal(groups.applied.length, 1);
+
+  const updated = groupsOf([{ id: 'custom-2', name: 'Ops', keys: ['bot:phone:b'] }], ['bot:desk:a', 'bot:phone:c']);
+  const pull = await next(1200);
+  assert.equal(pull.input.botGroups, undefined);
+  pull.resolve(withGroups(2, updated));
+  await setImmediate();
+  assert.deepEqual(groups.applied, [remote, updated]);
+  assert.deepEqual(state.groupBase, updated);
+});
+
+test('bot groups push initial layout, persist offline edits, replay CAS and in-flight edits, and clear on revocation', async t => {
+  const store = new Map();
+  t.mock.getter(globalThis, 'localStorage', () => ({
+    getItem: key => store.get(key) ?? null,
+    setItem: (key, value) => { store.set(key, String(value)); },
+  }));
+  const initial = groupsOf([{ id: 'custom-1', name: 'Work', keys: ['bot:desk:a'] }], ['bot:desk:b']);
+  const { next, sync, state, groups } = await startGroupSync(
+    t, initial, { revision: 0, ...groupsOf() }, { state: new ReadingState('acct') },
+  );
+
+  // Fresh Center accepts existing local layout without redundant apply.
+  const push = await next();
+  assert.deepEqual(push.input.botGroups, { revision: 0, ...initial });
+  push.resolve(withGroups(1, initial));
+  await setImmediate();
+  assert.deepEqual(groups.applied, []);
+  assert.deepEqual(state.groupBase, initial);
+
+  // Persist pending offline edit across restart, then hit a CAS conflict at rev 2.
+  const offlineEdit = groupsOf(
+    [{ id: 'custom-1', name: 'Proj', keys: ['bot:desk:a'] }],
+    [], ['bot:desk:b'], { 'bot:desk:b': { id: 'ungrouped', index: 0 } },
+  );
+  state.groupsDirty = true;
+  state.save();
+  const reloaded = new ReadingState('acct');
+  assert.deepEqual(reloaded.groupBase, initial);
+  assert.equal(reloaded.groupsDirty, true);
+
+  groups.current = offlineEdit;
+  const remoteConcurrent = groupsOf([
+    { id: 'custom-1', name: 'Work', keys: ['bot:desk:a'] },
+    { id: 'custom-2', name: 'Ops', keys: ['bot:phone:c'] },
+  ], ['bot:desk:b']);
+  const conflict = await next(1200);
+  assert.deepEqual(conflict.input.botGroups, { revision: 1, ...offlineEdit });
+  conflict.resolve(withGroups(2, remoteConcurrent));
+  await setImmediate();
+  assert.equal(state.groupsDirty, true);
+  assert.deepEqual(state.groupBase, initial);
+
+  // Replay merged rev 2 while deleting Proj in flight, then verify Ops survives on rev 4.
+  const replay = await next(550);
+  assert.equal(replay.input.botGroups?.revision, 2);
+  assert.deepEqual(replay.input.botGroups?.groups.map(g => g.name), ['Proj', 'Ops', '', '']);
+  const mergedRev3 = { groups: replay.input.botGroups.groups, previous: replay.input.botGroups.previous };
+  groups.edit(groupsOf([], ['bot:desk:a'], ['bot:desk:b'], { 'bot:desk:b': { id: 'ungrouped', index: 0 } }));
+  replay.resolve(withGroups(3, mergedRev3));
+  await setImmediate();
+  assert.deepEqual(state.groupBase, offlineEdit);
+  assert.equal(state.groupsDirty, true);
+
+  const followUp = await next(550);
+  assert.equal(followUp.input.botGroups?.revision, 3);
+  assert.deepEqual(followUp.input.botGroups?.groups, [
+    { id: 'custom-2', name: 'Ops', keys: ['bot:phone:c'] },
+    { id: 'ungrouped', name: '', keys: ['bot:desk:a'] },
+    { id: 'inactive', name: '', keys: ['bot:desk:b'] },
+  ]);
+  const rev4 = { groups: followUp.input.botGroups.groups, previous: followUp.input.botGroups.previous };
+  followUp.resolve(withGroups(4, rev4));
+  await setImmediate();
+  assert.equal(state.groupsDirty, false);
+  assert.deepEqual(state.groupBase, rev4);
+  assert.deepEqual(groups.current, rev4);
+
+  // Revocation clears sync metadata while leaving local groups untouched.
+  sync.flush();
+  (await next(550)).resolve({ enabled: false });
+  await setImmediate();
+  assert.equal(state.groupId, '');
+  assert.equal(state.groupBase, null);
+  assert.equal(state.groupsDirty, false);
+  assert.deepEqual(groups.current, rev4);
 });

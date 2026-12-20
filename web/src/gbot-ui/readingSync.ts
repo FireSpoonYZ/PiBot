@@ -1,11 +1,21 @@
-import type { ReadingPins, ReadingSyncRequest, ReadingSyncResponse } from '../../../host-core/desktop-client.js';
+import { isValidReadingBotGroups, isValidSyncedBotGroups, type ReadingBotGroups } from '../../../center-contract/reading-sync.js';
+import type { ReadingPins, ReadingSyncRequest, ReadingSyncResponse, SyncedBotGroups } from '../../../host-core/desktop-client.js';
+import { mergeSyncedGroups, sameSyncedGroups } from './botGroupSync.ts';
 import { type ReadPoint, ReadingState, samePoint } from './readingState.ts';
+
+interface GroupSnapshot {
+  scope: string;
+  editSeq: number;
+  current: SyncedBotGroups;
+  apply(synced: SyncedBotGroups): void;
+}
 
 interface Snapshot {
   points: Map<string, ReadPoint>;
   pins: string[];
   applyPins(keys: string[]): void;
   onRead(point: ReadPoint): void;
+  groups?: GroupSnapshot;
 }
 
 const equal = (a: string[], b: string[]) => a.length === b.length && a.every((key, i) => key === b[i]);
@@ -31,6 +41,8 @@ function validPins(pins: ReadingPins): boolean {
     pins.keys.length <= 128 && new Set(pins.keys).size === pins.keys.length && pins.keys.every(key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key));
 }
 
+const syncedOf = ({ groups, previous }: ReadingBotGroups): SyncedBotGroups => ({ groups, previous });
+
 /** Poll only while visible. A missing/old Center never blocks local reads. */
 export function startReadingSync(
   state: ReadingState,
@@ -43,6 +55,7 @@ export function startReadingSync(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   let remotePins: ReadingPins | undefined;
+  let remoteGroups: ReadingBotGroups | undefined;
   let nextOffset = 0;
   let nextRequestAt = 0;
   const hashes = new Map<string, string>();
@@ -63,18 +76,14 @@ export function startReadingSync(
       if (disposed) return;
       if (initial.enabled === false) {
         if (state.groupId) {
-          state.groupId = '';
-          state.pending.clear();
-          state.pinBase = null;
+          state.resetGroup();
           state.save();
         }
         return;
       }
       if (!initial.enabled || !initial.groupId || !validPins(initial.pins)) throw Error('Reading sync unavailable');
       if (initial.groupId !== state.groupId) {
-        state.pending.clear();
-        state.pinBase = null;
-        state.groupId = initial.groupId;
+        state.resetGroup(initial.groupId);
         // Only receipts made during this successful handshake belong to the new group.
         if (beforeJoin) {
           for (const [key, marker] of state.markers) {
@@ -86,8 +95,9 @@ export function startReadingSync(
         state.save();
       }
       remotePins = initial.pins;
+      remoteGroups = isValidReadingBotGroups(initial.botGroups) ? initial.botGroups : undefined;
     }
-    const { points, pins } = snapshot();
+    const { points, pins, groups } = snapshot();
     const groupId = state.groupId;
     const ids = new Map<string, string>();
     const queries = new Map<string, ReadPoint>();
@@ -108,11 +118,19 @@ export function startReadingSync(
     const updates = await Promise.all(changes.map(async ([stream, position]) => ({ key: await hash(stream), position })));
     if (disposed || document.hidden) return;
     const sendPins = proposed.length <= 128 && !equal(proposed, remotePins.keys);
+    const remoteGroupValue = remoteGroups ? syncedOf(remoteGroups) : undefined;
+    const proposedGroups = remoteGroupValue && groups && (!state.groupBase || state.groupsDirty)
+      ? mergeSyncedGroups(remoteGroupValue, state.groupBase, groups.current) : undefined;
+    const groupsValid = !proposedGroups || isValidSyncedBotGroups(proposedGroups);
+    const sendGroups = Boolean(
+      proposedGroups && remoteGroupValue && groupsValid && !sameSyncedGroups(proposedGroups, remoteGroupValue),
+    );
     nextRequestAt = performance.now() + 550;
     const result = await exchange({
       groupId, keys: [...queries.keys()],
       ...(updates.length ? { updates } : {}),
       ...(sendPins ? { pins: { revision: remotePins.revision, keys: proposed } } : {}),
+      ...(sendGroups ? { botGroups: { revision: remoteGroups!.revision, ...proposedGroups! } } : {}),
     });
     if (disposed) return;
     if (result.enabled !== false && (!result.enabled || !result.groupId || !validPins(result.pins))) {
@@ -120,15 +138,15 @@ export function startReadingSync(
     }
     if (!result.enabled || result.groupId !== groupId) {
       remotePins = undefined;
+      remoteGroups = undefined;
       hashes.clear();
-      state.pending.clear();
-      state.groupId = '';
-      state.pinBase = null;
+      state.resetGroup();
       state.save();
       dirty = result.enabled;
       return;
     }
     remotePins = result.pins;
+    remoteGroups = isValidReadingBotGroups(result.botGroups) ? result.botGroups : undefined;
     nextOffset = nextOffset + page.length < candidates.length ? nextOffset + page.length : 0;
     const live = snapshot();
     let changed = false;
@@ -170,6 +188,33 @@ export function startReadingSync(
       state.pinBase = pins;
       changed = true;
       dirty = true;
+    }
+    if (remoteGroups && groups && groupsValid) {
+      const remoteValue = syncedOf(remoteGroups);
+      if (!remoteGroupValue || (sendGroups && !sameSyncedGroups(proposedGroups!, remoteValue))) {
+        dirty = true; // Newly enabled or concurrent edit: replay on top of its revision next pass.
+      } else if (live.groups && live.groups.scope === groups.scope && live.groups.editSeq === groups.editSeq) {
+        if (!state.groupBase || !sameSyncedGroups(state.groupBase, remoteValue)) {
+          if (!sameSyncedGroups(groups.current, remoteValue)) live.groups.apply(remoteValue);
+          state.groupBase = remoteValue;
+          changed = true;
+        }
+        if (state.groupsDirty) {
+          state.groupsDirty = false;
+          changed = true;
+        }
+      } else if (live.groups && live.groups.scope === groups.scope) {
+        // An explicit edit landed while this request was in flight.
+        if (sendGroups || (!state.groupBase && sameSyncedGroups(groups.current, remoteValue))) {
+          state.groupBase = groups.current;
+          changed = true;
+        }
+        if (state.groupBase && !state.groupsDirty) {
+          state.groupsDirty = true;
+          changed = true;
+        }
+        dirty = true;
+      }
     }
     if (changed) state.save();
     if (candidates.length > 256 || state.pending.size > 0) dirty = true;

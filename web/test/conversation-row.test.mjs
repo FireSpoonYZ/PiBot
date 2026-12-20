@@ -78,7 +78,11 @@ test('grouped list and chat header exclude the local primary and archives, not a
   t.mock.getter(globalThis, 'localStorage', () => storage);
   function Probe() {
     const model = useBotGroups('test|relay', bots, 'desk', rooms, { pinnedKeys: ['bot:desk:main'] }, true);
-    assert.deepEqual(model.layout.groups[0].keys, ['bot:phone:main']);
+    // Keep the local primary's synced slot intact for other devices while hiding it locally.
+    assert.deepEqual(model.layout.groups[0].keys, ['bot:desk:main', 'bot:phone:main']);
+    assert.equal(model.groupFor('bot:desk:main'), undefined);
+    assert.equal(model.groupFor('bot:phone:main')?.id, 'custom-1');
+    assert.equal(model.groupFor('bot:desk:old'), undefined);
     return createElement('div', null,
       createElement(BotGroupList, {
         model, bots, rooms, active: true, searching: false, unread: new Set(),
@@ -91,6 +95,7 @@ test('grouped list and chat header exclude the local primary and archives, not a
   assert.deepEqual([...html.matchAll(/data-sort-key="([^"]+)"/g)].map(match => match[1]), ['bot:phone:main']);
   assert.equal(html.match(/class="bot-group-trigger"/g)?.length, 1);
   assert.match(html, /class="bot-group-name">Work</);
+  assert.match(html, /class="bot-group-count">1</);
   assert.match(html, /data-flip-key="room:team">Team/);
   assert.doesNotMatch(html, />Local<|>Archive</);
 });

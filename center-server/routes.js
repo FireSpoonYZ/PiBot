@@ -31,6 +31,7 @@ import {
   BOT_AVATAR_EYE_STYLES,
   BOT_AVATAR_MOUTH_STYLES,
 } from '../center-contract/operations/bots.js';
+import { isValidReadingBotGroups } from '../center-contract/reading-sync.js';
 
 const HOST_EVENT_CAPABILITIES = JSON.stringify({ protocol: CENTER_HOST_EVENTS_PROTOCOL, events: [...CENTER_HOST_ADVERTISED_EVENTS] });
 // Explicit whitelist of SSE event names permitted on /api/host/events.
@@ -99,6 +100,7 @@ const readingSyncSchema = {
         keys: { type: 'array', maxItems: 128, uniqueItems: true, items: readingKey },
       },
     },
+    botGroups: { type: 'object' },
   },
 };
 const providerSchema = {
@@ -1193,10 +1195,13 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   });
   app.post('/api/host/reading-sync', {
     onRequest: authenticate,
-    bodyLimit: 64 * 1024,
+    bodyLimit: 256 * 1024,
     config: { rateLimit: { hook: 'preHandler', max: 120, timeWindow: '1 minute', keyGenerator: req => req.centerDevice.deviceId } },
   }, (req, reply) => {
     const body = validate(readingSyncSchema, req.body);
+    if (body.botGroups !== undefined && !isValidReadingBotGroups(body.botGroups)) {
+      fail('VALIDATION_FAILED', 'Invalid input');
+    }
     // Credentials may have changed while the request body was in flight.
     const { deviceId, token } = req.centerDevice;
     const device = bridge.registry.authenticate(deviceId, token);

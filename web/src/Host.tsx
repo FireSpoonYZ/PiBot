@@ -2351,7 +2351,7 @@ export function HostPage({
   ], [allBotItems, roomConversations]);
   const { unread: unreadConversationKeys, unreadAfter, confirmed, points, markViewed, markRoomHistoryViewed, onDmRows } = useConversationUnread(
     unreadNamespace, unreadRows,
-    active && remoteConnected && centerConn.ready && confirmedCenter ? remoteClientRef.current?.api : undefined, legacyPins,
+    active && remoteConnected && centerConn.ready && confirmedCenter ? remoteClientRef.current?.api : undefined, legacyPins, botGroups,
   );
 
   const openScopeConversation = (item: ScopeConversation, initialSettingsOpen = false) => {
@@ -6534,7 +6534,9 @@ export function HostPage({
     const q = searchQuery.trim().toLowerCase();
     const matches = (value?: string) => value?.toLowerCase().includes(q);
     const matchingGroups = new Set(q ? botGroups.layout.groups
-      .filter(group => matches(botGroups.nameOf(group))).flatMap(group => group.keys) : []);
+      .filter(group => matches(botGroups.nameOf(group)))
+      .flatMap(group => group.keys)
+      .filter(key => botGroups.bots.has(key)) : []);
     const matchesBot = (item: UnifiedBotItem) => !q || matches(item.role) || matches(item.hostLabel) ||
       matches(item.lastPreview) || matches(item.description) || matchingGroups.has(botChatKey(item));
     return {
@@ -6542,7 +6544,7 @@ export function HostPage({
       visibleBots: hubFilter === 'rooms' ? [] : listBotItems.filter(matchesBot),
       visibleRooms: hubFilter === 'bots' ? [] : roomConversations.filter(room => !q || matches(room.title) || matches(room.lastPreview)),
     };
-  }, [primaryBot, listBotItems, roomConversations, searchQuery, hubFilter, botGroups.layout, t]);
+  }, [primaryBot, listBotItems, roomConversations, searchQuery, hubFilter, botGroups.layout, botGroups.bots, t]);
   // ---
   // @lane-hooks:chat
   useEffect(() => {

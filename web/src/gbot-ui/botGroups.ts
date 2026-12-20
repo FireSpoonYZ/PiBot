@@ -1,4 +1,6 @@
-/** Local presentation only. Nothing here changes a Host bot, a room or a read receipt. */
+import { BOT_GROUP_ID_RE } from '../../../center-contract/reading-sync.js';
+
+/** Bot group layout. Nothing here changes a Host bot, a room or a read receipt. */
 export const UNGROUPED = 'ungrouped';
 export const INACTIVE = 'inactive';
 
@@ -38,6 +40,16 @@ export const groupOf = (layout: BotLayout, key: string) => layout.groups.find(gr
 export const canGroup = (bot: GroupBot, localDeviceId: string) =>
   !bot.archivedAt && !(bot.isPrimary && bot.deviceId === localDeviceId);
 
+export function newCustomGroupId(taken: ReadonlySet<string>): string {
+  const bytes = new Uint8Array(6);
+  let id = '';
+  do {
+    crypto.getRandomValues(bytes);
+    id = 'custom-g' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  } while (taken.has(id));
+  return id;
+}
+
 export function groupNameTaken(layout: BotLayout, name: string, exceptId?: string): boolean {
   // Reserve both translations even when the current UI only displays one of them.
   const lower = name.trim().toLowerCase();
@@ -73,7 +85,7 @@ export function parseLayout(raw: string): BotLayout {
     throw Error('Invalid conversation layout');
   }
   for (const group of value.groups) {
-    if (typeof group?.id !== 'string' || !/^(?:custom-\d+|ungrouped|inactive)$/.test(group.id) || ids.has(group.id) ||
+    if (typeof group?.id !== 'string' || !BOT_GROUP_ID_RE.test(group.id) || ids.has(group.id) ||
         typeof group.name !== 'string' || typeof group.collapsed !== 'boolean' ||
         !Array.isArray(group.keys) || !group.keys.every((key: unknown) => validKey(key, 'bot:'))) {
       throw Error('Invalid bot group');
@@ -107,14 +119,16 @@ export function reconcileLayout(
   const added: DirectoryTime[] = [];
   const changed = new Set<string>();
   const times = { ...layout.activity };
+  let baselined = false;
   for (const item of directory) {
     const { key, activity } = item;
     if (times[key] === undefined) added.push(item);
+    else if (times[key] < 0) baselined = true;
     else if (activity <= times[key]) continue;
     else changed.add(key);
     times[key] = activity;
   }
-  if (!added.length && !changed.size) return layout;
+  if (!added.length && !changed.size) return baselined ? { ...layout, activity: times } : layout;
 
   // Seed the initial order from existing pins; never copy group data into the pin protocol.
   const rank = new Map(legacyPins.map((key, index) => [key, index]));
@@ -180,9 +194,7 @@ export function editGroup(
 ): BotLayout {
   let groups = [...layout.groups];
   if (!id) {
-    let n = 1;
-    while (groups.some(group => group.id === 'custom-' + n)) n++;
-    id = 'custom-' + n;
+    id = newCustomGroupId(new Set(groups.map(group => group.id)));
     const last = groups.filter(isCustomGroup).at(-1);
     groups.splice(last ? groups.indexOf(last) + 1 : 0, 0, { id, name, collapsed: false, keys: [] });
   } else {

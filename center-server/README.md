@@ -31,12 +31,12 @@ Star 按完整 `provider/modelId` 保存在中心，供该中心的客户端和�
 
 ## 个人已读同步
 
-每个中心只有一个个人同步组，所有设备默认关闭。请在浏览器中**用所有者密码登录**，进入「设备」→ 目标设备的更多操作 →「开启个人已读同步」，核对名称和设备 ID 后确认。仅为本人使用的设备开启：组内设备可以共同读取和更新已读进度与置顶顺序，此功能不传输消息正文。升级前的登录会话和扫码登录的会话需要退出后用密码重新登录。旧服务端不显示此入口。
+每个中心只有一个个人同步组，所有设备默认关闭。请在浏览器中**用所有者密码登录**，进入「设备」→ 目标设备的更多操作 →「开启个人已读同步」，核对名称和设备 ID 后确认。仅为本人使用的设备开启：组内设备可以共同读取和更新已读进度、Bot 分组及名称与旧版置顶顺序，此功能不传输消息正文、草稿或附件。升级前的登录会话和扫码登录的会话需要退出后用密码重新登录。旧服务端不显示此入口。
 
 - 管理页用 `GET /api/devices?readingSync=1` 读取 `readingSyncEnabled` 和不透明的 `readingSyncCredentialVersion`，用 `PUT /api/devices/:deviceId/reading-sync` 提交 `{enabled, credentialVersion}`。仅密码登录的所有者会话可以操作，写入还需 `x-csrf-token`；设备管理权限、OAuth、Bot 和 MCP 均不授予此权限。重绑或中心重启后旧版本标签失效（409，需重新核对设备）。
-- 同一菜单可关闭同步。设备撤销或换绑不会继承授权；最后一台退出后，中心清空组内记录，下次启用时生成新的随机组 ID。组、成员、进度和置顶顺序保存在 `center.sqlite`，不写入 Bot 目录或配置快照。
-- Host 使用现有设备认证轮询 `POST /api/host/reading-sync`，请求 `{groupId?, keys, updates?: [{key, position}], pins?: {revision, keys}}`。仅接受列出的字段，所有 key 均为客户端计算的 64 位小写十六进制 SHA-256；`keys`、`updates` 各最多 256 项，`position` 为正安全整数，置顶最多 128 个不重复的 key。每次请求上限 64 KiB，每台设备每分钟最多 120 次；组内进度最多 65,536 个 key，超限整批回滚（413），不淘汰旧进度。
-- 设备认证失败返回 401，已认证但未入组只返回 `{enabled:false}`。入组后返回 `{enabled:true, groupId, positions, pins:{revision, keys}}`。首次省略 `groupId` 或 ID 不匹配时只读，返回当前组 ID、置顶列表以及 `keys` 中已有的进度。ID 匹配时同一 key 的进度只取最大值，响应还包含本次更新涉及的进度。置顶版本从 0 开始，提交版本与当前值相等时替换整个顺序并递增；版本冲突返回当前置顶，不覆盖、不影响进度合并。
+- 同一菜单可关闭同步。设备撤销或换绑不会继承授权；最后一台退出后，中心清空组内记录（含 Bot 分组），下次启用时生成新的随机组 ID。组、成员、进度、旧版置顶顺序和 Bot 分组保存在 `center.sqlite`，不写入 Bot 目录或配置快照；旧库启动时自动补齐 `bot_groups` 列并保留已有同步记录。
+- Host 使用现有设备认证轮询 `POST /api/host/reading-sync`，请求 `{groupId?, keys, updates?: [{key, position}], pins?: {revision, keys}, botGroups?: {revision, groups, previous}}`。仅接受列出的字段：已读 `keys`/`updates` 与 `pins` 使用客户端计算的 64 位小写十六进制 SHA-256（`keys`、`updates` 各最多 256 项，`position` 为正安全整数，置顶最多 128 个不重复 key）；`botGroups` 使用目录中已有的 `bot:<deviceId>:<botId>`、分组 ID/名称（内置组 `ungrouped`/`inactive` 名称为空，自定义组名 1–24 字符且不重名）及不活跃原位置（最多 256 组、1,024 个不重复 Bot 键），不接受群聊、活跃时间、折叠状态或消息正文。每次请求上限 256 KiB，每台设备每分钟最多 120 次；组内进度最多 65,536 个 key，超限整批回滚（413），不淘汰旧进度。
+- 设备认证失败返回 401，已认证但未入组只返回 `{enabled:false}`。入组后返回 `{enabled:true, groupId, positions, pins:{revision, keys}, botGroups:{revision, groups, previous}}`。首次省略 `groupId` 或 ID 不匹配时只读，返回当前组 ID、置顶列表、Bot 分组以及 `keys` 中已有的进度。ID 匹配时同一 key 的进度只取最大值，响应还包含本次更新涉及的进度。`pins` 与 `botGroups` 各自独立维护从 0 开始的版本（`botGroups` 初始为空的 `ungrouped`/`inactive` 与 `previous:{}`），提交版本与当前值相等时替换对应数据并递增；版本冲突返回最新状态，不覆盖、不影响其余字段。不带 `botGroups` 的旧端继续兼容且不改动中心分组；连接旧中心的新端在握手响应不含 `botGroups` 时只同步已读与置顶。
 
 ## 配对码
 
