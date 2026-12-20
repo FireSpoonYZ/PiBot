@@ -479,7 +479,15 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     await catalog.apply();
     return changed({ models });
   }, true);
-  route('PUT', '/api/providers/:id/models/:modelId', async req => {
+  // Some reverse proxies decode %2F before forwarding namespaced model IDs.
+  function modelRoute(method, handler) {
+    route(method, '/api/providers/:id/models/:modelId', handler, true);
+    route(method, '/api/providers/:id/models/*', req => {
+      req.params.modelId = text(req.params['*'], 'Model ID');
+      return handler(req);
+    }, true);
+  }
+  modelRoute('PUT', async req => {
     const body = object(req.body);
     const validated = validate(modelSchema, body.value);
     const existing = store.listModels(req.params.id, { includeRemoved: true }).find(item => item.id === req.params.modelId);
@@ -492,12 +500,12 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     }, body.expectedRevision);
     await catalog.apply();
     return changed(value);
-  }, true);
-  route('DELETE', '/api/providers/:id/models/:modelId', async req => {
+  });
+  modelRoute('DELETE', async req => {
     const result = store.deleteModel(req.params.id, req.params.modelId);
     await catalog.apply();
     return changed(result);
-  }, true);
+  });
   route('GET', '/api/model-config', () => store.getModelConfig());
   route('PUT', '/api/model-config', putGlobalModelConfig, true);
   route('GET', '/api/devices', req => listOwnerDevices(req.query.readingSync === '1' && passwordOwner(req)));
