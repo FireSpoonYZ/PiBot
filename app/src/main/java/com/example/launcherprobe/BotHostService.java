@@ -135,7 +135,7 @@ public final class BotHostService extends Service {
         manager.awaitStop().whenComplete((ignored, stopError) -> main.post(() -> {
             if (activeService != this || startAttempt != attempt || !BotClientService.ownsHostListener(listener)) return;
             if (stopError != null) {
-                showError("pibot Host 清理失败");
+                showError("PiBot Host 清理失败");
                 if (recovering) BotClientService.retryHost(listener, attempt);
                 return;
             }
@@ -144,7 +144,7 @@ public final class BotHostService extends Service {
                 if (activeService != this || startAttempt != attempt || !BotClientService.ownsHostListener(listener)) return;
                 if (error != null) {
                     if (!(error instanceof CancellationException)) {
-                        showError("pibot Host 启动失败");
+                        showError("PiBot Host 启动失败");
                         if (recovering) BotClientService.retryHost(listener, attempt);
                     }
                 }
@@ -167,7 +167,7 @@ public final class BotHostService extends Service {
             String phase = manager.snapshot().optString("phase");
             if ("running".equals(phase) || "starting".equals(phase)) return;
             if (failed && "failed".equals(phase)) {
-                showError("pibot Host 已停止：" + manager.snapshot().optString("errorCode", code));
+                showError("PiBot Host 已停止：" + manager.snapshot().optString("errorCode", code));
             } else if (!failed && "stopped".equals(phase)) {
                 getSystemService(NotificationManager.class).cancel(ERROR_NOTIFICATION_ID);
             }
@@ -181,7 +181,7 @@ public final class BotHostService extends Service {
         getSystemService(NotificationManager.class).notify(ERROR_NOTIFICATION_ID,
                 new Notification.Builder(this, CHANNEL)
                         .setSmallIcon(android.R.drawable.stat_notify_error)
-                        .setContentTitle("pibot Host")
+                        .setContentTitle("PiBot Host")
                         .setContentText(text)
                         .setContentIntent(open)
                         .setAutoCancel(true)

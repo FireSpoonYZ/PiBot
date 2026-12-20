@@ -49,7 +49,7 @@ final class PairingCode {
         if (!compact.startsWith(PREFIX)) {
             if (OTHER_VERSION.matcher(compact).matches()) {
                 throw new BridgeException("UNSUPPORTED_PAIRING_CODE", "not-sent",
-                        "此配对码来自更新版本的中心，请先更新 pibot");
+                        "此配对码来自更新版本的中心，请先更新 PiBot");
             }
             throw new BridgeException("NOT_A_PAIRING_CODE", "not-sent",
                     "这不是配对码。请在中心管理的「设备 → 配对设备」获取");

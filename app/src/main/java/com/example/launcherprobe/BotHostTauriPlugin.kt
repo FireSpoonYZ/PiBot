@@ -435,7 +435,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
 
     private fun startHost(invoke: Invoke) {
         if (!foregroundUi()) {
-            replyInvalid(invoke, "NOT_FOREGROUND", "仅可在前台启动 pibot Host")
+            replyInvalid(invoke, "NOT_FOREGROUND", "仅可在前台启动 PiBot Host")
             return
         }
         try {

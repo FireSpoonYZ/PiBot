@@ -1,5 +1,5 @@
 {
-  "productName": "pibot",
+  "productName": "PiBot",
   "version": "0.0.55-dev.5",
   "identifier": "com.example.launcherprobe",
   "build": {
@@ -10,7 +10,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "pibot",
+        "title": "PiBot",
         "url": "index.html",
         "useHttpsScheme": true
       }

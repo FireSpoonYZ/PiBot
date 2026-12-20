@@ -44,7 +44,7 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:label="pibot"
+        android:label="PiBot"
         android:supportsRtl="true"
         android:theme="@style/WebAppTheme">
         <provider
@@ -80,7 +80,7 @@
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-started pibot client, on-device Host, background connection and task notifications" />
+                android:value="User-started PiBot client, on-device Host, background connection and task notifications" />
         </service>
         <!-- M18 UI 桥：默认进程、同 UID 私有 Binder；绑定本身不启动 Host/模型。 -->
         <service
