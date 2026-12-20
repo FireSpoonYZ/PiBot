@@ -489,6 +489,7 @@ export interface DeviceRuntimeSnapshot {
   providers: Provider[];
   models: Record<string, Model[]>;
   bots: RuntimeBot[];
+  connectorTools?: { amap: boolean; taxi: boolean; mijia: boolean };
   credentials: Record<string, string>;
 }
 /** Per-Bot outcome inside a runtime receipt. */

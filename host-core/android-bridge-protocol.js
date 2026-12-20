@@ -6,7 +6,7 @@
 // BridgeCommandError which the runtime answers with an error frame.
 import path from 'node:path';
 import { messageError, assertId } from './message-protocol.js';
-import { CONTROL_ERROR_CODES, CONTROL_OUTCOMES } from './remote-control-protocol.js';
+import { CONTROL_ERROR_CODES, CONTROL_OUTCOMES, normalizePhoneCall } from './remote-control-protocol.js';
 import { SHOWER_ERROR_CODES, normalizeShowerSecretTarget, assertShowerSecretText } from './shower-protocol.js';
 import { normalizeHostSettings } from './host-settings.js';
 import { normalizeDeviceName } from './device-metadata.js';
@@ -610,11 +610,20 @@ function normalizeNativeTaskId(value, tool) {
  * native_call context. Caller metadata only, no arbitrary fields. taskId is
  * a Durable numeric Id<'task'>; only the private shower_surface and bot_browser
  * entries may carry synthetic task ids instead. kind is primary|room|dm
- * with scope relation (primary has no scope, work kinds require one). Only the
- * six private native tools are allowed.
+ * with scope relation (primary has no scope, work kinds require one). The
+ * Bot entries below use that shape; Center phone calls have no local Bot or task.
  */
 export function normalizeNativeRequest(request) {
   if (!isPlainObject(request)) throw invalid('INVALID_ARGUMENT', 'native request must be an object');
+  if (request.tool === 'phone_apps') {
+    const actor = request.actor;
+    if (!isPlainObject(actor) || actor.kind !== 'center' || request.taskId !== undefined) {
+      throw invalid('INVALID_ARGUMENT', 'phone apps require a Center actor');
+    }
+    rejectUnknownFields(actor, new Set(['kind', 'deviceId']), 'phone actor');
+    assertId(actor.deviceId, 'actor.deviceId');
+    return { context: actor, tool: request.tool, arguments: normalizePhoneCall(request.arguments) };
+  }
   if (typeof request.tool !== 'string' || !NATIVE_TOOLS.has(request.tool)) {
     throw invalid('INVALID_ARGUMENT', 'native tool must be one of android_apps, android_shower, android_speak, schedule_task, shower_surface, bot_browser');
   }

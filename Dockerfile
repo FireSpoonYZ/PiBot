@@ -25,6 +25,15 @@ LABEL org.opencontainers.image.source="https://github.com/FireSpoonYZ/PiBot"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
+# Optional stand-alone Mi Home stdio service. Review docs/mijia.md before opting in.
+ARG INSTALL_MIJIA=false
+RUN --mount=type=bind,source=center-server/mijia/requirements.txt,target=/tmp/mijia-requirements.txt \
+    if [ "$INSTALL_MIJIA" = "true" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends python3-venv \
+      && rm -rf /var/lib/apt/lists/* \
+      && python3 -m venv /opt/pibot-mijia \
+      && /opt/pibot-mijia/bin/pip install --no-cache-dir -r /tmp/mijia-requirements.txt; \
+    fi
 # Official Bitwarden CLI for the Vaultwarden adapter
 # (center-server/vaultwarden-client.js): pinned version, pure-JS package with no
 # native optional deps so amd64 and arm64 builds work identically. Installed

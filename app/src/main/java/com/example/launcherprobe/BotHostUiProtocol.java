@@ -97,7 +97,7 @@ final class BotHostUiProtocol {
             "updateStatus", "updateCheck", "updateDownload", "updateInstall", "updateCancel",
             // 剪贴板同步：clipboardSync 处理状态/开关/组码操作；clipboardSyncSend 仅由原生聚焦 Activity
             // 的 sendNow 经私有同 UID 桥送达默认进程，不加入 Rust ALLOWED_METHODS / Kotlin SERVICE_METHODS。
-            "clipboardSync", "clipboardSyncSend",
+            "clipboardSync", "clipboardSyncSend", "phoneAppSettings",
             // 中心文件：固定方法直达默认进程 CenterFileClient（流式读写与凭据隔离在默认进程）；
             // centerFilesUploadUris 仅由 BotHostTauriPlugin 在原生 ACTION_OPEN_DOCUMENT 回调后内部调用，
             // 不加入 Rust ALLOWED_METHODS / Kotlin SERVICE_METHODS，WebView 无法传入任意 URI。

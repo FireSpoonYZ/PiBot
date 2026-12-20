@@ -21,7 +21,7 @@
 **PiBot** 采用「**中心管控 + 设备本地执行**」架构。
 
 - **中心服务器（Center）**支持通过 Docker 或 Ubuntu / Debian DEB 安装包自托管，集中管理模型服务商与 API 凭据、设备与 Bot、MCP / Skill / 插件、Bot 学习、Webhook 自动任务以及客户端版本分发。
-- **多端节点（Host & Client）**运行在 Windows、Linux、macOS（Apple Silicon）与 Android 设备上。工具在 Bot 所在设备执行，工作目录与会话主存储也在该设备。客户端通过中心的 Relay 与远端 Host 协作，Bot 学习会将会话快照传给中心处理。
+- **多端节点（Host & Client）**运行在 Windows、Linux、macOS（Apple Silicon）与 Android 设备上。本地工具、工作目录与会话主存储都在 Bot 所在设备；共享手机应用操作由目标手机执行。客户端通过中心的 Relay 与远端 Host 协作，Bot 学习会将会话快照传给中心处理。
 
 ```mermaid
 flowchart LR
@@ -57,6 +57,8 @@ flowchart LR
 - **本地工具与隐私边界。** 每台设备的 Bot 绑定本地真实工作目录，内置固定版本的 `rg` / `fd` 搜索与运行时环境，设备令牌和模型凭据由系统加密存储或私有权限文件保护。
 - **后台常驻执行。** 桌面端关闭窗口不中断已受理任务（Linux 基于 `systemd --user` + `linger`，Windows 基于受保护的登录自启动任务，macOS 基于用户 LaunchAgent）。Android 在独立进程运行 UI，由前台服务托管 Node Mobile 子进程。
 - **Bot 看板与跨机群聊。** 桌面与移动端共用「Bot 看板」，汇总所有设备的*需要你（待确认或其他执行失败）*、*工作中*、*待查看*与*空闲*状态。因 Host 停止而中断回复的 Bot，在无待确认事项或排队任务时归入空闲，卡片仍显示中断原因。支持跨设备 Room 群聊协同与 Bot 私聊审阅。
+- **手机应用共享。** 在支持的小米手机上按组开启笔记、日历、相册、天气和负一屏快递（增删追踪为试用）。Android 系统即时定位单独授权，不依赖小米应用。同一中心的普通 Bot 可直接调用，不必在手机上再建 Bot。 [设置与支持范围](mobile/README.md#手机应用共享)
+- **云端连接器。** 在「中心管理 → 连接器」保存本人高德 Web 服务 Key，分别启用[地图或打车](docs/amap.md)。下单、取消须在此核对并确认。管理员按需安装独立服务后，可扫码关联[米家](docs/mijia.md)，选择一个家庭及允许共享的设备。云端工具不要求手机 Host 在线，只有取手机当前位置时才需要。外部客户端另授 [MCP 权限](docs/pibot-mcp.md#云端连接器)。
 - **Shower 虚拟屏。** 按会话提供独立虚拟显示空间与 GUI 自动化能力（Linux 私有 Xvnc + 轻量桌面，Windows 交互会话桌面，Android 基于 Shizuku 的虚拟屏）。
 - **Bot 学习与 Webhook**。后台自动回顾会话并生成 Skill 建议。通用 JSON Webhook 支持幂等键，可用于 n8n、CI 或外部自动化脚本。
 - **原生剪贴板同步（集成中）。** 基于 Center `/v1/link` 隔离中继与端到端加密（XChaCha20-Poly1305）的跨设备纯文本（≤ 64 KiB）实时同步，采用「一次入组 + 单设备开关」，不保存历史、不同步文件、不接入 Bot 或 MCP。 [剪贴板同步说明](docs/clipboard-sync.md)

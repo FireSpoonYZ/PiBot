@@ -801,6 +801,7 @@ final class BotHostProcess {
     private boolean validNativeCall(JSONObject message) {
         if (message.optString("id").isEmpty()) return false;
         String tool = message.optString("tool");
+        if ("phone_apps".equals(tool)) return PhoneApps.validFrame(message);
         if (!NATIVE_TOOLS.contains(tool)) return false;
         JSONObject context = message.optJSONObject("context");
         if (context == null) return false;

@@ -4,6 +4,7 @@ import type {
   ActionRequest,
   ActionResult,
   ActivePairingCodeInfo,
+  AmapStatus,
   ApiError,
   ArtifactUploadReceipt,
   BatchModelsRequest,
@@ -69,6 +70,7 @@ import type {
   McpOAuthStart,
   McpOAuthStatus,
   MemoryPolicyView,
+  MijiaStatus,
   Model,
   ModelConfig,
   ModelPickerResponse,
@@ -95,6 +97,7 @@ import type {
   SessionInfo,
   SetupRequest,
   SetupStatus,
+  TaxiDecision,
   UpdateRequest,
   UpdateWebhookRequest,
   WebhookEvent,
@@ -564,6 +567,20 @@ export function createCenterApi(transport: CenterTransport) {
     vaultControl: <T = ExternalVaultControlResult>(
       body: ExternalVaultControlInput,
     ) => req<T>('POST', '/api/vault/control', body),
+
+    // Connectors
+    getAmap: () => req<AmapStatus>('GET', '/api/connectors/amap'),
+    saveAmap: ({ revision, mapEnabled, taxiEnabled }: AmapStatus, key?: string) =>
+      req<AmapStatus>('PUT', '/api/connectors/amap', { revision, mapEnabled, taxiEnabled, ...(key ? { key } : {}) }),
+    removeAmap: (revision: number | null) => req<AmapStatus>('DELETE', '/api/connectors/amap', { revision }),
+    getPendingTaxi: () => req<TaxiDecision>('GET', '/api/connectors/amap/pending'),
+    decideTaxi: (id: string, approve: boolean) =>
+      req<TaxiDecision>('POST', '/api/connectors/amap/decision', { id, approve }),
+    getMijia: () => req<MijiaStatus>('GET', '/api/connectors/mijia'),
+    loginMijia: (revision: number | null) => req<MijiaStatus>('POST', '/api/connectors/mijia/login', { revision }),
+    selectMijia: (revision: number | null, homeId: string, deviceIds: string[]) =>
+      req<MijiaStatus>('PUT', '/api/connectors/mijia', { revision, homeId, deviceIds }),
+    disconnectMijia: (revision: number | null) => req<MijiaStatus>('DELETE', '/api/connectors/mijia', { revision }),
 
     // Google Workspace
     getGoogleStatus: () => req<GoogleStatusResponse>('GET', '/api/google/status'),

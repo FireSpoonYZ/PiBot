@@ -11,6 +11,9 @@ import { registerClientReleaseRoutes } from './client-releases.js';
 import { openCenterFiles } from './files.js';
 import { registerRoutes } from './routes.js';
 import { openOperations } from './operations/index.js';
+import { connectorRecord, openAmapConfig } from './connectors.js';
+import { openAmap } from './amap/index.js';
+import { openMijia } from './mijia/index.js';
 import { OPERATION_ERROR_MESSAGES, OPERATION_ERROR_STATUS } from './operations/errors.js';
 import { operationScopes } from '../center-contract/operations/index.js';
 import { registerMcpOAuth } from './mcp/oauth.js';
@@ -108,7 +111,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
   const linkUrl = `wss://${publicOrigin.host}/v1/link`;
   if (!(encryptionKey instanceof Uint8Array) || !(sessionKey instanceof Uint8Array) || encryptionKey.byteLength !== 32 || sessionKey.byteLength !== 32 || Buffer.from(encryptionKey).equals(Buffer.from(sessionKey))) throw new Error('Independent encryption and session keys are required');
   assertRemoteMcpOptions({ mcpEnabled, mcpClients });
-  let store, relay, bridge, packages, execution, oauth, routes, app, skills, learning, botManagement, catalog, providerAuth, antigravity, vault, googleAccounts, googleWorkspaceMcp, googleRules, files, mcpOAuth;
+  let store, relay, bridge, packages, execution, oauth, routes, app, skills, learning, botManagement, catalog, providerAuth, antigravity, vault, googleAccounts, googleWorkspaceMcp, googleRules, files, mcpOAuth, amap, mijia;
   let closing;
   async function close() {
     if (!closing) closing = (async () => {
@@ -118,7 +121,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
       // Google rule polling stops first; skill/learning services close before
       // the package manager and store they mutate through; execution closes
       // before the built-in Google MCP adapter and accounts service.
-      for (const fn of [() => googleRules?.close(), () => providerAuth?.close(), () => catalog?.close(), () => files?.close(), () => routes?.close(), () => antigravity?.close(), () => relay?.close(), () => app?.close(), () => mcpOAuth?.close?.(), () => learning?.close(), () => skills?.close(), () => vault?.close(), () => packages?.close(), () => execution?.close(), () => googleWorkspaceMcp?.close(), () => googleAccounts?.close(), () => oauth?.close(), () => bridge?.close(), () => store?.close()]) {
+      for (const fn of [() => googleRules?.close(), () => providerAuth?.close(), () => catalog?.close(), () => files?.close(), () => routes?.close(), () => antigravity?.close(), () => relay?.close(), () => app?.close(), () => mcpOAuth?.close?.(), () => amap?.reset(), () => mijia?.close(), () => learning?.close(), () => skills?.close(), () => vault?.close(), () => packages?.close(), () => execution?.close(), () => googleWorkspaceMcp?.close(), () => googleAccounts?.close(), () => oauth?.close(), () => bridge?.close(), () => store?.close()]) {
         try { await fn(); } catch (error) { errors.push(error); }
       }
       if (errors.length) throw new AggregateError(errors, 'Center shutdown failed');
@@ -208,7 +211,10 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
       finally { routes?.notifyAll(); }
     });
     files = openCenterFiles({ dataRoot, store, notifyAll: (event) => routes?.notifyAll?.(event) });
-    routes = registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google: { accounts: googleAccounts, rules: googleRules, gateway: googleWorkspaceMcp }, files, createOperations: openOperations, listReleases, setReleasePublished });
+    const amapConfig = openAmapConfig(store);
+    amap = openAmap({ requireKey: amapConfig.requireKey });
+    mijia = await openMijia({ record: connectorRecord(store, 'mijia'), publicUrl, notifyAll: () => routes?.notifyAll() });
+    routes = registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, connectors: { amapConfig, amap, mijia }, google: { accounts: googleAccounts, rules: googleRules, gateway: googleWorkspaceMcp }, files, createOperations: openOperations, listReleases, setReleasePublished });
     mcpOAuth = await registerRemoteMcpIfEnabled(app, {
       mcpEnabled,
       mcpClients,

@@ -8,11 +8,13 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Looper;
+import android.provider.Settings;
 import android.webkit.WebView;
 
 import app.tauri.plugin.Invoke;
@@ -84,6 +86,16 @@ public class BotHostTauriPluginLifecycleTest {
         boolean finishing;
         boolean activityDestroyed;
         boolean uiResumed;
+        boolean focused;
+        Intent launched;
+        boolean noBatterySettings;
+
+        @Override public void startActivity(Intent intent) {
+            if (noBatterySettings && Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS.equals(intent.getAction())) {
+                throw new ActivityNotFoundException();
+            }
+            launched = intent;
+        }
 
         FakeTauriActivity(Context appCtx) {
             this.appCtx = appCtx;
@@ -110,6 +122,8 @@ public class BotHostTauriPluginLifecycleTest {
             return activityDestroyed;
         }
 
+        @Override public boolean hasWindowFocus() { return focused; }
+
         @Override
         public boolean isUiResumed() {
             return uiResumed && !finishing && !activityDestroyed;
@@ -117,8 +131,12 @@ public class BotHostTauriPluginLifecycleTest {
     }
 
     private static JSONObject invokeRequest(BotHostTauriPlugin plugin, String method) throws Exception {
+        return invokeRequest(plugin, method, new JSONObject());
+    }
+
+    private static JSONObject invokeRequest(BotHostTauriPlugin plugin, String method, JSONObject params) throws Exception {
         AtomicReference<String> rawReply = new AtomicReference<>();
-        String payload = new JSONObject().put("method", method).put("params", new JSONObject()).toString();
+        String payload = new JSONObject().put("method", method).put("params", params).toString();
         Invoke invoke = new Invoke(
                 1L,
                 "request",
@@ -274,6 +292,53 @@ public class BotHostTauriPluginLifecycleTest {
         JSONObject error = reply.getJSONObject("error");
         assertEquals("CANCELLED", error.getString("code"));
         assertEquals("not-sent", error.getString("outcome"));
+    }
+
+    @Test
+    public void phoneSetupUsesForegroundOnlyAndFixedSystemDestinations() throws Exception {
+        FakeTauriActivity activity = new FakeTauriActivity(appContext);
+        BotHostTauriPlugin plugin = new BotHostTauriPlugin(activity);
+        plugin.load(new WebView(activity));
+        JSONObject download = new JSONObject().put("action", "shizuku-download");
+        JSONObject grant = new JSONObject().put("group", "weatherRead").put("enabled", true).put("binding", "test");
+        assertEquals("NOT_FOREGROUND", invokeRequest(plugin, "onboardingAction", download).getJSONObject("error").getString("code"));
+        assertEquals("NOT_FOREGROUND", invokeRequest(plugin, "phoneAppSettings", grant).getJSONObject("error").getString("code"));
+        assertNull(activity.launched);
+
+        activity.uiResumed = true;
+        assertTrue(invokeRequest(plugin, "onboardingAction", download).getJSONObject("result").getBoolean("requested"));
+        assertEquals(Intent.ACTION_VIEW, activity.launched.getAction());
+        assertTrue(activity.launched.hasCategory(Intent.CATEGORY_BROWSABLE));
+        assertEquals("https://shizuku.rikka.app/download.html", activity.launched.getDataString());
+        JSONObject battery = new JSONObject().put("action", "battery-settings");
+        assertTrue(invokeRequest(plugin, "onboardingAction", battery).getBoolean("ok"));
+        assertEquals(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, activity.launched.getAction());
+        activity.noBatterySettings = true;
+        assertTrue(invokeRequest(plugin, "onboardingAction", battery).getBoolean("ok"));
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, activity.launched.getAction());
+        assertEquals("package:" + activity.getPackageName(), activity.launched.getDataString());
+    }
+
+    @Test
+    public void locationSetupRequiresFocusedPhoneAndTargetsOnlySystemSettings() throws Exception {
+        FakeTauriActivity activity = new FakeTauriActivity(appContext);
+        activity.uiResumed = true;
+        BotHostTauriPlugin plugin = new BotHostTauriPlugin(activity);
+        plugin.load(new WebView(activity));
+        JSONObject permission = new JSONObject().put("action", "location-permission");
+        JSONObject grant = new JSONObject().put("group", "locationRead").put("enabled", true).put("binding", "test");
+        assertEquals("NOT_FOREGROUND", invokeRequest(plugin, "onboardingAction", permission).getJSONObject("error").getString("code"));
+        assertEquals("NOT_FOREGROUND", invokeRequest(plugin, "phoneAppSettings", grant).getJSONObject("error").getString("code"));
+        assertNull(activity.launched);
+
+        activity.focused = true;
+        JSONObject system = new JSONObject().put("action", "location-settings");
+        JSONObject app = new JSONObject().put("action", "location-app-settings");
+        assertTrue(invokeRequest(plugin, "onboardingAction", system).getBoolean("ok"));
+        assertEquals(Settings.ACTION_LOCATION_SOURCE_SETTINGS, activity.launched.getAction());
+        assertTrue(invokeRequest(plugin, "onboardingAction", app).getBoolean("ok"));
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, activity.launched.getAction());
+        assertEquals("package:" + activity.getPackageName(), activity.launched.getDataString());
     }
 
     @Test

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
-import { Boxes, ChevronDown, Cloud, Cpu, ExternalLink, Folder, KeyRound, MonitorSmartphone, Package, Webhook } from 'lucide-react';
+import { Boxes, ChevronDown, Cloud, Cpu, ExternalLink, Folder, KeyRound, MonitorSmartphone, Package, Plug, Webhook } from 'lucide-react';
 import { useText } from '../ui';
 import './center-admin.css';
 import { clearCenterAdminCache, getCenterAdminScopeKey } from './cache';
 import { CapabilitiesTab } from './CapabilitiesTab';
+import { ConnectorsTab } from './ConnectorsTab';
 import { DevicesTab } from './DevicesTab';
 import { FilesTab } from './FilesTab';
 import { GoogleTab, clearPendingGoogleFlow } from './GoogleTab';
@@ -70,6 +71,7 @@ const TAB_ICONS = {
   providers: Cpu,
   devices: MonitorSmartphone,
   capabilities: Boxes,
+  connectors: Plug,
   google: Cloud,
   vault: KeyRound,
   webhooks: Webhook,
@@ -187,6 +189,7 @@ export function CenterAdminPanel({
     providers: t('模型', 'Models'),
     devices: t('设备', 'Devices'),
     capabilities: t('能力', 'Capabilities'),
+    connectors: t('连接器', 'Connectors'),
     google: 'Google',
     vault: t('密码库', 'Vault'),
     webhooks: 'Webhook',
@@ -253,6 +256,8 @@ export function CenterAdminPanel({
             onRegisterBackHandler={registerBackHandler}
           />
         );
+      case 'connectors':
+        return <ConnectorsTab key={getCenterAdminScopeKey(transport)} api={api} />;
       case 'google':
         return (
           <GoogleTab

@@ -325,6 +325,10 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
             && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3110)
         }
+        if (method == "phoneAppSettings" && params.length() > 0 && !focusedForegroundUi()) {
+            replyInvalid(invoke, "NOT_FOREGROUND", "请在手机前台更改应用共享")
+            return
+        }
         if ("startVoice" == method) {
             startVoice(invoke, params)
             return
@@ -649,7 +653,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
         }
     }
 
-    /** C7 引导状态（UI 本地只读）：通知/电池/Shizuku 五项，不启动任何服务。 */
+    /** 引导状态（UI 本地只读）：通知/电池/Shizuku/定位，不启动任何服务。 */
     private fun onboardingStatus(invoke: Invoke) {
         try {
             replyOk(invoke, BotOnboarding.status(appContext))
@@ -665,7 +669,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
             replyInvalid(invoke, "INVALID_ARGS", "action 无效")
             return
         }
-        if (!foregroundUi()) {
+        if (!foregroundUi() || (action.startsWith("location-") && !focusedForegroundUi())) {
             replyInvalid(invoke, "NOT_FOREGROUND", "仅可在前台执行引导动作")
             return
         }
@@ -1580,7 +1584,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
         private val SERVICE_METHODS = setOf(
             "snapshot", "status", "centerSettings", "saveCenterSettings", "settingsGet", "settingsSet", "saveCredentials", "call",
             "observe", "cancelObservation", "voiceSettings", "saveVoiceSettings",
-            "startVoice", "finishVoice", "cancelVoice", "uiSettings", "pause",
+            "startVoice", "finishVoice", "cancelVoice", "uiSettings", "pause", "phoneAppSettings",
             // M20 客户端（远端 Host）固定入口；内层 broker 操作另有 16 项白名单。
             "clientRequest", "clientObserve", "clientUnobserve", "clientChatVisibility", "clientChatRead",
             // 客户端自更新：固定方法名直达默认进程 ClientUpdater。

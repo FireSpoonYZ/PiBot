@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.NotificationManager;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -35,6 +36,7 @@ final class BotOnboarding {
     /** Shizuku 权限请求码；结果不经 OnRequestPermissionResultListener，状态靠再次查询。 */
     private static final int SHIZUKU_REQUEST_CODE = 0x4F42;
     private static final int NOTIFICATIONS_REQUEST_CODE = 0x4E46;
+    private static final int LOCATION_REQUEST_CODE = 0x4C43;
     private static final String BINDER_EXTRA = "moe.shizuku.privileged.api.intent.extra.BINDER";
 
     private BotOnboarding() {
@@ -54,6 +56,10 @@ final class BotOnboarding {
         try {
             return new JSONObject()
                     .put("notificationsGranted", notificationsGranted(context))
+                    .put("locationPermission", PhoneLocation.permission(context))
+                    .put("locationEnabled", PhoneLocation.enabled(context))
+                    .put("locationBackgroundGranted", context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                            == PackageManager.PERMISSION_GRANTED)
                     .put("batteryUnrestricted", batteryUnrestricted(context))
                     .put("shizukuInstalled", shizukuInstalled(context))
                     .put("shizukuRunning", running)
@@ -73,16 +79,37 @@ final class BotOnboarding {
             case "notifications":
                 requestNotifications(activity);
                 break;
+            case "location-permission":
+                // Android 12+ presents both choices together. Never re-prompt an approximate grant.
+                if ("none".equals(PhoneLocation.permission(activity))) {
+                    activity.requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION,
+                            Manifest.permission.ACCESS_FINE_LOCATION}, LOCATION_REQUEST_CODE);
+                }
+                break;
+            case "location-settings":
+                openSettings(activity, new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "无法打开系统定位设置");
+                break;
+            case "location-app-settings":
+                openSettings(activity, new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", activity.getPackageName(), null)), "无法打开应用权限设置");
+                break;
             case "battery-settings":
-                openSettings(activity,
-                        new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-                        "无法打开电池优化设置页");
+                try {
+                    activity.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                } catch (ActivityNotFoundException | SecurityException unavailable) {
+                    openSettings(activity, new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", activity.getPackageName(), null)), "无法打开电池优化设置页");
+                }
                 break;
             case "shizuku-permission":
                 requestShizukuPermission(activity);
                 break;
             case "shizuku-manager":
                 openShizukuManager(activity);
+                break;
+            case "shizuku-download":
+                openSettings(activity, new Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download.html"))
+                        .addCategory(Intent.CATEGORY_BROWSABLE), "无法打开 Shizuku 官方下载页");
                 break;
             default:
                 throw new BridgeException("INVALID_ARGS", "not-sent", "action 无效");

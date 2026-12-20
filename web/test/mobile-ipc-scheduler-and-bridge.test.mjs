@@ -48,6 +48,8 @@ import {
   mobileClientRequest,
   mobileLocalRequest,
   mobileUiSettings,
+  onboardingAction,
+  phoneAppSettings,
 } from '../src/native/tauri-host.ts';
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -224,6 +226,7 @@ test('tauri-host classifyIpcPriority maps bypass, P0 interactive/mutations, P1 h
   assert.equal(classifyIpcPriority('saveCenterSettings'), 0);
   assert.equal(classifyIpcPriority('settingsSet'), 0);
   assert.equal(classifyIpcPriority('clipboardSync', { action: 'sendNow' }), 0);
+  assert.equal(classifyIpcPriority('phoneAppSettings', { group: 'notesRead', enabled: false, binding: 'local' }), 0);
   assert.equal(classifyIpcPriority('call', { method: 'submit', params: {} }), 0);
   assert.equal(classifyIpcPriority('call', { method: 'manageTasks', params: { action: 'create' } }), 0);
   assert.equal(classifyIpcPriority('clientRequest', { op: 'pending_send', params: {} }), 0);
@@ -255,6 +258,7 @@ test('tauri-host classifyIpcPriority maps bypass, P0 interactive/mutations, P1 h
   assert.equal(classifyIpcPriority('updateCheck'), 3);
   assert.equal(classifyIpcPriority('centerFilesList'), 3);
   assert.equal(classifyIpcPriority('clipboardSync', { action: 'status' }), 3);
+  assert.equal(classifyIpcPriority('phoneAppSettings'), 3);
   assert.equal(classifyIpcPriority('clientRequest', { op: 'center_bot_avatar_get', params: {} }), 3);
 });
 
@@ -333,6 +337,29 @@ test('tauri-host priority lane scheduler lets P0 use reserved slots and jump ahe
     item.gate.resolve(item.method === 'clientRequest' ? { value: { ok: true } } : { ok: true });
   }
   await Promise.all(pending);
+});
+
+test('phone settings may retry discovery, never local grants or system permission prompts', async (t) => {
+  const calls = [];
+  installMockTauriWindow(t, (_cmd, { method, params }) => {
+    calls.push({ method, params });
+    if (calls.length === 2) return { state: 'permission', enabled: [] };
+    throw { code: 'RPC_BUSY', outcome: 'not-sent' };
+  });
+  assert.equal((await phoneAppSettings()).state, 'permission');
+  const grant = { group: 'calendarWrite', enabled: true, binding: 'phone' };
+  await assert.rejects(phoneAppSettings(grant), { code: 'RPC_BUSY' });
+  const groups = ['expressWrite', 'expressDelete', 'locationRead'];
+  const actions = ['shizuku-permission', 'location-permission', 'location-settings', 'location-app-settings'];
+  for (const group of groups) await assert.rejects(phoneAppSettings({ ...grant, group }), { code: 'RPC_BUSY' });
+  for (const action of actions) await assert.rejects(onboardingAction(action), { code: 'RPC_BUSY' });
+  assert.deepEqual(calls, [
+    { method: 'phoneAppSettings', params: {} },
+    { method: 'phoneAppSettings', params: {} },
+    { method: 'phoneAppSettings', params: grant },
+    ...groups.map(group => ({ method: 'phoneAppSettings', params: { ...grant, group } })),
+    ...actions.map(action => ({ method: 'onboardingAction', params: { action } })),
+  ]);
 });
 
 test('tauri-host singleflight coalesces concurrent identical reads and safe retry backs off only on not-sent busy reads', async (t) => {

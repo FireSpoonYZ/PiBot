@@ -49,7 +49,7 @@ import {
   projectLiveSnapshotForPeer,
   projectLiveUpdateForPeer
 } from './remote-live-protocol.js';
-import { controlMethodTimeoutMs, controlMethodVersion, normalizeControlCall } from './remote-control-protocol.js';
+import { controlMethodTimeoutMs, controlMethodVersion, normalizeCenterControlCall, PHONE_APP_METHOD, PHONE_APP_PROTOCOL } from './remote-control-protocol.js';
 import { addressBrowserStreamPacket, BROWSER_STREAM_HIGH_WATER_BYTES } from './bot-browser/stream-packet.js';
 import { CLIPBOARD_UPGRADE_HEADER, createClipboardRelay } from './clipboard-relay.js';
 
@@ -544,7 +544,7 @@ export async function openRelayServer(options = {}) {
       methodVersion = controlMethodVersion(method);
     } catch {
       // Wire frames are already normalized upstream; internal callers validate
-      // via normalizeControlCall first, so this is unreachable in practice.
+      // via normalizeCenterControlCall first, so this is unreachable in practice.
       return sendControlFailure(client, callId, targetDeviceId, 'INVALID_ARGUMENT', 'not-sent');
     }
     // Legacy clients (no controlProtocol) may still call v1 methods; a method
@@ -557,7 +557,8 @@ export async function openRelayServer(options = {}) {
     if (!peer || !peerUsable(peer)) {
       return sendControlFailure(client, callId, targetDeviceId, 'OFFLINE', 'not-sent');
     }
-    if (peer.controlProtocol < methodVersion) {
+    if (peer.controlProtocol < methodVersion ||
+        (method === PHONE_APP_METHOD && (!peer.phoneApps || internalClients.get(client.deviceId) !== client))) {
       return sendControlFailure(client, callId, targetDeviceId, 'CONTROL_UNAVAILABLE', 'not-sent');
     }
     const outboundParams = (method === 'history' || method === 'workHistory')
@@ -638,7 +639,7 @@ export async function openRelayServer(options = {}) {
   // ---- In-process internal client (center -> host control calls) ----
   // The center calls host control methods through the same routeControlCall
   // placement path a remote client conn would use: identical method whitelist
-  // (normalizeControlCall), target identity/peerUsable check and per-method
+  // (plus the Center-only phone method), target identity/peerUsable check and per-method
   // deadlines. The "client" is a conn-shaped object
   // whose ws is a synchronous in-memory sink: outbound control-result frames
   // settle the per-call promise instead of touching a socket. Internal conns
@@ -710,7 +711,7 @@ export async function openRelayServer(options = {}) {
     try {
       assertId(clientDeviceId, 'clientDeviceId');
       assertId(targetDeviceId, 'targetDeviceId');
-      normalized = normalizeControlCall(method, params);
+      normalized = normalizeCenterControlCall(method, params);
     } catch (err) {
       const code = err && err.code === 'REQUEST_TOO_LARGE' ? 'REQUEST_TOO_LARGE' : 'INVALID_ARGUMENT';
       return Promise.reject(internalResultError(code, 'not-sent'));
@@ -1192,7 +1193,7 @@ export async function openRelayServer(options = {}) {
     }
   }
 
-  function onConnection(ws, liveExtensions = NO_LIVE_EXTENSIONS, browserEgress = false) {
+  function onConnection(ws, liveExtensions, headers) {
     if (closed) {
       try { ws.terminate(); } catch { /* socket gone */ }
       return;
@@ -1206,7 +1207,8 @@ export async function openRelayServer(options = {}) {
       scopeProtocol: 0,
       sessionSeq: 0,
       liveExtensions,
-      browserEgress,
+      browserEgress: headers['x-pibot-browser-egress'] === '1',
+      phoneApps: headers['x-pibot-phone-apps'] === PHONE_APP_PROTOCOL,
       helloTimer: null,
       alive: true,
       dead: false,
@@ -1263,7 +1265,7 @@ export async function openRelayServer(options = {}) {
     upgradeLiveExtensions.set(req, liveExtensions);
     try {
       wss.handleUpgrade(req, socket, head, (ws) => {
-        onConnection(ws, liveExtensions, req.headers['x-pibot-browser-egress'] === '1');
+        onConnection(ws, liveExtensions, req.headers);
       });
     } catch {
       socket.destroy();

@@ -4024,12 +4024,6 @@ export function HostPage({
     t,
   ]);
 
-  useEffect(() => {
-    if (mustCreatePrimaryBot && screen === 'hub') {
-      openCreateBotPage(true);
-    }
-  }, [mustCreatePrimaryBot, screen, openCreateBotPage]);
-
   const openAvatarPicker = (currentPreset: GrokAvatarPreset) => {
     const isCreateMode = screen === 'bot-edit' && editMode === 'create';
     const targetBotKey = isCreateMode ? null : (activeBot?.key ?? null);
@@ -6093,7 +6087,7 @@ export function HostPage({
   // Step-by-step Back Navigation for Android full-screen back gesture & hardware Back button:
   // 1. Modals/drawers/sheets/popovers/confirm dialogs are dismissed in LIFO order by overlayStack before reaching here.
   // 2. Dismiss in-screen non-overlay sub-states (group settings panel, DM detail, chat search/edit, task create/detail, hub search).
-  // 3. Pop the unified navigation stack; at stack bottom only 'hub' (or mandatory primary-bot setup) returns false to minimize the app,
+  // 3. Pop the unified navigation stack; at stack bottom only 'hub' returns false to minimize the app,
   //    while non-'hub' roots ('tasks', 'board', 'settings') return to 'hub'.
   const handleStepBack = useCallback((): boolean => {
     if (screen === 'conversation' && roomSettingsOpen) {
@@ -6133,13 +6127,6 @@ export function HostPage({
     if (screen === 'group-create' && groupCreating) {
       return true;
     }
-    if (screen === 'bot-edit' && mustCreatePrimaryBot && editMode === 'create') {
-      const currentStack = nav.stackRef.current;
-      const prev = currentStack.length > 1 ? currentStack[currentStack.length - 2] : undefined;
-      if (currentStack.length <= 1 || prev?.screen === 'hub') {
-        return false;
-      }
-    }
     if (popScreen()) {
       return true;
     }
@@ -6168,10 +6155,7 @@ export function HostPage({
     globalTasks.markDraftLeftUnpublished,
     searchQuery,
     groupCreating,
-    mustCreatePrimaryBot,
     saveCurrentChatAnchor,
-    editMode,
-    nav.stackRef,
     nav.resetTo,
     popScreen,
   ]);
