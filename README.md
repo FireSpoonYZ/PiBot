@@ -143,7 +143,11 @@ Windows 在配对后使用登录任务，Linux 使用 systemd 用户服务，mac
 2. 点击「切换默认模型」选择全局默认值。也可在「设备」页给 Bot 单独指定模型，并确认目标设备已应用配置。
 3. 在网页点「返回聊天」，或打开已安装的客户端。选择一个在线 Bot，发送「请只回复 PIBOT_OK」。收到完整回复即验证了客户端、目标 Host、配置与模型的首轮链路。若某步失败，按层定位。 [故障定位](docs/center-linux-deployment.md#按层定位故障)
 
-在目标 Bot 的「工具扩展」（手机端「工具与插件」）→「电脑操控」中选择模式并确认。切换时该 Bot 需在线且空闲。Native 会与用户和其他 Bot 共用桌面与键鼠，可能看到敏感内容或抢占焦点；只给可信的 Bot 开启。系统权限由你授予，CUA 不支持或失败时直接报错，不切换环境。Android Host 仍只使用 Shower：在 Shizuku 管理器启动服务后，到 PiBot「设置 → 通知与后台运行 → Shizuku」授权。 [平台前置与排查](docs/shower-cross-platform.md#built-in-cua)
+在目标 Bot 的「工具扩展」（手机端「工具与插件」）→「电脑操控」中选择模式并确认。切换时该 Bot 需在线且空闲。Native 会与用户和其他 Bot 共用桌面与键鼠，可能看到敏感内容或抢占焦点；只给可信的 Bot 开启。系统权限由你授予，CUA 不支持或失败时直接报错，不切换环境。 [平台前置与排查](docs/shower-cross-platform.md#built-in-cua)
+
+**Shower 虚拟屏**支持实时查看和接管。Center、目标 Host 和客户端都升级后，Shower 使用 RustDesk 1.5.5 的消息协议和视频自适应控制器，优先播放 H.264；编解码不可用时在当前观看中切换到 JPEG，旧端保留截图兼容模式。输入在按下、拖动和松开时实时发送，不必等松手才开始拖动。静止画面不会自动失去接管，真正断开后需重新接管。
+
+Android Host 仍只使用 Shower。在 Shizuku 管理器启动服务后，到 PiBot「设置 → 通知与后台运行 → Shizuku」授权。新建虚拟屏会尝试打开独立的应用选择页，不镜像主屏。鼠标右键长按、中键回到应用选择页、后退侧键返回。
 
 <details>
 <summary>使用本地 AI Agent 辅助部署</summary>
@@ -208,7 +212,7 @@ $serial = '<已授权设备序列号>'
 
 ### 从源码构建
 
-使用与 CI 一致的 Node.js **26.13.0**。先将该版本加入 PATH，或用 `mise exec node@26.13.0 -- <命令>` 执行 Node 和 Gradle 命令。桌面与 Android 构建使用仓库固定的 Rust **1.99.1**。 [Rust 工具链](rust-toolchain.toml)
+使用与 CI 一致的 Node.js **26.13.0**。先将该版本加入 PATH，或用 `mise exec node@26.13.0 -- <命令>` 执行 Node 和 Gradle 命令。桌面、Android 构建和 `npm test` 使用仓库固定的 Rust **1.99.1** 与 `wasm32-unknown-unknown` 目标编译 Shower 的 RustDesk 控制器。 [Rust 工具链](rust-toolchain.toml)
 
 | 目标 | 构建入口 |
 | --- | --- |
@@ -229,6 +233,6 @@ $serial = '<已授权设备序列号>'
 
 ## 许可证与社区
 
-本项目基于 [AGPL-3.0](LICENSE) 许可证开源。Operit Shower 的 LGPL 派生源码及随包分发的第三方组件许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [`licenses/`](licenses/)。
+本项目基于 [AGPL-3.0](LICENSE) 许可证开源。RustDesk 的 AGPL 派生源码、Operit Shower 的 LGPL 派生源码及随包分发的第三方组件许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [`licenses/`](licenses/)。
 
 欢迎访问 [LINUX DO](https://linux.do) 社区参与交流与反馈。

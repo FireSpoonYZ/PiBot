@@ -10,13 +10,15 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { ChevronLeft, Ellipsis, Monitor, Play, RefreshCw, Trash2 } from 'lucide-react';
-import type { ShowerTarget } from '../../host-core/index.js';
+import type { ShowerStreamEvent, ShowerTarget } from '../../host-core/index.js';
 import { Button, ConfirmDialog, Dialog, IconButton } from './components/ui';
 import { useExternalOverlayPresent } from './components/ui/Overlay';
 import { GrokBotAvatar, type GrokAvatarPreset } from './GrokBotAvatar';
 import { BotHost } from './native';
 import { resolveScreenClient, type ScreenViewState, type ScreenViewer } from './screen';
 import { ErrorNotice, errorText, useText } from './ui';
+import { useShowerStream, type SubscribeShower } from './screen/showerStream';
+import { useShowerPointer } from './screen/showerPointer';
 import './BotScreenPanel.css';
 
 /** 页面转场动画结束后再贴原生画面，避免动画过程中原生 TextureView 位置跳动。 */
@@ -51,6 +53,7 @@ interface RpcStatusSnapshot {
   width: number;
   height: number;
   sessionId: string;
+  platform?: string;
   phase: 'none' | 'connecting' | 'authentication-required' | 'live' | 'ended' | 'unavailable' | 'error';
   message?: string;
 }
@@ -72,6 +75,7 @@ export type BotScreenPanelProps = {
   /** 非原生覆盖层环境（如远程节点或 Web 预览）使用的 RPC 调用桥与目标。 */
   showerTarget?: ShowerTarget | null;
   showerCall?: ShowerCall;
+  subscribe?: SubscribeShower;
   showerConnected?: boolean;
 };
 
@@ -87,6 +91,7 @@ export function BotScreenPanel({
   onInterrupt,
   showerTarget,
   showerCall,
+  subscribe,
   showerConnected = true,
 }: BotScreenPanelProps) {
   const t = useText();
@@ -111,6 +116,26 @@ export function BotScreenPanel({
   const [state, setState] = useState<ScreenViewState | null>(null);
   const [rpcState, setRpcState] = useState<RpcStatusSnapshot | null>(null);
   const [rpcFrameSrc, setRpcFrameSrc] = useState('');
+  const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
+  useEffect(() => {
+    const changed = () => setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', changed);
+    return () => document.removeEventListener('visibilitychange', changed);
+  }, []);
+  const rpcSessionId = open && visible && canUseRpcFallback && rpcState?.live ? rpcState.sessionId : null;
+  const takeoverSessionIdRef = useRef('');
+  const inputError = useCallback((code: string) => {
+    if (code === 'SHOWER_SESSION_MISMATCH') {
+      takeoverSessionIdRef.current = '';
+      setRpcState(old => old && { ...old, userControl: false });
+    }
+    setError(code);
+  }, []);
+  const stream = useShowerStream(subscribe, rpcSessionId, inputError);
+  const legacyRef = useRef(stream.legacy);
+  legacyRef.current = stream.legacy;
+  const streamView = useRef<string | undefined>(undefined);
+  streamView.current = stream.viewId;
   const rpcGenRef = useRef(0);
   const rpcInFlightRef = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -191,9 +216,11 @@ export function BotScreenPanel({
   }, [open, botId, resolution, pushLayout]);
 
   const lastSessionIdRef = useRef<string>('');
-  const takeoverSessionIdRef = useRef<string>('');
+  const rpcInteractive = !!rpcSessionId && !!rpcState?.userControl &&
+    (stream.legacy ? !!rpcFrameSrc : stream.ready && takeoverSessionIdRef.current === stream.viewId);
+  const pointer = useShowerPointer(stream, rpcInteractive && !stream.legacy && !busy, rpcState?.platform !== 'android');
 
-  // RPC 画面回退模式（远程节点或非 Tauri WebView）：轮询 getShowerStatus 与 getShowerFrame。
+  // Video is delivered by live observation. Only legacy peers poll screenshots.
   // 单飞 + 世代围栏：在途请求未完成时新 tick 直接跳过；effect 清理后旧轮询结果不得覆盖新状态。
   // force（显式控制/输入后的刷新）推进世代使旧在途返回失效，不被单飞跳过。
   const refreshRpcStatus = useCallback(async (force = false) => {
@@ -217,7 +244,8 @@ export function BotScreenPanel({
       lastSessionIdRef.current = sessionId;
       const width = typeof raw?.width === 'number' && raw.width > 0 ? raw.width : DEFAULT_WIDTH;
       const height = typeof raw?.height === 'number' && raw.height > 0 ? raw.height : DEFAULT_HEIGHT;
-      const userControl = Boolean(sessionId && takeoverSessionIdRef.current === sessionId);
+      const userControl = Boolean(sessionId && takeoverSessionIdRef.current ===
+        (legacyRef.current ? sessionId : streamView.current));
       const phase: RpcStatusSnapshot['phase'] =
         sessPhase === 'ready'
           ? 'live'
@@ -234,15 +262,15 @@ export function BotScreenPanel({
                     : 'none';
       const errObj = raw && typeof raw.error === 'object' && raw.error ? (raw.error as Record<string, unknown>) : null;
       const message = typeof errObj?.message === 'string' ? errObj.message : undefined;
-      setRpcState({ live, userControl, width, height, sessionId, phase, message });
+      setRpcState({ platform: typeof raw?.platform === 'string' ? raw.platform : undefined, live, userControl, width, height, sessionId, phase, message });
 
-      if (live && sessionId) {
+      if (live && sessionId && legacyRef.current) {
         const frameRes = (await rpcCall('getShowerFrame', {
           ...baseParams,
           sessionId,
         })) as Record<string, unknown> | null;
         if (rpcGenRef.current !== gen) return;
-        if (frameRes && typeof frameRes.data === 'string' && frameRes.data) {
+        if (frameRes?.sessionId === sessionId && typeof frameRes.data === 'string' && frameRes.data) {
           const mime = typeof frameRes.mimeType === 'string' && frameRes.mimeType ? frameRes.mimeType : 'image/png';
           setRpcFrameSrc(`data:${mime};base64,${frameRes.data}`);
         }
@@ -264,6 +292,7 @@ export function BotScreenPanel({
         }));
         return;
       }
+      if (streamView.current) { setError(errorText(failure)); return; }
       setRpcState(prev => ({
         live: false,
         userControl: false,
@@ -286,10 +315,11 @@ export function BotScreenPanel({
     takeoverSessionIdRef.current = '';
     setRpcState(null);
     setRpcFrameSrc('');
-    if (!open || !canUseRpcFallback) return;
+    if (!open || !visible || !canUseRpcFallback) return;
     void refreshRpcStatus();
+    let ticks = 0;
     const poll = window.setInterval(() => {
-      void refreshRpcStatus();
+      if (!streamView.current || ++ticks % 6 === 0) void refreshRpcStatus();
     }, POLL_MS);
     return () => {
       rpcGenRef.current += 1;
@@ -297,7 +327,7 @@ export function BotScreenPanel({
       takeoverSessionIdRef.current = '';
       window.clearInterval(poll);
     };
-  }, [open, canUseRpcFallback, refreshRpcStatus]);
+  }, [open, visible, canUseRpcFallback, refreshRpcStatus]);
 
   // 动画期间隐藏原生画面，稳定后再按占位元素位置贴上。
   useEffect(() => {
@@ -380,11 +410,14 @@ export function BotScreenPanel({
       } else if (canUseRpcFallback && rpcCall && baseParams) {
         const sid = await resolveCurrentSessionId();
         if (!sid) throw new Error(t('还没有活跃的虚拟屏幕会话', 'No active virtual screen session'));
-        await rpcCall('takeoverShower', {
-          ...baseParams,
-          sessionId: sid,
-        });
-        takeoverSessionIdRef.current = sid;
+        if (!stream.legacy && !stream.ready) return;
+        const taken = await rpcCall('takeoverShower', {
+          ...baseParams, sessionId: sid, ...(stream.viewId ? { viewId: stream.viewId } : {}),
+        }) as { sessionId?: string; phase?: string };
+        if (taken?.sessionId !== sid || taken.phase !== 'ready' || stream.viewId !== streamView.current) {
+          throw new Error(t('接管未确认，请重试', 'Takeover not confirmed. Try again.'));
+        }
+        takeoverSessionIdRef.current = stream.viewId ?? sid;
         await refreshRpcStatus(true);
       }
     } catch (failure) {
@@ -538,7 +571,19 @@ export function BotScreenPanel({
     })();
   };
 
-  const onRpcKeyDown = (e: ReactKeyboardEvent<HTMLImageElement>) => {
+  async function sendKey(input: Extract<ShowerStreamEvent, { type: 'text' | 'key' }>) {
+    if (!rpcInteractive) return;
+    if (stream.send) return stream.send(input);
+    if (!rpcCall || !rpcSessionId) return;
+    try {
+      await rpcCall('sendShowerInput', { ...baseParams, sessionId: rpcSessionId, input });
+      await refreshRpcStatus(true);
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }
+
+  const onRpcKeyDown = (e: ReactKeyboardEvent<HTMLImageElement | HTMLCanvasElement>) => {
     if (e.nativeEvent.isComposing) return;
     // Shift+Escape exits focus from the screen canvas cleanly so keyboard users are never trapped.
     if (e.key === 'Escape' && e.shiftKey) {
@@ -551,7 +596,7 @@ export function BotScreenPanel({
 
     if (!rpcState?.live) return;
 
-    if (!rpcState.userControl) {
+    if (!rpcInteractive) {
       if ((e.key === 'Enter' || e.key === ' ') && !busy) {
         e.preventDefault();
         void takeover();
@@ -565,50 +610,22 @@ export function BotScreenPanel({
     // Preserve Tab for normal focus order.
     if (e.key === 'Tab') return;
     if (busy || !canUseRpcFallback || !rpcCall || !baseParams) return;
-    const sid = rpcState.sessionId || lastSessionIdRef.current;
-    if (!sid) return;
-
     const mappedKey = RPC_KEY_MAP[e.key];
     if (mappedKey) {
       e.preventDefault();
       if (mappedKey === 'ESCAPE') e.stopPropagation();
-      const modifiers: string[] = [];
+      const modifiers: Array<'CTRL' | 'ALT' | 'SHIFT' | 'META'> = [];
       if (e.ctrlKey) modifiers.push('CTRL');
       if (e.altKey) modifiers.push('ALT');
       if (e.shiftKey) modifiers.push('SHIFT');
       if (e.metaKey) modifiers.push('META');
-      void (async () => {
-        try {
-          await rpcCall('sendShowerInput', {
-            ...baseParams,
-            sessionId: sid,
-            input: modifiers.length
-              ? { type: 'key', key: mappedKey, modifiers }
-              : { type: 'key', key: mappedKey },
-          });
-          await refreshRpcStatus(true);
-        } catch (failure) {
-          setError(errorText(failure));
-        }
-      })();
+      void sendKey({ type: 'key', key: mappedKey, modifiers });
       return;
     }
 
     if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
       e.preventDefault();
-      const text = e.key;
-      void (async () => {
-        try {
-          await rpcCall('sendShowerInput', {
-            ...baseParams,
-            sessionId: sid,
-            input: { type: 'text', text },
-          });
-          await refreshRpcStatus(true);
-        } catch (failure) {
-          setError(errorText(failure));
-        }
-      })();
+      void sendKey({ type: 'text', text: e.key });
     }
   };
 
@@ -616,7 +633,8 @@ export function BotScreenPanel({
   const supported = isNativeClient || canUseRpcFallback;
   const phase = supported ? activeState?.phase ?? 'connecting' : 'unsupported';
   const live = supported && phase === 'live' && activeState?.live === true;
-  const userControl = live && activeState?.userControl === true;
+  const userControl = live && (isNativeClient ? activeState?.userControl === true : rpcInteractive);
+  const hasPicture = isNativeClient || (stream.legacy ? !!rpcFrameSrc : stream.ready);
 
   let statusText = '';
   if (!supported) {
@@ -650,6 +668,7 @@ export function BotScreenPanel({
           : phase === 'connecting'
             ? t('连接中', 'Connecting')
             : t('空闲', 'Idle')
+    : !hasPicture ? stream.error ? t('画面中断', 'Stream interrupted') : t('等待画面', 'Waiting for video')
     : userControl ? t('已接管', 'In control') : t('实时查看', 'Live view');
 
   return (
@@ -710,7 +729,8 @@ export function BotScreenPanel({
               disabled={busy}
               onClick={() => {
                 if (isNativeClient) pushLayout();
-                else void refreshRpcStatus(true);
+                else if (stream.legacy) void refreshRpcStatus(true);
+                else stream.refresh();
                 setHelpOpen(false);
               }}
             >
@@ -765,7 +785,28 @@ export function BotScreenPanel({
 
       {/* Full-Screen Center Stage (always-dark stage tokens) */}
       <div className="grok-computer-stage" ref={stageRef}>
-        {!isNativeClient && live && rpcFrameSrc ? (
+        {!isNativeClient && live && !stream.legacy && (
+          <>
+            <canvas
+              ref={stream.attach}
+              className="grok-computer-frame-img"
+              style={{ display: stream.ready ? undefined : 'none' }}
+              tabIndex={0}
+              aria-label={t('虚拟屏实时画面', 'Live virtual display')}
+              {...pointer}
+              onAuxClick={e => e.preventDefault()}
+              onKeyDown={onRpcKeyDown}
+              onContextMenu={e => e.preventDefault()}
+            />
+            {!stream.ready && <div className="grok-computer-empty-status" role="status">
+              {stream.error ? <>
+                <p>{t('画面中断，已暂停输入。', 'Stream interrupted. Input paused.')} {stream.error}</p>
+                <Button onClick={stream.refresh}>{t('重新连接', 'Reconnect')}</Button>
+              </> : t('正在连接视频…', 'Connecting video…')}
+            </div>}
+          </>
+        )}
+        {!isNativeClient && stream.legacy && live && rpcFrameSrc ? (
           <img
             ref={imgRef}
             className={`grok-computer-frame-img${userControl ? ' interactive' : ''}`}
@@ -837,12 +878,16 @@ export function BotScreenPanel({
       {live && (
         <footer className="grok-computer-bottombar">
           <span role="status">
+            {!isNativeClient && stream.legacy && t('截图兼容模式 · ', 'Snapshot mode · ')}
             {userControl
               ? t('已接管，可直接触控。Bot 也可能同时操作。', 'In control. Touch to interact. The Bot may also act.')
               : t('接管会中断 Bot 当前任务。', 'Taking over interrupts the Bot’s current task.')}
           </span>
+          {userControl && rpcState?.platform === 'android' && rpcCall && (
+            <Button variant="ghost" onClick={() => void sendKey({ type: 'key', key: 'BACK' })}>{t('安卓返回', 'Android Back')}</Button>
+          )}
           {!userControl && (
-            <Button disabled={busy} onClick={() => void takeover()}>
+            <Button disabled={busy || !hasPicture} onClick={() => void takeover()}>
               {busy ? t('正在接管…', 'Taking over…') : t('接管控制', 'Take over')}
             </Button>
           )}

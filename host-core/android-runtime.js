@@ -796,17 +796,18 @@ export function createAndroidBridge(options = {}) {
       return;
     }
     const connection = liveTarget.kind === 'connection';
-    const isScope = !connection && liveTarget.kind === 'scopes';
+    const isScope = liveTarget.kind === 'scopes';
+    const isShower = liveTarget.kind === 'shower';
     const atLimit = connection
       ? [...observers.values()].some((rec) => rec.connection)
-      : [...observers.values()].filter((rec) => !rec.connection && Boolean(rec.isScope) === isScope).length >=
+      : !isShower && [...observers.values()].filter(rec => !rec.connection && !rec.isShower && rec.isScope === isScope).length >=
         (isScope ? BRIDGE_MAX_SCOPE_OBSERVERS : BRIDGE_MAX_OBSERVERS);
     if (!broker || atLimit) {
       void busyError(cmd.id);
       return;
     }
     const controller = new AbortController();
-    const rec = { controller, done: false, op: null, terminal: null, connection, isScope };
+    const rec = { controller, done: false, op: null, terminal: null, connection, isScope, isShower };
     // Register before dispatch so an immediate snapshot cannot arrive unrouted.
     observers.set(cmd.id, rec);
     rec.op = (async () => {

@@ -16,6 +16,7 @@ import {
   writeControlError,
 } from './control-http.js';
 import { serveBotLive, serveWorkLive, serveScopesLive } from './control-live.js';
+import { attachShowerChannel } from './shower-channel.js';
 import { resolveRuntimeExtensions } from './extension-manager.js';
 import { MEMORY_HTTP_INACTIVITY_MS, normalizeControlCall } from './remote-control-protocol.js';
 import {
@@ -23,6 +24,7 @@ import {
   normalizeShowerFrameLimits,
   normalizeShowerInput,
   normalizeShowerSessionId,
+  normalizeShowerViewId,
   normalizeShowerTarget,
 } from './shower-protocol.js';
 
@@ -269,6 +271,12 @@ export async function openControlServer(options) {
       }
     })());
   });
+  const closeShower = attachShowerChannel(server, runtime, req => {
+    authorize(req);
+    const center = ctx.getServiceStatus?.().center;
+    if (closed || (center && center.state !== 'ready')) throw new ControlHttpError(503, 'CENTER_OFFLINE', 'center is not ready');
+    return extractControlCaller(req);
+  }, track);
   // 头部/请求体读取有界，慢请求不会让关闭无限等待。
   server.headersTimeout = 15000;
   server.requestTimeout = 60000;
@@ -298,6 +306,7 @@ export async function openControlServer(options) {
       const errors = [];
       const serverClosed = new Promise((resolve) => server.once('close', resolve));
       // 先关闭监听与本次连接：慢请求体读取被取消，不会拖住关闭。
+      closeShower();
       try { server.close(); } catch (err) { errors.push(err); }
       try { server.closeIdleConnections(); } catch (err) { errors.push(err); }
       try { server.closeAllConnections(); } catch (err) { errors.push(err); }
@@ -789,15 +798,21 @@ async function respondGoogleApproval(host, runtime, params, body, req, res) {
 
 async function showerInput(host, runtime, params, body, req, res) {
   assertNoQuery(req);
-  const target = showerTarget(body, ['sessionId', 'input']);
+  const target = showerTarget(body, ['sessionId', 'input', 'viewId']);
+  const viewId = body.viewId === undefined ? undefined : normalizeShowerViewId(body.viewId);
   const sessionId = normalizeShowerSessionId(body.sessionId);
-  writeControlJson(res, 200, await runtime.sendShowerInput(target, sessionId, normalizeShowerInput(body.input)));
+  writeControlJson(res, 200, await runtime.sendShowerInput(target, sessionId, normalizeShowerInput(body.input), {
+    caller: extractControlCaller(req), viewId,
+  }));
 }
 
 async function showerTakeover(host, runtime, params, body, req, res) {
   assertNoQuery(req);
-  const target = showerTarget(body, ['sessionId']);
-  writeControlJson(res, 200, await runtime.takeoverShower(target, normalizeShowerSessionId(body.sessionId)));
+  const target = showerTarget(body, ['sessionId', 'viewId']);
+  const viewId = body.viewId === undefined ? undefined : normalizeShowerViewId(body.viewId);
+  writeControlJson(res, 200, await runtime.takeoverShower(target, normalizeShowerSessionId(body.sessionId), {
+    viewId, caller: extractControlCaller(req),
+  }));
 }
 
 async function showerRelease(host, runtime, params, body, req, res) {

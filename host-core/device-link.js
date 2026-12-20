@@ -264,10 +264,10 @@ export async function openDeviceLink(options) {
     return sendFrame(frame);
   }
 
-  function sendBrowserFrame(bytes) {
+  function sendVideoPacket(bytes, feedback = false) {
     const ws = currentWs;
-    if (!ready || !ws || ws.readyState !== WebSocket.OPEN ||
-        ws.bufferedAmount + bytes.length > BROWSER_STREAM_HIGH_WATER_BYTES) return false;
+    const limit = feedback ? RELAY_HIGH_WATER_BYTES : BROWSER_STREAM_HIGH_WATER_BYTES;
+    if (!ready || !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount + bytes.length > limit) return false;
     ws.send(bytes, { binary: true }, (err) => {
       if (err && ws === currentWs && !closed) ws.terminate();
     });
@@ -329,9 +329,10 @@ export async function openDeviceLink(options) {
   // 完成本机身份核对与 SSE，send 只走已认证 ready 后的当前 socket。
   const liveReceiver = createHostLiveReceiver({
     deviceId: log.deviceId,
-    observe: control ? (target, { signal } = {}) => control.live(log.deviceId, target, { signal }) : null,
+    observe: control ? (target, options) => control.live(log.deviceId, target, options) : null,
     prepareBrowserFrames: control?.prepareBrowserFrames,
-    sendBrowserFrame,
+    openShower: control?.openShower,
+    sendBrowserFrame: sendVideoPacket,
     send: (frame) => (ready ? sendFrame(frame) : false),
   });
 
@@ -450,14 +451,14 @@ export async function openDeviceLink(options) {
         browserEgress.handle(frame);
         return;
       }
-      if (frame.type === 'live-request' || frame.type === 'live-cancel' || frame.type === 'live-ack') {
+      if (frame.type === 'live-request' || frame.type === 'live-cancel' || frame.type === 'live-ack' || frame.type === 'shower-input') {
         try {
           liveReceiver.handle(frame);
         } catch { /* live 接收器内部异常不影响传输；其自身状态负责诊断 */ }
         return;
       }
       // Module 14：客户端方向 live 帧不允许出现在 Host 侧，视为协议违规。
-      if (frame.type === 'live-frame' || frame.type === 'live-end' || frame.type === 'devices-result' || frame.type === 'browser-frame') {
+      if (frame.type === 'live-frame' || frame.type === 'live-end' || frame.type === 'devices-result' || frame.type === 'browser-frame' || frame.type === 'shower-frame') {
         block('BAD_FRAME');
         ws.terminate();
         return;

@@ -21,6 +21,7 @@ import { CONTROL_ERROR_CODES } from './remote-control-protocol.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { relayControlCaller } from './host-control.js';
+import { isShowerFeedback, routeShowerPacket } from './shower-stream-packet.js';
 import { encodeBrowserStreamPacket } from './bot-browser/stream-packet.js';
 import { createBrowserScreencastFrameCredit } from './bot-browser/vendor/orca/browser-screencast-frame-credit.js';
 
@@ -68,7 +69,7 @@ function fixedCode(err) {
  * reset/close 不会遗忘。
  */
 export function createHostLiveReceiver({
-  deviceId, observe, prepareBrowserFrames, sendBrowserFrame, send, liveExtensions = NO_LIVE_EXTENSIONS,
+  deviceId, observe, openShower, prepareBrowserFrames, sendBrowserFrame: sendVideoPacket, send, liveExtensions = NO_LIVE_EXTENSIONS,
 }) {
   let generation = 0;
   let closed = false;
@@ -100,7 +101,7 @@ export function createHostLiveReceiver({
   function countActiveByScope(isScope) {
     let count = 0;
     for (const rec of active.values()) {
-      if (rec.isScope === isScope) count += 1;
+      if (!rec.isShower && rec.isScope === isScope) count += 1;
     }
     return count;
   }
@@ -408,6 +409,32 @@ export function createHostLiveReceiver({
     track(rec, promise);
   }
 
+  function runShowerSubscription(rec, { target, fromDeviceId }) {
+    rec.controller = new AbortController();
+    const { signal } = rec.controller;
+    track(rec, (async () => {
+      try {
+        const channel = openShower(deviceId, target, {
+          signal, caller: relayControlCaller(fromDeviceId),
+          onSend: write => { rec.write = write; },
+        });
+        for await (const payload of channel) {
+          if (!canSend(rec)) return;
+          const feedback = isShowerFeedback(payload);
+          if (!sendVideoPacket(routeShowerPacket(rec.routeId, payload), feedback) && feedback) {
+            finish(rec, { reason: 'error', code: 'BACKPRESSURE' });
+            return;
+          }
+        }
+        finish(rec, { reason: 'session_closed' });
+      } catch (error) {
+        if (!signal.aborted) finish(rec, { reason: 'error', code: fixedCode(error) });
+      } finally {
+        rec.controller.abort();
+      }
+    })());
+  }
+
   function runBrowserSubscription(rec, frame) {
     const controller = new AbortController();
     rec.controller = controller;
@@ -465,7 +492,7 @@ export function createHostLiveReceiver({
               finish(rec, { reason: 'error', code: 'BAD_FRAME' });
               return;
             }
-            if (sendBrowserFrame(bytes)) {
+            if (sendVideoPacket(bytes)) {
               credit.recordSent(captured.seq);
               rec.prevSequence = captured.seq;
               lastDigest = digest;
@@ -489,11 +516,13 @@ export function createHostLiveReceiver({
 
   function handleRequest(frame) {
     if (closed) return;
+    const isShower = frame.target.kind === 'shower';
     const isBrowser = frame.target.kind === 'browser';
     const isScope = frame.target.kind === 'scopes';
     if (
+      isShower ? (!negotiatedExtensions.showerVideo || !openShower || !sendVideoPacket) :
       isBrowser
-        ? (!negotiatedExtensions.browserScreencast || !prepareBrowserFrames || !sendBrowserFrame)
+        ? (!negotiatedExtensions.browserScreencast || !prepareBrowserFrames || !sendVideoPacket)
         : isScope
           ? (!negotiatedExtensions.scopeDirectory || !observe)
           : !observe
@@ -504,14 +533,14 @@ export function createHostLiveReceiver({
     // 活动期重复 routeId 绝不双启动；scope 目录与 primary/work/browser 独立配额。
     if (active.has(frame.routeId)) return;
     const limit = isScope ? LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS : LIVE_MAX_HOST_SUBSCRIPTIONS;
-    if (countActiveByScope(isScope) >= limit) {
+    if (!isShower && countActiveByScope(isScope) >= limit) {
       send({ type: 'live-end', routeId: frame.routeId, reason: 'error', code: 'RPC_BUSY' });
       return;
     }
     const rec = {
       routeId: frame.routeId,
       gen: generation,
-      isScope,
+      isScope, isShower,
       liveExtensions: negotiatedExtensions,
       // 中继声明双端均协商 primary-delta-v1 才发字段增量；否则保持完整快照。
       delta: frame.delta === true && frame.target.kind === 'primary' && negotiatedExtensions.primaryDelta === true,
@@ -526,7 +555,8 @@ export function createHostLiveReceiver({
       state: null,
     };
     active.set(rec.routeId, rec);
-    if (isBrowser) runBrowserSubscription(rec, frame);
+    if (isShower) runShowerSubscription(rec, frame);
+    else if (isBrowser) runBrowserSubscription(rec, frame);
     else if (isScope) runScopeSubscription(rec, frame.target);
     else runSubscription(rec, frame.target);
   }
@@ -543,7 +573,10 @@ export function createHostLiveReceiver({
     if (!frame || typeof frame !== 'object' || typeof frame.type !== 'string') return;
     if (frame.type === 'live-request') handleRequest(frame);
     else if (frame.type === 'live-cancel') handleCancel(frame);
-    else if (frame.type === 'live-ack') {
+    else if (frame.type === 'shower-input') {
+      const rec = active.get(frame.streamId);
+      if (rec?.write && canSend(rec)) rec.write(frame.payload);
+    } else if (frame.type === 'live-ack') {
       const rec = active.get(frame.routeId);
       if (rec?.credit && canSend(rec) && rec.prevSequence !== null && frame.seq <= rec.prevSequence) {
         rec.credit.acknowledge(frame.seq);

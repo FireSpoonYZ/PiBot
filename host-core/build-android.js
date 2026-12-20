@@ -9,6 +9,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { readFile, writeFile, copyFile, mkdir, readdir, access, stat, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { patchPiDurable } from './patch-pi-durable.js';
+import { buildShowerQos, rustdeskProtoDefine } from './build-shower-qos.js';
 import { downloadVerified } from './prepare-android-tools.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -184,6 +185,9 @@ async function writePayloadFiles(metafile, outfile, absWorkingDir, toolNotices) 
   files.set('host-runtime.mjs', { path: 'host-runtime.mjs' });
   await copyFile(path.join(HERE, 'node_modules', 'quickjs-wasi', 'quickjs.wasm'), path.join(OUT_DIR, 'quickjs.wasm'));
   files.set('quickjs.wasm', { path: 'quickjs.wasm' });
+  await mkdir(path.join(OUT_DIR, 'build'), { recursive: true });
+  await copyFile(buildShowerQos(), path.join(OUT_DIR, 'build/rustdesk-qos.wasm'));
+  files.set('build/rustdesk-qos.wasm', { path: 'build/rustdesk-qos.wasm' });
 
   const icuArchiveName = `icu4c-${ICU_VERSION}-data-bin-l.zip`;
   const icuArchive = await downloadVerified(
@@ -326,6 +330,7 @@ async function main() {
   await mkdir(METAFILE_DIR, { recursive: true });
   const result = await esbuild.build({
     entryPoints: [entry],
+    define: rustdeskProtoDefine(),
     bundle: true,
     platform: 'node',
     format: 'esm',

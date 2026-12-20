@@ -4,7 +4,7 @@
 // BotIdentity actor and taskId travel as native frame side fields (never model
 // arguments), the payload is the unified input/launch/limits, and native
 // results are converted to the shared Session/Frame shapes. Ownership on the
-// Java side is keyed by the trusted five-field actor; sessionId is only the
+// Java side is keyed by the trusted device and Bot; sessionId is only the
 // opaque handle the surface must echo back, so no parallel desktop is created
 // and status never starts Shower or wakes Shizuku.
 import { randomUUID } from 'node:crypto';
@@ -38,16 +38,15 @@ const KEYS = Object.freeze([
   ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
   ...'0123456789',
   ...Array.from({ length: 12 }, (_, index) => `F${index + 1}`),
-  // Android-only names: the native surface maps them to the system BACK / HOME
-  // behaviour instead of silently approximating them with another key.
+  // BACK stays on the virtual display; ANDROID_HOME opens its app picker.
   'BACK', 'ANDROID_HOME',
 ]);
 
 // Android starts apps inside its own virtual display; the shower_surface command
-// set has no process launcher and no native preview window (frames only).
+// set has no process launcher or control-plane native preview window.
 const CAPABILITIES = Object.freeze({
   launchKinds: Object.freeze(['app']),
-  inputKinds: Object.freeze(['click', 'drag', 'scroll', 'key', 'text']),
+  inputKinds: Object.freeze(['pointer', 'click', 'drag', 'scroll', 'key', 'text']),
   keys: KEYS,
   nativePreview: false,
 });
@@ -320,15 +319,18 @@ export function createAndroidShowerBackend({ nativeBridge } = {}) {
     // created a surface, and close must still release it.
     owned.set(sessionId, record);
     let result;
+    const legacy = options.androidCreate;
+    const dimensions = legacy ? { ...createOptions, dpi: legacy.dpi, bitrateKbps: legacy.bitrateKbps } : createOptions;
     try {
       result = await callNative(nativeBridge,
-        nativeRequest(record, 'ensure', { options: createOptions ?? {} }, options),
+        nativeRequest(record, 'ensure', { options: dimensions ?? {} }, options),
         { signal: options.signal, mutating: true });
     } catch (err) {
       if (err?.outcome === 'not-sent') owned.delete(sessionId); // provably never created
       throw err;
     }
-    return sessionSnapshot(result, record, 'ready');
+    if (legacy) legacy.created = result.created;
+    return { ...sessionSnapshot(result, record, 'ready'), reused: result.reused === true };
   }
 
   async function frame(record, limits, options = {}) {
@@ -338,6 +340,38 @@ export function createAndroidShowerBackend({ nativeBridge } = {}) {
       nativeRequest(record, 'frame', { limits: resolved }, options),
       { signal: options.signal });
     return frameFrom(result, record, resolved);
+  }
+
+  async function* video(record, { codec, fps, signal, qos, channel }) {
+    sessionIdOf(record);
+    let after = 0;
+    let bitrateKbps = 0;
+    while (!signal.aborted) {
+      const options = { source: 'human', taskId: 'human:' + randomUUID(), signal };
+      if (codec === 'jpeg') {
+        // Compatibility only: no Annex B decoder, rotation or unavailable encoder.
+        const image = await frame(record, {}, options);
+        yield { ...image, codec, key: true };
+        await new Promise(resolve => setTimeout(resolve, 1000 / Math.min(8, fps)));
+        continue;
+      }
+      const refresh = !!channel.refresh;
+      channel.refresh = false;
+      const result = await callNative(nativeBridge,
+        nativeRequest(record, 'nextVideo', { options: { after, fps: qos.fps, bitrateKbps, refresh } }, options), { signal });
+      requireEcho(result, record);
+      if (result.pending) {
+        if (refresh) channel.refresh = true;
+        continue;
+      }
+      if (!Number.isSafeInteger(result.seq) || result.seq <= after ||
+          (!result.key && result.seq !== after + 1)) {
+        throw backendFailed('Invalid Android video sequence');
+      }
+      after = result.seq;
+      bitrateKbps = qos.bitrate(result.width, result.height);
+      yield { ...result, codec, imageWidth: result.width, imageHeight: result.height };
+    }
   }
 
   // callId stays a Host-side receipt concern; the native frame only carries the
@@ -396,6 +430,7 @@ export function createAndroidShowerBackend({ nativeBridge } = {}) {
     return {
       sessionId,
       phase: PHASES.has(result.phase) ? result.phase : 'closed',
+      released: result.released !== false,
     };
   }
 
@@ -426,5 +461,5 @@ export function createAndroidShowerBackend({ nativeBridge } = {}) {
     }
   }
 
-  return { platform: PLATFORM, status, ensure, frame, input, secretInput, launch, release, close };
+  return { platform: PLATFORM, status, ensure, frame, video, input, secretInput, launch, release, close };
 }

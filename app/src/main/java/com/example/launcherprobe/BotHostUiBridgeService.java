@@ -560,6 +560,7 @@ public final class BotHostUiBridgeService extends Service {
             Observation record = new Observation(observationId, true);
             record.connection = connection;
             record.isScope = isScope;
+            record.shower = "shower".equals(target.optString("kind"));
             synchronized (resources) {
                 ensureOpen();
                 int business = 0;
@@ -571,12 +572,12 @@ public final class BotHostUiBridgeService extends Service {
                         else watch = true;
                     } else if (item.isScope) {
                         scopeCount++;
-                    } else {
+                    } else if (!item.shower) {
                         business++;
                     }
                 }
                 if (connection) observations.values().removeIf(item -> item.connection && item.closed);
-                if (connection ? watch : (isScope ? scopeCount >= MAX_SCOPE_OBSERVATIONS : business >= MAX_OBSERVATIONS))
+                if (connection ? watch : (isScope ? scopeCount >= MAX_SCOPE_OBSERVATIONS : !record.shower && business >= MAX_OBSERVATIONS))
                     throw new IllegalStateException("观察数已达上限");
                 if (observations.containsKey(observationId)) throw new IllegalArgumentException("observationId 已存在");
                 observations.put(observationId, record);
@@ -617,7 +618,9 @@ public final class BotHostUiBridgeService extends Service {
                     observations.remove(record.id);
                 }
             }
-            send(BotHostUiProtocol.event(BotHostUiProtocol.EVENT_CLIENT_FRAME, event));
+            JSONObject frame = BotHostUiProtocol.event(BotHostUiProtocol.EVENT_CLIENT_FRAME, event);
+            if (BotHostUiProtocol.isShowerPicture(BotHostUiProtocol.EVENT_CLIENT_FRAME, event)) sendBestEffort(frame, 2);
+            else send(frame);
         }
 
         private void ensureOpen() throws IOException {
@@ -627,12 +630,13 @@ public final class BotHostUiBridgeService extends Service {
 
         // ---------- 观察（本会话独占；断开/暂停只停自己） ----------
 
-        /** 先登记再 observe，避免初始帧早于句柄；容量上限 8。client 记录无 manager 句柄，按 id 撤销。 */
+        /** 先登记再 observe，避免初始帧早于句柄。client 记录无 manager 句柄，按 id 撤销。 */
         private final class Observation {
             final String id;
             final boolean client;
             boolean connection;
             boolean isScope;
+            boolean shower;
             volatile boolean closed;
             volatile BotHostManager.Observation handle;
 
@@ -677,7 +681,7 @@ public final class BotHostUiBridgeService extends Service {
                 int business = 0;
                 int scopeCount = 0;
                 for (Observation item : observations.values()) {
-                    if (item.connection) continue;
+                    if (item.connection || item.shower) continue;
                     if (item.isScope) scopeCount++;
                     else business++;
                 }

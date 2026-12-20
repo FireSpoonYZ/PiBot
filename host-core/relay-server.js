@@ -29,15 +29,8 @@ import {
 } from './relay-protocol.js';
 import { assertId, digest, messageError } from './message-protocol.js';
 import { openControlRoutes } from './relay-control.js';
-import {
-  openLiveRoutes,
-  LIVE_MAX_CLIENT_SUBSCRIPTIONS,
-  LIVE_MAX_HOST_SUBSCRIPTIONS,
-  LIVE_MAX_SUBSCRIPTIONS,
-  LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS,
-  LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS,
-  LIVE_MAX_SCOPE_SUBSCRIPTIONS
-} from './relay-live.js';
+import { openLiveRoutes } from './relay-live.js';
+import { isShowerFeedback } from './shower-stream-packet.js';
 import {
   ALL_LIVE_EXTENSIONS,
   NO_LIVE_EXTENSIONS,
@@ -52,7 +45,7 @@ import {
   projectLiveUpdateForPeer
 } from './remote-live-protocol.js';
 import { controlMethodTimeoutMs, controlMethodVersion, normalizeControlCall } from './remote-control-protocol.js';
-import { addressBrowserStreamPacket, BROWSER_STREAM_HIGH_WATER_BYTES } from './bot-browser/stream-packet.js';
+import { addressBrowserStreamPacket as addressVideoPacket, BROWSER_STREAM_HIGH_WATER_BYTES } from './bot-browser/stream-packet.js';
 import { CLIPBOARD_UPGRADE_HEADER, createClipboardRelay } from './clipboard-relay.js';
 
 const DEFAULT_PORT = 8790;
@@ -871,26 +864,12 @@ export async function openRelayServer(options = {}) {
       const code = !peer || !peerUsable(peer) ? 'OFFLINE' : 'CONTROL_UNAVAILABLE';
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, code);
     }
-    if (frame.target.kind === 'browser' && !peer.liveExtensions.browserScreencast) {
+    if ((frame.target.kind === 'browser' && !peer.liveExtensions.browserScreencast) ||
+        (frame.target.kind === 'shower' && !peer.liveExtensions.showerVideo)) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'CONTROL_UNAVAILABLE');
     }
     if (frame.target.kind === 'scopes' && !peer.liveExtensions.scopeDirectory) {
       return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'CONTROL_UNAVAILABLE');
-    }
-    const isScope = frame.target.kind === 'scopes';
-    const atLimit = isScope
-      ? (
-        liveRoutes.scopeSize() >= LIVE_MAX_SCOPE_SUBSCRIPTIONS ||
-        liveRoutes.countClientScopes(conn) >= LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS ||
-        liveRoutes.countHostScopes(peer) >= LIVE_MAX_HOST_SCOPE_SUBSCRIPTIONS
-      )
-      : (
-        liveRoutes.size() >= LIVE_MAX_SUBSCRIPTIONS ||
-        liveRoutes.countClient(conn) >= LIVE_MAX_CLIENT_SUBSCRIPTIONS ||
-        liveRoutes.countHost(peer) >= LIVE_MAX_HOST_SUBSCRIPTIONS
-      );
-    if (atLimit) {
-      return sendLiveEndFixed(conn, frame.watchId, frame.targetDeviceId, 'RPC_BUSY');
     }
     // Field deltas only when the watching client and the Host both negotiated
     // primary-delta-v1 with this relay; any legacy hop keeps full snapshots.
@@ -951,21 +930,42 @@ export async function openRelayServer(options = {}) {
     return record;
   }
 
-  function routeBrowserFrame(conn, packet) {
+  // A Shower channel is full duplex. Only the endpoints parse RustDesk messages.
+  function routeShowerInput(conn, packet) {
+    const record = liveRoutes.findByClientWatch(conn, packet.streamId);
+    if (record?.target.kind !== 'shower' || !peerUsable(record.host)) return;
+    const ws = record.host.ws;
+    if (ws.bufferedAmount + packet.bytes.length > RELAY_HIGH_WATER_BYTES) {
+      liveRoutes.remove(record.routeId);
+      writeFrame(ws, { type: 'live-cancel', routeId: record.routeId }, noop);
+      return sendLiveEndFixed(conn, record.watchId, record.targetDeviceId, 'BACKPRESSURE');
+    }
+    ws.send(addressVideoPacket(packet, record.routeId), { binary: true }, err => { if (err) ws.terminate(); });
+  }
+
+  function routeVideoFrame(conn, packet) {
     const record = receiveLiveRoute(conn, packet.streamId);
     if (!record) return;
-    if (record.target.kind !== 'browser' || (record.seq !== null && packet.seq <= record.seq)) {
+    const shower = packet.type === 'shower-frame';
+    if (shower ? record.target.kind !== 'shower' :
+        record.target.kind !== 'browser' || (record.seq !== null && packet.seq <= record.seq)) {
       return closeWith(conn, RELAY_CLOSE.BAD_FRAME);
     }
     const ws = record.client.ws;
-    if (ws.readyState !== WS_OPEN || ws.bufferedAmount + packet.bytes.length > BROWSER_STREAM_HIGH_WATER_BYTES) {
-      return; // Missing credit ACK lets the Host pace or probe this viewer.
+    const feedback = shower && isShowerFeedback(packet.payload);
+    const limit = feedback ? RELAY_HIGH_WATER_BYTES : BROWSER_STREAM_HIGH_WATER_BYTES;
+    if (ws.readyState !== WS_OPEN || ws.bufferedAmount + packet.bytes.length > limit) {
+      if (feedback) {
+        routeLiveCancel(record.client, record);
+        sendLiveEndFixed(record.client, record.watchId, record.targetDeviceId, 'BACKPRESSURE');
+      }
+      return; // The next sequence gap requests a fresh IDR; never queue stale pictures.
     }
     try {
-      ws.send(addressBrowserStreamPacket(packet, record.watchId), { binary: true }, (err) => {
+      ws.send(addressVideoPacket(packet, record.watchId), { binary: true }, (err) => {
         if (err) ws.terminate();
       });
-      record.seq = packet.seq;
+      if (!shower) record.seq = packet.seq;
       record.opening = false;
       delete record.openingDeadline;
     } catch {
@@ -1216,7 +1216,7 @@ export async function openRelayServer(options = {}) {
       if (frame.type === 'control-call' || frame.type === 'control-cancel') {
         // v1 control: any authenticated client
       } else if (
-        (frame.type === 'live-open' || frame.type === 'live-cancel' || frame.type === 'live-ack' ||
+        (frame.type === 'shower-input' || frame.type === 'live-open' || frame.type === 'live-cancel' || frame.type === 'live-ack' ||
           frame.type === 'devices-list' || frame.type === 'device-rename') &&
         conn.controlProtocol === 2
       ) {
@@ -1229,10 +1229,10 @@ export async function openRelayServer(options = {}) {
         return closeWith(conn, RELAY_CLOSE.REVOKED);
       }
     } else if (frame.type === 'control-call' || frame.type === 'control-cancel' ||
-               frame.type === 'live-open' || frame.type === 'live-cancel' || frame.type === 'live-ack' ||
+               frame.type === 'shower-input' || frame.type === 'live-open' || frame.type === 'live-cancel' || frame.type === 'live-ack' ||
                frame.type === 'devices-list' || frame.type === 'device-rename') {
       return closeWith(conn, RELAY_CLOSE.REVOKED);
-    } else if ((frame.type === 'live-frame' || frame.type === 'live-end' || frame.type === 'browser-frame') && conn.controlProtocol !== 2) {
+    } else if ((frame.type === 'live-frame' || frame.type === 'live-end' || frame.type === 'browser-frame' || frame.type === 'shower-frame') && conn.controlProtocol !== 2) {
       return closeWith(conn, RELAY_CLOSE.REVOKED);
     }
 
@@ -1283,14 +1283,17 @@ export async function openRelayServer(options = {}) {
         return routeLiveCancel(conn, frame);
       case 'live-ack':
         return routeLiveAck(conn, frame);
+      case 'shower-input':
+        return routeShowerInput(conn, frame);
       case 'devices-list':
         return routeDevicesList(conn, frame);
       case 'device-rename':
         return routeDeviceRename(conn, frame);
       case 'live-frame':
         return routeLiveFrame(conn, frame);
+      case 'shower-frame':
       case 'browser-frame':
-        return routeBrowserFrame(conn, frame);
+        return routeVideoFrame(conn, frame);
       case 'live-end':
         return routeLiveEnd(conn, frame);
       default:

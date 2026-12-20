@@ -119,6 +119,24 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <!-- Shower 空白虚拟屏默认应用选择页：受 DUMP 签名/特权权限保护的显式独立入口，无 intent-filter，
+             绝不声明 HOME/LAUNCHER，独立 taskAffinity 且排除出最近任务，仅允许在 PiBot 创建的 ShowerVirtualDisplay 运行。 -->
+        <activity
+            android:name=".ShowerHomeActivity"
+            android:allowTaskReparenting="false"
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:documentLaunchMode="intoExisting"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/shower_home_title"
+            android:launchMode="standard"
+            android:permission="android.permission.DUMP"
+            android:resizeableActivity="true"
+            android:stateNotNeeded="true"
+            android:taskAffinity=""
+            android:theme="@style/WebAppTheme"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
         <!-- 中心文件外部导入确认页：默认进程、非导出，绝不唤起 MainActivity/:tauri_ui；由下方两个独立 alias 暴露。 -->
         <activity
             android:name=".CenterFileImportActivity"

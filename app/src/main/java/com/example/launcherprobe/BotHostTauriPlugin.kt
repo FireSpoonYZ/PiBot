@@ -849,7 +849,20 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
                 return
             }
         }
-        val droppable = isFilesChanged
+        // A key frame supersedes only unsent pictures for this viewer, never input errors.
+        val picture = BotHostUiProtocol.isShowerPicture(event, data)
+        if (picture && data.optJSONObject("frame")?.optJSONObject("frame")?.optBoolean("key") == true) {
+            val observationId = data.optString("observationId")
+            queue.removeIf { queued ->
+                val old = queued.payload.optJSONObject("data")
+                val replace = queued.payload.optString("event") == event &&
+                    old?.optString("observationId") == observationId &&
+                    old.optJSONObject("frame")?.optString("type") == "shower-frame"
+                if (replace) pendingBytes -= queued.bytes
+                replace
+            }
+        }
+        val droppable = picture || isFilesChanged
             || isCenterChange
             || (event == BotHostUiProtocol.EVENT_CENTER_FILES_UPLOAD_PROGRESS
                 && data.optString("status") == "uploading")
@@ -861,6 +874,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
         payload.put("data", data)
         val bytes = payload.toString().toByteArray(Charsets.UTF_8).size.toLong()
         val live = queue.size + if (inFlight == null) 0 else 1
+        if (picture && live >= MAX_FRAMES - 2) return
         if (bytes > MAX_BYTES || live >= MAX_FRAMES || pendingBytes + bytes > MAX_BYTES) {
             if (droppable) return
             failStream()

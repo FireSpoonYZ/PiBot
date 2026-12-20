@@ -48,6 +48,7 @@ export const LIVE_EXTENSIONS_HEADER_WIRE = 'X-PiBot-Live-Extensions';
 export const LIVE_EXT_DURABLE_WAITS = 'durable-waits-v1';
 export const LIVE_EXT_HOST_SOURCES = 'host-sources-v1';
 export const LIVE_EXT_BROWSER_SCREENCAST = 'browser-screencast-v1';
+export const LIVE_EXT_SHOWER_VIDEO = 'shower-rustdesk-v2';
 export const LIVE_EXT_GOOGLE_APPROVAL = 'google-approval-v1';
 export const LIVE_EXT_CENTER_FILES = 'center-files-v1';
 // Primary chat field deltas: first frame is a full snapshot, later frames may be
@@ -62,6 +63,7 @@ export const SUPPORTED_LIVE_EXTENSIONS = Object.freeze([
   LIVE_EXT_DURABLE_WAITS,
   LIVE_EXT_HOST_SOURCES,
   LIVE_EXT_BROWSER_SCREENCAST,
+  LIVE_EXT_SHOWER_VIDEO,
   LIVE_EXT_GOOGLE_APPROVAL,
   LIVE_EXT_CENTER_FILES,
   LIVE_EXT_PRIMARY_DELTA,
@@ -75,6 +77,7 @@ export const ALL_LIVE_EXTENSIONS = Object.freeze({
   durableWaits: true,
   hostSources: true,
   browserScreencast: true,
+  showerVideo: true,
   googleApproval: true,
   centerFiles: true,
   primaryDelta: true,
@@ -89,6 +92,7 @@ export function normalizeLiveExtensions(value) {
   const durableWaits = value.durableWaits === true;
   const hostSources = value.hostSources === true;
   const browserScreencast = value.browserScreencast === true;
+  const showerVideo = value.showerVideo === true;
   const googleApproval = value.googleApproval === true;
   const centerFiles = value.centerFiles === true;
   const primaryDelta = value.primaryDelta === true;
@@ -97,6 +101,7 @@ export function normalizeLiveExtensions(value) {
     !durableWaits &&
     !hostSources &&
     !browserScreencast &&
+    !showerVideo &&
     !googleApproval &&
     !centerFiles &&
     !primaryDelta &&
@@ -108,6 +113,7 @@ export function normalizeLiveExtensions(value) {
     durableWaits &&
     hostSources &&
     browserScreencast &&
+    showerVideo &&
     googleApproval &&
     centerFiles &&
     primaryDelta &&
@@ -119,6 +125,7 @@ export function normalizeLiveExtensions(value) {
     durableWaits,
     hostSources,
     ...(browserScreencast ? { browserScreencast } : {}),
+    ...(showerVideo ? { showerVideo } : {}),
     ...(googleApproval ? { googleApproval } : {}),
     ...(centerFiles ? { centerFiles } : {}),
     ...(primaryDelta ? { primaryDelta } : {}),
@@ -142,6 +149,7 @@ export function parseLiveExtensionsHeader(raw) {
   let durableWaits = false;
   let hostSources = false;
   let browserScreencast = false;
+  let showerVideo = false;
   let googleApproval = false;
   let centerFiles = false;
   let primaryDelta = false;
@@ -153,6 +161,7 @@ export function parseLiveExtensionsHeader(raw) {
     if (token === LIVE_EXT_DURABLE_WAITS) durableWaits = true;
     else if (token === LIVE_EXT_HOST_SOURCES) hostSources = true;
     else if (token === LIVE_EXT_BROWSER_SCREENCAST) browserScreencast = true;
+    else if (token === LIVE_EXT_SHOWER_VIDEO) showerVideo = true;
     else if (token === LIVE_EXT_GOOGLE_APPROVAL) googleApproval = true;
     else if (token === LIVE_EXT_CENTER_FILES) centerFiles = true;
     else if (token === LIVE_EXT_PRIMARY_DELTA) primaryDelta = true;
@@ -162,6 +171,7 @@ export function parseLiveExtensionsHeader(raw) {
     durableWaits,
     hostSources,
     browserScreencast,
+    showerVideo,
     googleApproval,
     centerFiles,
     primaryDelta,
@@ -175,6 +185,7 @@ export function formatLiveExtensionsHeader(extensions) {
   if (ext.durableWaits) tokens.push(LIVE_EXT_DURABLE_WAITS);
   if (ext.hostSources) tokens.push(LIVE_EXT_HOST_SOURCES);
   if (ext.browserScreencast) tokens.push(LIVE_EXT_BROWSER_SCREENCAST);
+  if (ext.showerVideo) tokens.push(LIVE_EXT_SHOWER_VIDEO);
   if (ext.googleApproval) tokens.push(LIVE_EXT_GOOGLE_APPROVAL);
   if (ext.centerFiles) tokens.push(LIVE_EXT_CENTER_FILES);
   if (ext.primaryDelta) tokens.push(LIVE_EXT_PRIMARY_DELTA);
@@ -189,6 +200,7 @@ export function intersectLiveExtensions(local, remote) {
     durableWaits: a.durableWaits && b.durableWaits,
     hostSources: a.hostSources && b.hostSources,
     browserScreencast: a.browserScreencast && b.browserScreencast,
+    showerVideo: a.showerVideo && b.showerVideo,
     googleApproval: a.googleApproval && b.googleApproval,
     centerFiles: a.centerFiles && b.centerFiles,
     primaryDelta: a.primaryDelta && b.primaryDelta,
@@ -708,6 +720,16 @@ export function normalizeLiveTarget(target) {
     return { kind: target.kind, botId: target.botId, ...(work ? { scopeId: target.scopeId } : {}),
       ...(target.googleApproval === true ? { googleApproval: true } : {}) };
   }
+  if (target.kind === 'shower') {
+    rejectUnknownFields(target, new Set(['kind', 'botId', 'sessionId', 'codec', 'viewId', 'fps']), 'live target');
+    const { botId, sessionId, viewId, codec, fps } = target;
+    assertId(botId, 'target.botId');
+    assertId(sessionId, 'target.sessionId');
+    if (!isBrowserStreamId(viewId) || !['h264', 'jpeg'].includes(codec) || !Number.isInteger(fps) || fps < 1 || fps > 120) {
+      throw invalid('invalid Shower stream options');
+    }
+    return { kind: 'shower', botId, sessionId, viewId, codec, fps };
+  }
   if (target.kind === 'browser') {
     rejectUnknownFields(target, new Set(['kind', 'botId', 'pageId', 'sessionId', 'lease']), 'live target');
     assertId(target.botId, 'target.botId');
@@ -743,7 +765,7 @@ export function normalizeLiveTarget(target) {
       ...(scopeId !== undefined ? { scopeId } : {}),
     };
   }
-  throw invalid("live target.kind must be 'primary', 'work', 'browser' or 'scopes'");
+  throw invalid("live target.kind must be 'primary', 'work', 'browser', 'shower' or 'scopes'");
 }
 
 const LEARNING_KEYS = new Set([
@@ -1248,7 +1270,7 @@ export function normalizeLiveSnapshot(frame, target, options) {
   };
   if (isWork) snapshot.scopeId = frame.scopeId;
   if (target) {
-    if (target.kind === 'browser') throw invalid('browser routes require browser frame packets');
+    if (target.kind === 'browser' || target.kind === 'shower') throw invalid('video requires binary frame packets');
     if (target.kind === 'scopes') throw invalid('scopes routes require scope-snapshot or scope-update frames');
     if (frame.botId !== target.botId) throw invalid('snapshot botId does not match target');
     if (target.kind === 'work') {
@@ -1703,11 +1725,12 @@ function normalizeDevicesResult(frame) {
   throw invalid('devices-result ok must be a boolean');
 }
 
-function normalizeBrowserLiveAck(frame, idField, options) {
+function normalizeVideoAck(frame, idField, options) {
   rejectUnknownFields(frame, new Set(['type', idField, 'seq']), 'live-ack frame');
-  if (!resolveValidationExtensions(options).browserScreencast ||
+  const ext = resolveValidationExtensions(options);
+  if (!ext.browserScreencast ||
       !isBrowserStreamId(frame[idField]) || !isBrowserStreamSeq(frame.seq)) {
-    throw invalid('invalid browser live acknowledgement');
+    throw invalid('invalid stream acknowledgement');
   }
   return { type: 'live-ack', [idField]: frame[idField], seq: frame.seq };
 }
@@ -1717,6 +1740,9 @@ function normalizeWireLiveTarget(frame, idField, options) {
   const ext = resolveValidationExtensions(options);
   if (target.googleApproval && !ext.googleApproval) {
     throw invalid('googleApproval requires google-approval-v1 extension');
+  }
+  if (target.kind === 'shower' && (!ext.showerVideo || !isBrowserStreamId(frame[idField]))) {
+    throw invalid('Shower video extension or stream ID is missing');
   }
   if (target.kind === 'browser' && (!ext.browserScreencast ||
       !isBrowserStreamId(frame[idField]))) {
@@ -1752,7 +1778,7 @@ export function readLiveClientFrame(parsed, options) {
       return { type: 'live-cancel', watchId: parsed.watchId };
     }
     case 'live-ack':
-      return normalizeBrowserLiveAck(parsed, 'watchId', options);
+      return normalizeVideoAck(parsed, 'watchId', options);
     case 'devices-list': {
       rejectUnknownFields(parsed, new Set(['type', 'callId', 'limit', 'cursor', 'names']), 'devices-list frame');
       assertId(parsed.callId, 'callId');
@@ -1826,7 +1852,7 @@ export function readLiveServerFrame(parsed, options) {
       return { type: 'live-cancel', routeId: parsed.routeId };
     }
     case 'live-ack':
-      return normalizeBrowserLiveAck(parsed, 'routeId', options);
+      return normalizeVideoAck(parsed, 'routeId', options);
     case 'live-frame': {
       rejectUnknownFields(parsed, new Set(['type', 'watchId', 'targetDeviceId', 'frame']), 'live-frame frame');
       assertId(parsed.watchId, 'watchId');

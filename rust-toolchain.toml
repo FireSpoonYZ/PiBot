@@ -5,3 +5,4 @@
 # per-CI job (rustup target add) since they are not needed for host builds.
 channel = "1.99.1"
 profile = "minimal"
+targets = ["wasm32-unknown-unknown"]

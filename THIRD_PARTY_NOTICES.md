@@ -51,14 +51,48 @@ The required corresponding source is kept in this repository rather than represe
 | `showerclient/.../ShowerController.kt`, `ShowerBinderRegistry.kt` | `app/src/main/java/com/example/launcherprobe/ShowerController.java`, `ShowerManager.java` | Java host integration using the existing Shizuku permission channel and one controller-owned virtual display. Adds authenticated Binder handoff, strict coordinates, real error propagation and explicit release. |
 | `showerclient/.../ShowerServerManager.kt` | `OwnPermissionService.java`, `ShowerManager.java` | Replaces `/sdcard/Download/Operit`, broad `pkill`, Kotlin coroutines and a separate permission framework. The existing UID-checked UserService copies the generated asset directly to an app-owned `/data/local/tmp/e-launcher-shower-<uid>` directory, tracks and stops only its validated PID, and waits asynchronously for Binder handoff. |
 | `showerclient/.../IShowerService.java`, `ShowerBinderContainer.java` | `app/src/main/aidl/com/ai/assistance/shower/IShowerService.aidl`, `app/src/main/java/com/ai/assistance/shower/ShowerBinderContainer.java` | Equivalent Binder contract converted to AIDL and narrowed to used functions. Screenshots use `ParcelFileDescriptor` instead of Binder byte arrays. The parcelable container and broadcast action/key stay protocol-compatible. |
-| `tools/shower/app/src/main/java/com/ai/assistance/shower/` | `shower-server/src/main/` | Binder-only server with no Compose/video UI dependencies. Keeps Operit's virtual-display, capture, hidden-API workaround and display-scoped input implementation; enforces the host UID, forbids display 0, owns only one display, scales captures before PNG encoding, returns screenshot pipes, reports launch/input failures, sends swipe events at their actual timestamps, checks per-call Binder cancellation between gesture events, and exits only when no display is active. |
+| `tools/shower/app/src/main/java/com/ai/assistance/shower/` | `shower-server/src/main/` | Binder-only server with no Compose/video UI dependencies. Keeps Operit's virtual-display, capture, hidden-API workaround and display-scoped input implementation; enforces the host UID, forbids display 0, scopes each display to its owner, delivers bounded H.264 packets and a display-specific app picker capability, scales captures before PNG encoding, returns screenshot pipes, reports launch/input failures, sends swipe events at their actual timestamps, checks per-call Binder cancellation between gesture events, and exits only when no display is active. |
 | `showerclient/src/main/assets/shower-server.jar` | `shower-server/build.gradle`, `app/build.gradle` | The 1.08 MiB upstream prebuilt artifact is not copied. Gradle reproducibly builds the modified, source-present server APK and packages it under the expected `shower-server.jar` asset name. |
 
-The application uses the source-present Binder-only Shower server and a native `TextureView` overlay; no upstream video UI or scrcpy code is bundled.
+The application uses the source-present Binder-only Shower server and a native `TextureView` overlay; no Operit video UI or scrcpy code is bundled.
 
 Network requests use [OkHttp 3.14.9](https://github.com/square/okhttp/tree/parent-3.14.9), Copyright 2019 Square, Inc., under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
 The selected upstream source files contain no individual copyright headers. Attribution for retained derived sources is kept here and at their Java file headers; historical removed-source mappings are documented above; the Free Software Foundation copyright in the license text refers to that document, not authorship of Ogesture's code. No upstream license notice has been removed.
+
+## RustDesk 1.5.5 — Shower video and input
+
+Copyright © 2026 Purslane Tech Pte. Ltd. and the RustDesk contributors.
+[Upstream source](https://github.com/rustdesk/rustdesk/tree/c8fcee54fa301850cbe22190e0c2dc38ba4f67bf),
+revision `c8fcee54fa301850cbe22190e0c2dc38ba4f67bf`. Licensed under the GNU
+Affero General Public License, version 3 ([full text](LICENSE)). PiBot changes
+dated 2026-12-20 are distributed under the same license, without warranty.
+
+- `host-core/third-party/rustdesk/message.proto` is the complete, unchanged
+  `libs/base/protos/message.proto`. PiBot adds its own display, gesture and JPEG
+  metadata at runtime in `host-core/shower-rustdesk.js`, not in the upstream file.
+- `host-core/third-party/rustdesk/video_qos.rs` derives from `src/server/video_qos.rs`.
+  PiBot supplies imports and a monotonic clock, enables ABR, selects the Linux
+  first-reply behavior at runtime, and omits the RustDesk UI setting and trace
+  hooks. The seven files under `video_qos/tests/` are unchanged upstream tests.
+- `codec.rs` extracts quality presets, `Quality` and `base_bitrate` from
+  `libs/scrap/src/common/codec.rs` and the Android/H.264 branches of
+  `HwRamEncoder::calc_bitrate` from `libs/scrap/src/common/hwcodec.rs`. The
+  adapter uses actual encoded dimensions and the Host platform rather than
+  RustDesk's capture scaling or compile-time platform. PiBot's `lib.rs` and
+  `host-core/build-shower-qos.js` build this code as `rustdesk-qos.wasm`.
+- Adaptations, not verbatim copies: `src/server/{connection,video_service}.rs`
+  (delay probes, encoder sharing and pacing), `src/common.rs` and `src/client.rs`
+  (mouse masks, input and decode-rate sampling), `src/client/io_loop.rs`
+  (queue recovery and FPS feedback), and
+  `flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/{InputService,MainService}.kt`
+  (mouse gestures and ImageReader fallback). PiBot retains its own authenticated
+  transport, virtual-display capture, display-specific input and user interfaces.
+
+The corresponding source and build scripts are included in this repository.
+`protobufjs` is used to parse the schema; its license is included in the
+generated npm dependency notices. RustDesk's standalone application, public
+infrastructure and desktop-sharing service are not bundled.
 
 ## China mainland holiday arrangements
 

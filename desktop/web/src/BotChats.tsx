@@ -157,6 +157,7 @@ import { BotSettings, type BotSettingsTab } from './BotSettings';
 import type { CenterModelPicker } from '../../../host-core/desktop-client.js';
 import type { CenterAdminTab } from './SettingsPanel';
 import type { DesktopBotDirectoryEntry } from './types';
+import { showerSubscriber } from '../../../web/src/screen/showerStream';
 import { ShowerPreview } from './ShowerPreview';
 import { ChatTranscript } from './ChatTranscript';
 import type { ChatTurn, KnownBotSummary } from '../../../web/src/chatTurnModel';
@@ -2848,6 +2849,7 @@ export function PrimaryChatPane({
     }
   }, [inspectorTab]);
   /** 统一 Shower 面板的平台无关 RPC 适配：方法名/扁平参数由面板给出，身份仍取当前连接。 */
+  const subscribeShower = useMemo(() => showerSubscriber(api, api.identity, bot.botId), [api, bot.botId, sess]);
   const callShower = useCallback(
     (method: string, params: Record<string, unknown>): Promise<unknown> => {
       const current = api.identity;
@@ -5965,6 +5967,7 @@ export function PrimaryChatPane({
                   key={sess}
                   variant="desktop"
                   call={callShower}
+                  subscribe={subscribeShower}
                   botName={bot.role}
                   target={{ botId: bot.botId }}
                   connected={api.transportConnected && pageActive}

@@ -1,4 +1,5 @@
 gradlew text eol=lf
+host-core/third-party/rustdesk/** text eol=lf
 *.bat text eol=crlf
 gradle/wrapper/gradle-wrapper.jar binary
 desktop/linux/* text eol=lf

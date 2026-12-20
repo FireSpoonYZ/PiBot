@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { PrimaryIndex } from './runtime-docs.js';
 import { WorkIndex } from './work-context-docs.js';
 import { messageError } from './message-protocol.js';
+import { normalizeLiveTarget } from './remote-live-protocol.js';
 import { normalizeShowerSessionId, normalizeShowerTarget } from './shower-protocol.js';
 
 /** 人工操作没有模型调用：taskId 用非空合成值，原生帧不接受调用方或模型提供的身份。 */
@@ -89,16 +90,23 @@ export function createRuntimeShower({ host, getHarness, resolveWorkContext, take
       return manager.frame(actor, sessionId, limits, humanOptions());
     },
 
-    async sendShowerInput(target, sessionId, input) {
+    async watchShower(value, { signal, caller, channel }) {
+      const target = normalizeLiveTarget(value);
+      if (target.kind !== 'shower') throw messageError('INVALID_ARGUMENT', 'expected a Shower video target');
+      const { actor } = await resolve({ botId: target.botId });
+      return manager.video(actor, target, { signal, caller, channel });
+    },
+
+    async sendShowerInput(target, sessionId, input, { caller, viewId } = {}) {
       const { actor } = await resolve(target);
-      return manager.input(actor, sessionId, input, humanOptions());
+      return manager.input(actor, sessionId, input, { ...humanOptions(), caller, viewId });
     },
 
     /**
      * 人工接管：先把 sessionId 对到本目标的当前会话（不误停其他生成），
      * 再丢弃共享屏幕排队未发送的工具操作、请求在途停止，并中止同 Bot 的现有生成。
      */
-    async takeoverShower(target, sessionId) {
+    async takeoverShower(target, sessionId, options) {
       const resolved = await resolve(target);
       const { actor } = resolved;
       const current = await manager.status(actor, humanOptions());
@@ -108,15 +116,18 @@ export function createRuntimeShower({ host, getHarness, resolveWorkContext, take
       if (current.sessionId !== normalizeShowerSessionId(sessionId)) {
         throw messageError('SHOWER_SESSION_MISMATCH', '预览画面不属于当前会话，请刷新后再接管');
       }
+      let grant;
       await takeoverWork(actor.botId,
         // 在 Bot 准入内同步重新校验，避免等待期间旧屏幕被替换后误停。
-        () => manager.cancel(actor, sessionId),
+        () => { grant = manager.cancel(actor, sessionId, options); },
         async () => {
           const conversations = await botConversations(resolved.bot);
           await Promise.all(conversations.map((conversation) => conversation.abort(context)));
         });
       // 停止后重新读状态，不把中止前的阶段当成当前结果。
-      return manager.status(actor, humanOptions());
+      const status = await manager.status(actor, humanOptions());
+      if (status.sessionId === sessionId && status.phase === 'ready') grant?.();
+      return status;
     },
 
     async releaseShowerSession(target, sessionId) {

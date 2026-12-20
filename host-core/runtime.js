@@ -989,7 +989,7 @@ export async function openRuntime(options) {
   if (nativeBridge) {
     registry.install(defineExtension({
       name: 'host.android-tools',
-      tools: createAndroidTools({ host, getHarness: () => harness, nativeBridge }),
+      tools: createAndroidTools({ host, getHarness: () => harness, nativeBridge, shower }),
     }));
   }
   // 统一图形环境工具只在确有后端选择的平台注册（Android 原生桥接 / Windows / Linux）：
@@ -4194,6 +4194,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     getShowerStatus: showerRuntime.getShowerStatus,
     createShowerSession: showerRuntime.createShowerSession,
     getShowerFrame: showerRuntime.getShowerFrame,
+    watchShower: showerRuntime.watchShower,
     sendShowerInput: showerRuntime.sendShowerInput,
     takeoverShower: showerRuntime.takeoverShower,
     releaseShowerSession: showerRuntime.releaseShowerSession,

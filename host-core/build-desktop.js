@@ -35,6 +35,7 @@ import { parseArgs, promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveTauriCliEntry, spawnNodeScript } from './desktop-tauri.js';
 import { patchPiDurable } from './patch-pi-durable.js';
+import { buildShowerQos, rustdeskProtoDefine } from './build-shower-qos.js';
 import { prepareSearchTools } from './prepare-tools.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -76,7 +77,7 @@ const RELATIVE_IMPORT_RE = /(?:import|export)\s[^'"]*?from\s*(['"])(\.{1,2}\/[^'
 const SHOWER_WINDOWS_DIR_ENV = 'E_LAUNCHER_SHOWER_WINDOWS_DIR';
 const SHOWER_WINDOWS_SOURCE_DIR = path.join(HERE, 'native', 'windows');
 const SHOWER_WINDOWS_BUILD_DIR = path.join(SHOWER_WINDOWS_SOURCE_DIR, 'build');
-const SHOWER_WINDOWS_FILES = ['shower-windows.exe', 'MSTSCLib.dll'];
+const SHOWER_WINDOWS_FILES = ['shower-windows.exe', 'MSTSCLib.dll', 'ShowerAvc.dll'];
 const CUA_DRIVER_ENV = 'E_LAUNCHER_CUA_DRIVER';
 const CUA_RELEASE_FILE = path.join(HERE, 'cua-driver-release.json');
 const CUA_LICENSE_SOURCE = path.join(ROOT, 'licenses', 'cua', 'LICENSE-MIT.txt');
@@ -840,6 +841,7 @@ async function bundleDesktopClient() {
   const metafilePath = path.join(METAFILE_DIR, 'desktop-client-metafile.json');
   const result = await esbuild.build({
     entryPoints: [BROKER_ENTRY],
+    define: rustdeskProtoDefine(),
     bundle: true,
     platform: 'node',
     format: 'esm',
@@ -1061,7 +1063,7 @@ export async function collectCargoLicenseSections({
 //   host-core/cua-driver/<key>/    pinned cua-driver-rs files (cua-driver.js path)
 //   tools/<platform>-<arch>/       pinned rg/fd binaries and licenses
 //   plugins/<name>/                first-party plugin files host-core re-exports
-//   native/shower-windows.exe      Windows only, + MSTSCLib.dll (launcher exports
+//   native/shower-windows.exe      Windows only, + MSTSCLib.dll and ShowerAvc.dll (launcher exports
 //                                  E_LAUNCHER_SHOWER_WINDOWS_EXE)
 // ---------------------------------------------------------------------------
 
@@ -1184,10 +1186,10 @@ function collectHostRuntimeSources() {
   return sources;
 }
 
-function newestCsSourceMtimeMs() {
+function newestShowerSourceMtimeMs() {
   let newest = 0;
   for (const name of readdirSync(SHOWER_WINDOWS_SOURCE_DIR)) {
-    if (!name.endsWith('.cs')) continue;
+    if (!/\.(?:cs|cpp|cmd)$/.test(name)) continue;
     newest = Math.max(newest, statSync(path.join(SHOWER_WINDOWS_SOURCE_DIR, name)).mtimeMs);
   }
   return newest;
@@ -1195,7 +1197,7 @@ function newestCsSourceMtimeMs() {
 
 // Windows Shower native host: explicit prebuilt directory, else the outputs of
 // host-core/build-shower-windows.js (rebuilt when missing or older than any
-// native/windows/*.cs source).
+// C#, C++ or build script source).
 async function resolveShowerWindowsDir() {
   const override = process.env[SHOWER_WINDOWS_DIR_ENV];
   if (typeof override === 'string' && override.trim() !== '') {
@@ -1211,13 +1213,13 @@ async function resolveShowerWindowsDir() {
   const outputs = SHOWER_WINDOWS_FILES.map((name) => path.join(SHOWER_WINDOWS_BUILD_DIR, name));
   const upToDate =
     outputs.every((file) => isRegularFile(file)) &&
-    Math.min(...outputs.map((file) => statSync(file).mtimeMs)) >= newestCsSourceMtimeMs();
+    Math.min(...outputs.map((file) => statSync(file).mtimeMs)) >= newestShowerSourceMtimeMs();
   if (upToDate) return { dir: SHOWER_WINDOWS_BUILD_DIR, status: 'cached' };
   try {
     await runExec(process.execPath, [path.join(HERE, 'build-shower-windows.js')], { cwd: ROOT });
   } catch (err) {
     throw fail(
-      `Windows Shower native host build failed (${err.message}); install .NET Framework 4.8 (Framework64 csc.exe) ` +
+      `Windows Shower native host build failed (${err.message}); install .NET Framework 4.8, MSVC and the Windows SDK ` +
         `or set ${SHOWER_WINDOWS_DIR_ENV} to an absolute directory containing prebuilt ${SHOWER_WINDOWS_FILES.join(' and ')}`
     );
   }
@@ -1465,6 +1467,8 @@ async function prepareHostRuntime() {
   await mkdir(DESKTOP_BUILD, { recursive: true });
   cleanupHostRuntimeTemps();
   const sources = collectHostRuntimeSources();
+  sources.set('host-core/build/rustdesk-qos.wasm', buildShowerQos());
+  sources.set('host-core/third-party/rustdesk/message.proto', path.join(HERE, 'third-party/rustdesk/message.proto'));
   const natives = await collectHostRuntimeNatives();
   const deps = hostRuntimeDepsInfo();
 

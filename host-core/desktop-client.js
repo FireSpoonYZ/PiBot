@@ -2641,7 +2641,8 @@ export function openDesktopClient(options) {
     if (observations.has(params.observationId)) {
       throw invalid(`observationId already active: ${params.observationId}`);
     }
-    const isScope = !connection && normTarget?.kind === 'scopes';
+    const isScope = normTarget?.kind === 'scopes';
+    const isShower = normTarget?.kind === 'shower';
     if (connection) {
       for (const obs of observations.values()) {
         if (obs.connection) {
@@ -2650,8 +2651,8 @@ export function openDesktopClient(options) {
           observations.delete(obs.id);
         }
       }
-    } else if (
-      [...observations.values()].filter((obs) => !obs.connection && Boolean(obs.isScope) === isScope).length >=
+    } else if (!isShower &&
+      [...observations.values()].filter(obs => !obs.connection && !obs.isShower && obs.isScope === isScope).length >=
       (isScope ? DESKTOP_MAX_SCOPE_OBSERVATIONS : DESKTOP_MAX_OBSERVATIONS)
     ) {
       throw brokerError('RPC_BUSY', 'not-sent', 'maximum concurrent observations reached');
@@ -2673,7 +2674,7 @@ export function openDesktopClient(options) {
       id: observationId,
       controller,
       generation: sessionGen,
-      isScope,
+      isScope, isShower,
       promise: null,
       settled: false,
     };
@@ -2694,7 +2695,8 @@ export function openDesktopClient(options) {
       if (directBrowser || session?.kind === 'local') {
         iterable = (directBrowser ?? session.adapter).live(params.targetDeviceId, normTarget, {
           signal: controller.signal,
-          ...(normTarget.kind === 'browser' ? { caller: { transport: 'local', clientId: `local:${clientId}` } } : {}),
+          ...(normTarget.kind === 'browser' || normTarget.kind === 'shower' ? { caller: { transport: 'local', clientId: `local:${clientId}` } } : {}),
+          onSend: write => { record.sendShower = write; },
         });
       } else {
         // 主私聊选用字段增量：UI 已按 snapshot/update 合并本机流，同一契约用于远端，
@@ -2703,6 +2705,7 @@ export function openDesktopClient(options) {
           signal: controller.signal,
           ...(normTarget.kind === 'primary' ? { deltas: true } : {}),
         });
+        if (normTarget.kind === 'shower') record.sendShower = iterable.send;
       }
     } catch (err) {
       observations.delete(observationId);
@@ -2760,6 +2763,16 @@ export function openDesktopClient(options) {
     record.promise.catch(() => {});
 
     return { observationId };
+  }
+
+  // Input follows the already-open route. Acknowledges local enqueue, not remote execution.
+  function opShowerSend({ observationId, events }) {
+    const record = observations.get(observationId);
+    if (!record?.sendShower || record.settled || record.controller.signal.aborted) {
+      throw brokerError('SHOWER_SESSION_MISMATCH', 'not-sent', 'Shower viewer closed');
+    }
+    for (const event of events) record.sendShower(event);
+    return {};
   }
 
   async function opUnobserve(params) {
@@ -2824,6 +2837,7 @@ export function openDesktopClient(options) {
     ['ui_get', opUiGet],
     ['ui_set', opUiSet],
     ['observe', opObserve],
+    ['shower_send', opShowerSend],
     ['unobserve', opUnobserve],
   ]);
 

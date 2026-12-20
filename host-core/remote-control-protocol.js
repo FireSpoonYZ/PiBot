@@ -35,6 +35,7 @@ import {
   normalizeShowerInput,
   normalizeShowerFrameLimits,
   normalizeShowerSessionId,
+  normalizeShowerViewId,
 } from './shower-protocol.js';
 import { normalizeScheduleControlParams } from './schedule-protocol.js';
 import { normalizeBotFileChunk } from './bot-file-protocol.js';
@@ -780,14 +781,22 @@ function normalizeControlParams(method, params) {
       };
     }
     case 'sendShowerInput': {
-      rejectUnknownFields(params, new Set(['botId', 'scopeId', 'sessionId', 'input']), 'params');
+      rejectUnknownFields(params, new Set(['botId', 'scopeId', 'sessionId', 'input', 'viewId']), 'params');
       return {
         ...showerTargetParams(params),
         sessionId: normalizeShowerSessionId(params.sessionId),
+        ...(params.viewId === undefined ? {} : { viewId: normalizeShowerViewId(params.viewId) }),
         input: normalizeShowerInput(params.input),
       };
     }
-    case 'takeoverShower':
+    case 'takeoverShower': {
+      rejectUnknownFields(params, new Set(['botId', 'scopeId', 'sessionId', 'viewId']), 'params');
+      return {
+        ...showerTargetParams(params),
+        sessionId: normalizeShowerSessionId(params.sessionId),
+        ...(params.viewId === undefined ? {} : { viewId: normalizeShowerViewId(params.viewId) }),
+      };
+    }
     case 'releaseShowerSession': {
       rejectUnknownFields(params, new Set(['botId', 'scopeId', 'sessionId']), 'params');
       return { ...showerTargetParams(params), sessionId: normalizeShowerSessionId(params.sessionId) };

@@ -4,6 +4,8 @@
 // 最新单个完整快照缓存与拉式迭代器。不创建模型会话；取消只发送 live-cancel，
 // 绝不向 Host 透传自由错误字符串。
 import { randomUUID } from 'node:crypto';
+import { routeShowerPacket } from './shower-stream-packet.js';
+import { inputMessage, receiveShowerMessage } from './shower-rustdesk.js';
 import { assertId } from './message-protocol.js';
 import {
   LIVE_MAX_CLIENT_SUBSCRIPTIONS,
@@ -50,6 +52,7 @@ export function installRemoteLive(client, hooks) {
 
   function clearBuffers(sub) {
     sub.pendingSnapshot = null;
+    sub.pictures?.splice(0);
     sub.endPayload = null;
     sub.baseState = null;
   }
@@ -78,16 +81,17 @@ export function installRemoteLive(client, hooks) {
   function consumeNext(sub) {
     if (sub.terminalError) return Promise.reject(sub.terminalError);
     if (sub.finished) return Promise.resolve({ done: true });
-    if (sub.yieldedBrowserSeq !== null) {
+    if (sub.yieldedMediaSeq !== null) {
       if (sub.state !== 'ended') {
-        sendFrame({ type: 'live-ack', watchId: sub.watchId, seq: sub.yieldedBrowserSeq });
+        sendFrame({ type: 'live-ack', watchId: sub.watchId, seq: sub.yieldedMediaSeq });
       }
-      sub.yieldedBrowserSeq = null;
+      sub.yieldedMediaSeq = null;
     }
+    if (sub.pictures?.length) return Promise.resolve({ value: sub.pictures.shift(), done: false });
     if (sub.pendingSnapshot !== null) {
       const snapshot = sub.pendingSnapshot;
       sub.pendingSnapshot = null;
-      if (snapshot.type === 'browser-frame') sub.yieldedBrowserSeq = snapshot.frame.seq;
+      if (snapshot.type === 'browser-frame') sub.yieldedMediaSeq = snapshot.frame.seq;
       return Promise.resolve({ value: snapshot, done: false });
     }
     if (sub.endPayload !== null) {
@@ -291,6 +295,33 @@ export function installRemoteLive(client, hooks) {
     publish(sub, update);
   }
 
+  function writeShower(sub, bytes) {
+    if (sub.finished || subscriptions.get(sub.watchId) !== sub) throw makeError('DISCONNECTED', 'not-sent');
+    const sent = sendFrame(routeShowerPacket(sub.watchId, bytes, true));
+    if (!sent.ok) {
+      const error = makeError(sent.code, 'not-sent');
+      terminateSub(sub, error, true);
+      throw error;
+    }
+  }
+
+  function onShowerFrame(packet) {
+    const sub = subscriptions.get(packet.streamId);
+    if (!sub) return;
+    if (sub.target.kind !== 'shower') return protocolViolation();
+    try {
+      const event = receiveShowerMessage(packet.payload, sub.target, bytes => writeShower(sub, bytes));
+      if (!event) return;
+      if (event.type === 'shower-frame') {
+        if (event.frame.seq <= sub.lastSeq) return protocolViolation();
+        sub.lastSeq = event.frame.seq;
+      }
+      publish(sub, event);
+    } catch (error) {
+      if (!sub.finished) terminateSub(sub, makeError('BAD_FRAME', 'unconfirmed'), true);
+    }
+  }
+
   function onBrowserFrame(packet) {
     const sub = subscriptions.get(packet.streamId);
     if (!sub) return;
@@ -325,8 +356,19 @@ export function installRemoteLive(client, hooks) {
       const resolve = sub.waitingResolve;
       sub.waitingResolve = null;
       sub.waitingReject = null;
-      if (snapshot.type === 'browser-frame') sub.yieldedBrowserSeq = snapshot.frame.seq;
+      if (snapshot.type === 'browser-frame') sub.yieldedMediaSeq = snapshot.frame.seq;
       resolve({ value: snapshot, done: false });
+    } else if (sub.pictures) {
+      // RustDesk client/io_loop.rs: inter frames depend on the preceding GOP.
+      // An IDR replaces queued pictures; input errors are not video snapshots.
+      if (snapshot.type === 'shower-frame' && (snapshot.frame.key || sub.pictures.length >= 120)) {
+        sub.pictures = sub.pictures.filter(event => event.type !== 'shower-frame');
+        if (!snapshot.frame.key) {
+          writeShower(sub, inputMessage({ type: 'video', refresh: true }));
+          return;
+        }
+      }
+      sub.pictures.push(snapshot);
     } else {
       // 慢消费者合并：只保留最新一个完整快照。
       sub.pendingSnapshot = snapshot;
@@ -346,6 +388,7 @@ export function installRemoteLive(client, hooks) {
       return;
     }
     if (sub.target.kind === 'browser') sub.pendingSnapshot = null;
+    if (sub.pictures) sub.pictures.length = 0;
     if (!sub.receivedSnapshot) {
       terminateSub(sub, makeError('BAD_RESPONSE', 'unconfirmed'), false);
       return;
@@ -405,7 +448,8 @@ export function installRemoteLive(client, hooks) {
     } catch {
       throw makeError('INVALID_ARGUMENT', 'not-sent');
     }
-    if (norm.kind === 'browser' && !client.liveExtensions?.browserScreencast) {
+    if ((norm.kind === 'browser' && !client.liveExtensions?.browserScreencast) ||
+        (norm.kind === 'shower' && !client.liveExtensions?.showerVideo)) {
       throw makeError('CONTROL_UNAVAILABLE', 'not-sent');
     }
     if (norm.kind === 'scopes' && !client.liveExtensions?.scopeDirectory) {
@@ -417,10 +461,10 @@ export function installRemoteLive(client, hooks) {
     const isScope = norm.kind === 'scopes';
     let activeSameBucket = 0;
     for (const existing of subscriptions.values()) {
-      if ((existing.target.kind === 'scopes') === isScope) activeSameBucket += 1;
+      if (existing.target.kind !== 'shower' && (existing.target.kind === 'scopes') === isScope) activeSameBucket += 1;
     }
     const maxSubs = isScope ? LIVE_MAX_CLIENT_SCOPE_SUBSCRIPTIONS : LIVE_MAX_CLIENT_SUBSCRIPTIONS;
-    if (activeSameBucket >= maxSubs) {
+    if (norm.kind !== 'shower' && activeSameBucket >= maxSubs) {
       throw makeError('RPC_BUSY', 'not-sent');
     }
 
@@ -433,6 +477,7 @@ export function installRemoteLive(client, hooks) {
       finished: false,
       terminalError: null,
       pendingSnapshot: null,
+      pictures: norm.kind === 'shower' ? [] : undefined,
       endPayload: null,
       receivedSnapshot: false,
       lastSeq: null,
@@ -440,7 +485,7 @@ export function installRemoteLive(client, hooks) {
       baseState: null,
       // 消费者选用：交付 update 帧；否则展开为完整快照（旧契约）。
       deltas: deltas && norm.kind === 'primary',
-      yieldedBrowserSeq: null,
+      yieldedMediaSeq: null,
       convId: null,
       openTimer: null,
       signal: liveSignal,
@@ -467,6 +512,9 @@ export function installRemoteLive(client, hooks) {
       return: () => consumeReturn(sub),
       [Symbol.asyncIterator]: () => iterator,
     };
+    if (norm.kind === 'shower') {
+      iterator.send = event => writeShower(sub, inputMessage(event));
+    }
     return iterator;
   }
 
@@ -476,6 +524,7 @@ export function installRemoteLive(client, hooks) {
       if (frame.type === 'live-frame') onLiveFrame(frame);
       else if (frame.type === 'live-end') onLiveEnd(frame);
       else if (frame.type === 'browser-frame') onBrowserFrame(frame);
+      else if (frame.type === 'shower-frame') onShowerFrame(frame);
     },
     terminateAll(err) {
       for (const sub of [...subscriptions.values()]) {

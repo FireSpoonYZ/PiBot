@@ -201,6 +201,13 @@ export function normalizeShowerSessionId(value) {
   return value;
 }
 
+export function normalizeShowerViewId(value) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) {
+    throw invalid('expected a Shower view or gesture UUID');
+  }
+  return value;
+}
+
 /**
  * Tagged input in source pixels. Unknown keys stay invalid arguments here; a
  * known-but-unsupported key or direction is the backend's SHOWER_UNSUPPORTED
@@ -209,6 +216,22 @@ export function normalizeShowerSessionId(value) {
 export function normalizeShowerInput(value) {
   if (!isPlainObject(value)) throw invalid('input must be a plain object');
   switch (value.type) {
+    case 'pointer': {
+      rejectUnknownFields(value, new Set(['type', 'phase', 'viewId', 'gestureId', 'x', 'y', 'width', 'height', 'button']), 'pointer input');
+      const { phase, button } = value;
+      if (!['down', 'move', 'up', 'cancel', 'hover'].includes(phase) || !['left', 'middle', 'right', 'back'].includes(button)) {
+        throw invalid('invalid pointer phase or button');
+      }
+      const width = assertDimension(value.width, 'width');
+      const height = assertDimension(value.height, 'height');
+      return {
+        type: 'pointer', phase, button, width, height,
+        viewId: normalizeShowerViewId(value.viewId),
+        gestureId: normalizeShowerViewId(value.gestureId),
+        x: assertIntegerInRange(value.x, 0, width - 1, 'x'),
+        y: assertIntegerInRange(value.y, 0, height - 1, 'y'),
+      };
+    }
     case 'click': {
       rejectUnknownFields(value, new Set(['type', 'x', 'y', 'button', 'count']), 'click input');
       const button = value.button === undefined ? 'left' : value.button;
@@ -278,7 +301,7 @@ export function normalizeShowerInput(value) {
       return { type: 'text', text: value.text };
     }
     default:
-      throw invalid("input.type must be 'click', 'drag', 'scroll', 'key' or 'text'");
+      throw invalid("input.type must be 'pointer', 'click', 'drag', 'scroll', 'key' or 'text'");
   }
 }
 
