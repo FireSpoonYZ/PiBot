@@ -95,7 +95,7 @@ final class BotOnboarding {
                 break;
             case "battery-settings":
                 try {
-                    activity.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    MainDisplay.startActivity(activity, new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
                 } catch (ActivityNotFoundException | SecurityException unavailable) {
                     openSettings(activity, new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.fromParts("package", activity.getPackageName(), null)), "无法打开电池优化设置页");
@@ -162,7 +162,7 @@ final class BotOnboarding {
     private static void openSettings(Activity activity, Intent intent, String message)
             throws BridgeException {
         try {
-            activity.startActivity(intent);
+            MainDisplay.startActivity(activity, intent);
         } catch (RuntimeException missing) {
             throw new BridgeException("UNAVAILABLE", "not-sent", message);
         }

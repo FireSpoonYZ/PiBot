@@ -369,7 +369,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
                 if (result != null && "waiting-permission" == result.optString("phase") && foregroundUi()) {
                     try {
                         val activity = currentActivity
-                        activity.startActivity(Intent(
+                        MainDisplay.startActivity(activity, Intent(
                             android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             "package:${activity.packageName}".toUri()))
                     } catch (t: Throwable) {
@@ -493,7 +493,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
             return
         }
         try {
-            currentActivity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            MainDisplay.startActivity(currentActivity, Intent(Intent.ACTION_VIEW, uri))
             replyOk(invoke, JSObject())
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -564,7 +564,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
 
     private fun openSystemSettings(invoke: Invoke) {
         try {
-            currentActivity.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+            MainDisplay.startActivity(currentActivity, Intent(android.provider.Settings.ACTION_SETTINGS))
             replyOk(invoke, JSObject())
         } catch (t: Throwable) {
             replyFailure(invoke, t)

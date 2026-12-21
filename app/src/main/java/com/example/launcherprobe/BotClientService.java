@@ -374,7 +374,8 @@ public final class BotClientService extends Service {
 
     private Notification notification(String text) {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, TauriMainActivity.class),
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE,
+                MainDisplay.options());
         PendingIntent exit = PendingIntent.getService(this, 0, new Intent(this, BotClientService.class).setAction(ACTION_EXIT),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
@@ -532,7 +533,8 @@ public final class BotClientService extends Service {
                     .putExtra("assistant_device_id", deviceId).putExtra("assistant_bot_id", botId)
                     .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             PendingIntent open = PendingIntent.getActivity(context, 0, intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE,
+                    MainDisplay.options());
             context.getSystemService(NotificationManager.class).createNotificationChannel(
                     new NotificationChannel("bot-client-tasks", "任务完成", NotificationManager.IMPORTANCE_DEFAULT));
             Notification notification = new Notification.Builder(context, "bot-client-tasks")
@@ -765,7 +767,8 @@ public final class BotClientService extends Service {
                 context,
                 PROACTIVE_NOTIFICATION_ID,
                 intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE,
+                MainDisplay.options());
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         manager.createNotificationChannel(
                 new NotificationChannel(PROACTIVE_CHANNEL, "任务完成", NotificationManager.IMPORTANCE_DEFAULT));

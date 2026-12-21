@@ -33,6 +33,20 @@ final class ClientUpdateInstaller {
 
     private ClientUpdateInstaller() {}
 
+    // 仅恢复已提交的会话，不依赖进程重启后可能已丢失的 APK 缓存，也不能重新提交。
+    static JSONObject reopen(Context context, JSONObject expectedRelease) {
+        context = context.getApplicationContext();
+        synchronized (LOCK) {
+            JSONObject state = reconcile(context, read(context));
+            if (state == null) throw new IllegalStateException("安装会话已结束，请重新检查更新");
+            if (expectedRelease != null && !sameRelease(state, expectedRelease)) {
+                throw new IllegalStateException("安装会话与当前更新不匹配");
+            }
+            launchConfirmation(context, state);
+            return snapshot(context, state);
+        }
+    }
+
     static JSONObject install(Context context, File verifiedApk, JSONObject release) {
         context = context.getApplicationContext();
         final PackageInstaller installer = context.getPackageManager().getPackageInstaller();
@@ -40,13 +54,9 @@ final class ClientUpdateInstaller {
         final int sessionId;
         synchronized (LOCK) {
             JSONObject previous = reconcile(context, read(context));
-            if (previous != null && active(previous)) {
-                if (!"waiting-permission".equals(previous.optString("phase"))) {
-                    if (sameRelease(previous, release) && !previous.optBoolean("cancelRequested")) {
-                        launchConfirmation(context, previous);
-                    }
-                    return snapshot(context, previous);
-                }
+            if (previous != null && active(previous) && !"waiting-permission".equals(previous.optString("phase"))) {
+                if (sameRelease(previous, release)) launchConfirmation(context, previous);
+                return snapshot(context, previous);
             }
 
             long expectedCode = release.optLong("versionCode", -1);
@@ -190,6 +200,7 @@ final class ClientUpdateInstaller {
             if (!active(state)) return snapshot(context, state);
             int sessionId = state.optInt("sessionId", -1);
             if (sessionId < 0) {
+                clearConfirmation(state);
                 put(state, "phase", "cancelled");
                 state.remove("message");
                 save(context, state);
@@ -207,9 +218,14 @@ final class ClientUpdateInstaller {
                 clearConfirmation(state);
                 save(context, state);
             } catch (RuntimeException failure) {
+                if (state.optBoolean("committed")) {
+                    put(state, "cancelRequested", true);
+                    clearConfirmation(state);
+                }
                 put(state, "message", "系统未确认取消，安装结果仍待确认");
                 save(context, state);
             }
+            state = reconcile(context, state);
             return snapshot(context, state);
         }
     }
@@ -245,13 +261,16 @@ final class ClientUpdateInstaller {
             }
 
             clearConfirmation(state);
+            state.remove("confirmationReceived");
             if (code == PackageInstaller.STATUS_SUCCESS) {
                 put(state, "phase", "installing");
                 put(state, "message", "系统已处理安装，等待已安装版本确认");
             } else if (code == PackageInstaller.STATUS_FAILURE_ABORTED) {
+                state.remove("cancelRequested");
                 put(state, "phase", "cancelled");
                 put(state, "message", "系统安装已取消，原应用和数据保留");
             } else {
+                state.remove("cancelRequested");
                 put(state, "phase", "error");
                 put(state, "message", failureMessage(code));
             }
@@ -266,6 +285,8 @@ final class ClientUpdateInstaller {
                 && installed(context).getLongVersionCode() >= state.optLong("expectedCode")) {
             if (!"complete".equals(state.optString("phase"))) {
                 clearConfirmation(state);
+                state.remove("confirmationReceived");
+                state.remove("cancelRequested");
                 put(state, "phase", "complete");
                 put(state, "message", "已确认安装更新");
                 save(context, state);
@@ -277,15 +298,35 @@ final class ClientUpdateInstaller {
             } catch (RuntimeException ignored) {
                 // No commit was attempted for this interrupted preparation.
             }
+            clearConfirmation(state);
             put(state, "phase", "error");
             put(state, "message", "安装准备被中断，请重试");
+            save(context, state);
+        } else if ("waiting-install".equals(state.optString("phase")) && state.optBoolean("committed")) {
+            int sessionId = state.optInt("sessionId", -1);
+            try {
+                if (sessionId >= 0 && context.getPackageManager().getPackageInstaller()
+                        .getSessionInfo(sessionId) != null) return state;
+            } catch (RuntimeException unavailable) {
+                // 查询失败不代表会话已结束，保留状态等待系统回执。
+                return state;
+            }
+            // 强停可能使安装回执失效，不能一直等待一个系统已移除的会话。
+            clearConfirmation(state);
+            state.remove("confirmationReceived");
+            put(state, "phase", "cancelled");
+            put(state, "message", state.optBoolean("cancelRequested")
+                    ? "系统安装已取消，原应用和数据保留" : "系统安装会话已结束，请重试");
+            state.remove("cancelRequested");
             save(context, state);
         }
         return state;
     }
 
     private static void launchConfirmation(Context context, JSONObject state) {
-        if (!"waiting-install".equals(state.optString("phase")) || !uiVisible(context)) return;
+        if (!"waiting-install".equals(state.optString("phase"))
+                || state.optBoolean("cancelRequested")
+                || !uiVisible(context)) return;
         String token = state.optString("token");
         Intent confirmation = token.equals(pendingToken) ? pendingIntent : decodeIntent(state.optString("confirmation"));
         if (confirmation == null) {
@@ -295,7 +336,7 @@ final class ClientUpdateInstaller {
             return;
         }
         try {
-            context.startActivity(new Intent(confirmation).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            MainDisplay.startActivity(context, new Intent(confirmation).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } catch (RuntimeException failure) {
             put(state, "message", "无法打开系统确认，请返回应用后重试");
             save(context, state);

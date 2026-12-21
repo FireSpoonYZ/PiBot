@@ -386,7 +386,7 @@ final class BotHostSchedules {
                     String action = input.optString("action");
                     if ("requestExactAlarm".equals(action)) {
                         if (!exactAlarmGranted()) {
-                            context.startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            MainDisplay.startActivity(context, new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                                     android.net.Uri.parse("package:" + context.getPackageName()))
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                         }
@@ -466,7 +466,7 @@ final class BotHostSchedules {
     private JSONObject requestExactAlarmFromBridge() {
         try {
             if (!exactAlarmGranted()) {
-                context.startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                MainDisplay.startActivity(context, new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                         android.net.Uri.parse("package:" + context.getPackageName()))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             }
@@ -1429,7 +1429,8 @@ final class BotHostSchedules {
                 PendingIntent show = PendingIntent.getActivity(context, REQ_SHOW,
                         new Intent(context, TauriMainActivity.class)
                                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE,
+                        MainDisplay.options());
                 alarms.setAlarmClock(new AlarmManager.AlarmClockInfo(clockNext, show), clockOp);
             } catch (RuntimeException failure) {
                 log("alarm-clock-failed");

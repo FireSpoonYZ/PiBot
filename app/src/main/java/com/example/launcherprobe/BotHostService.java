@@ -177,7 +177,8 @@ public final class BotHostService extends Service {
 
     private void showError(String text) {
         PendingIntent open = PendingIntent.getActivity(this, 0, openHostIntent(),
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE,
+                MainDisplay.options());
         getSystemService(NotificationManager.class).notify(ERROR_NOTIFICATION_ID,
                 new Notification.Builder(this, CHANNEL)
                         .setSmallIcon(android.R.drawable.stat_notify_error)

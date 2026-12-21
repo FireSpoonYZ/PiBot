@@ -13,8 +13,10 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.os.Bundle;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.Display;
 import android.webkit.WebView;
 
 import app.tauri.plugin.Invoke;
@@ -88,13 +90,19 @@ public class BotHostTauriPluginLifecycleTest {
         boolean uiResumed;
         boolean focused;
         Intent launched;
+        Bundle launchedOptions;
         boolean noBatterySettings;
 
         @Override public void startActivity(Intent intent) {
+            startActivity(intent, null);
+        }
+
+        @Override public void startActivity(Intent intent, Bundle options) {
             if (noBatterySettings && Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS.equals(intent.getAction())) {
                 throw new ActivityNotFoundException();
             }
             launched = intent;
+            launchedOptions = options;
         }
 
         FakeTauriActivity(Context appCtx) {
@@ -310,6 +318,9 @@ public class BotHostTauriPluginLifecycleTest {
         assertEquals(Intent.ACTION_VIEW, activity.launched.getAction());
         assertTrue(activity.launched.hasCategory(Intent.CATEGORY_BROWSABLE));
         assertEquals("https://shizuku.rikka.app/download.html", activity.launched.getDataString());
+        assertNotNull(activity.launchedOptions);
+        assertEquals(Display.DEFAULT_DISPLAY,
+                activity.launchedOptions.getInt("android.activity.launchDisplayId", -1));
         JSONObject battery = new JSONObject().put("action", "battery-settings");
         assertTrue(invokeRequest(plugin, "onboardingAction", battery).getBoolean("ok"));
         assertEquals(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, activity.launched.getAction());
@@ -339,6 +350,9 @@ public class BotHostTauriPluginLifecycleTest {
         assertTrue(invokeRequest(plugin, "onboardingAction", app).getBoolean("ok"));
         assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, activity.launched.getAction());
         assertEquals("package:" + activity.getPackageName(), activity.launched.getDataString());
+        assertNotNull(activity.launchedOptions);
+        assertEquals(Display.DEFAULT_DISPLAY,
+                activity.launchedOptions.getInt("android.activity.launchDisplayId", -1));
     }
 
     @Test

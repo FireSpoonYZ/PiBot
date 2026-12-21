@@ -13,7 +13,7 @@ public final class MainActivity extends Activity {
         int bgColor = appearance.backgroundColor(this);
         appearance.applySystemBars(this, bgColor);
         getWindow().getDecorView().setBackgroundColor(bgColor);
-        startActivity(new Intent(this, TauriMainActivity.class)
+        MainDisplay.startActivity(this, new Intent(this, TauriMainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP
                         | Intent.FLAG_ACTIVITY_NO_ANIMATION));

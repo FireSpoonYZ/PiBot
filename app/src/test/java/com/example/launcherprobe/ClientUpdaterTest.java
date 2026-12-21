@@ -43,6 +43,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -464,6 +465,26 @@ public class ClientUpdaterTest {
         assertEquals(app.getPackageName(), installerCancelBroadcasts.get(0).getPackage());
     }
 
+    @Test
+    public void reopenAfterRestartUsesOnlyTheOwnedSessionWithoutAnApk() throws Exception {
+        var prefs = app.getSharedPreferences("client_update", Application.MODE_PRIVATE);
+        prefs.edit().putString("installerOrigin", "https://center.example.test")
+                .putString("installerDeviceId", "dev-1").commit();
+        FakeEnvironment env = new FakeEnvironment();
+        env.installerStatusResult.set(new JSONObject().put("phase", "waiting-install")
+                .put("release", new JSONObject().put("id", "rel-5").put("versionCode", 5L)));
+        ClientUpdater updater = new ClientUpdater(app, env, io);
+        assertEquals("waiting-install", updater.request("updateStatus", null).get(5, TimeUnit.SECONDS).getString("phase"));
+        assertEquals("waiting-install", updater.request("updateInstall", null).get(5, TimeUnit.SECONDS).getString("phase"));
+        assertEquals(1, env.reopenCalls.get());
+
+        prefs.edit().putString("installerDeviceId", "other-dev").commit();
+        var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> updater.request("updateInstall", null).get(5, TimeUnit.SECONDS));
+        assertEquals("INVALID_STATE", ((BridgeException) failure.getCause()).code);
+        assertEquals(1, env.reopenCalls.get());
+    }
+
     // ---------- Test helpers ----------
 
     private int broadcastCount() {
@@ -586,6 +607,7 @@ public class ClientUpdaterTest {
         final AtomicReference<JSONObject> installerStatusResult = new AtomicReference<>();
         final AtomicReference<JSONObject> installerInstallResult = new AtomicReference<>();
         final AtomicReference<JSONObject> installerCancelResult = new AtomicReference<>();
+        final AtomicInteger reopenCalls = new AtomicInteger();
         volatile Interceptor httpHandler = chain -> emptyResponse(chain.request(), 204, "No Content");
 
         FakeEnvironment() throws Exception {
@@ -647,6 +669,12 @@ public class ClientUpdaterTest {
         @Override
         public JSONObject installerInstall(File apk, JSONObject publicRelease) {
             return installerInstallResult.get();
+        }
+
+        @Override
+        public JSONObject installerReopen(JSONObject expectedRelease) {
+            reopenCalls.incrementAndGet();
+            return installerStatusResult.get();
         }
 
         @Override
