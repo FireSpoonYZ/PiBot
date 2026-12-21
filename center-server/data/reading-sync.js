@@ -7,20 +7,9 @@ const DEFAULT_BOT_GROUPS = JSON.stringify({
   previous: {},
 });
 
-// Called inside the membership, re-pair or revocation transaction.
-export function removeReadingSyncDevice(db, deviceId) {
-  const { changes } = db.prepare('DELETE FROM reading_sync_devices WHERE device_id = ?').run(deviceId);
-  if (changes && !db.prepare('SELECT 1 FROM reading_sync_devices LIMIT 1').get()) {
-    db.exec('DELETE FROM reading_sync_positions; DELETE FROM reading_sync_group;');
-  }
-}
-
 export function readingSyncStore(db, transaction) {
   transaction(() => {
     db.exec(`
-      CREATE TABLE IF NOT EXISTS reading_sync_devices (
-        device_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, credential_version INTEGER NOT NULL
-      );
       CREATE TABLE IF NOT EXISTS reading_sync_group (
         id INTEGER PRIMARY KEY CHECK(id = 1), group_id TEXT NOT NULL,
         revision INTEGER NOT NULL DEFAULT 0, pins TEXT NOT NULL DEFAULT '[]',
@@ -34,38 +23,17 @@ export function readingSyncStore(db, transaction) {
     if (!columns.some(column => column.name === 'bot_groups')) {
       db.exec(`ALTER TABLE reading_sync_group ADD COLUMN bot_groups TEXT NOT NULL DEFAULT '${DEFAULT_BOT_GROUPS}'`);
     }
+    db.prepare('INSERT OR IGNORE INTO reading_sync_group (id, group_id) VALUES (1, ?)').run(randomUUID());
   });
 
-  const member = db.prepare(`SELECT 1 FROM reading_sync_devices
-    WHERE device_id = ? AND created_at = ? AND credential_version = ?`);
-  const isReadingSyncEnabled = device => device?.revokedAt === null &&
-    Boolean(member.get(device.deviceId, device.createdAt, device.credentialVersion));
   const advance = db.prepare(`INSERT INTO reading_sync_positions (key, position) VALUES (?, ?)
     ON CONFLICT(key) DO UPDATE SET position = excluded.position WHERE excluded.position > position`);
   const requested = db.prepare(`SELECT key, position FROM reading_sync_positions WHERE key IN (SELECT value FROM json_each(?))`);
 
   return {
-    isReadingSyncEnabled,
-    // The relay registry is a separate database. Also cover interrupted re-pairs and offline rotations.
-    pruneReadingSyncDevices(getDevice) {
-      transaction(() => {
-        for (const { device_id } of db.prepare('SELECT device_id FROM reading_sync_devices').all()) {
-          if (!isReadingSyncEnabled(getDevice(device_id))) removeReadingSyncDevice(db, device_id);
-        }
-      });
-    },
-    setReadingSyncEnabled(device, enabled) {
-      transaction(() => {
-        if (!enabled) return removeReadingSyncDevice(db, device.deviceId);
-        db.prepare('INSERT OR IGNORE INTO reading_sync_group (id, group_id) VALUES (1, ?)').run(randomUUID());
-        db.prepare('INSERT OR IGNORE INTO reading_sync_devices (device_id, created_at, credential_version) VALUES (?, ?, ?)')
-          .run(device.deviceId, device.createdAt, device.credentialVersion);
-      });
-    },
-    syncReading(device, { groupId, keys, updates = [], pins, botGroups }) {
+    syncReading({ groupId, keys, updates = [], pins, botGroups }) {
       return transaction(() => {
-        if (!isReadingSyncEnabled(device)) return { enabled: false };
-        const group = db.prepare('SELECT group_id, revision, pins, bot_groups FROM reading_sync_group').get();
+        const group = db.prepare('SELECT group_id, revision, pins, bot_groups FROM reading_sync_group WHERE id = 1').get();
         let currentBotGroups = JSON.parse(group.bot_groups);
         const requestedKeys = new Set(keys);
         if (groupId === group.group_id) {
@@ -80,7 +48,7 @@ export function readingSyncStore(db, transaction) {
           if (pins?.revision === group.revision) {
             group.revision++;
             group.pins = JSON.stringify(pins.keys);
-            db.prepare('UPDATE reading_sync_group SET revision = ?, pins = ?').run(group.revision, group.pins);
+            db.prepare('UPDATE reading_sync_group SET revision = ?, pins = ? WHERE id = 1').run(group.revision, group.pins);
           }
           if (botGroups?.revision === currentBotGroups.revision) {
             currentBotGroups = {
@@ -88,7 +56,7 @@ export function readingSyncStore(db, transaction) {
               groups: botGroups.groups,
               previous: botGroups.previous,
             };
-            db.prepare('UPDATE reading_sync_group SET bot_groups = ?').run(JSON.stringify(currentBotGroups));
+            db.prepare('UPDATE reading_sync_group SET bot_groups = ? WHERE id = 1').run(JSON.stringify(currentBotGroups));
           }
         }
         const positions = {};

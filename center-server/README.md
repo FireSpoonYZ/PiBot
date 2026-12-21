@@ -12,7 +12,7 @@
 
 中心根路径 `/` 默认进入[网页私聊](../README.md#在浏览器中继续私聊)，管理页仍可通过 `/providers`、`/devices` 等原路径访问。浏览器不登记为设备，不接收设备凭据。中心与 Host 建议使用同一发行版，历史、生成和工具执行依赖对应 Host 在线。
 
-- `GET /api/bot-sync` 增量同步 Bot 目录和在线状态。浏览器用设备 ID 与 Bot ID 一起定位对话，已读提示保存在浏览器，不加入设备的个人已读同步组。
+- `GET /api/bot-sync` 增量同步 Bot 目录和在线状态。浏览器用设备 ID 与 Bot ID 一起定位对话，已读提示保存在浏览器，不参与已配对客户端的已读与分组同步。
 - `POST /api/chat/call` 仅转发私聊所需的操作；插件动作限目标 Bot 已绑定且启用的内置问卷。图片附件通过 Host 传输，普通文件复用中心文件库和现有配额。
 - `POST /api/chat/live` 只观察主私聊，返回 NDJSON 快照与增量，空行是心跳。切换对话、断开连接或退出登录会释放相应的观察流，不会因此停止 Host 已受理的任务。
 - 两条聊天路由均使用同站所有者会话 Cookie 和 CSRF 校验，不接受设备或 MCP 的 Bearer 凭据。中心通过内部 Relay 连接目标 Host，无需为网页新增公网端口。
@@ -29,14 +29,13 @@ Star 按完整 `provider/modelId` 保存在中心，供该中心的客户端和�
 
 `POST /api/devices` 需要所有者会话与 `x-csrf-token`（与其他管理端写路由相同）。请求 `{displayName, platform, deviceId?, deviceToken?, replaceExisting?}`：`displayName` 去除首尾空白后为 1–64 个字符，`platform` 为 `windows`、`linux`、`macos` 或 `android`；其他字段或取值返回 `400 INVALID_ARGUMENT`。省略设备身份时生成 UUID 和令牌。首次登记返回 `201 {deviceId, deviceToken, displayName, platform}`。客户端先在原生私有存储保存固定 ID/令牌；同 ID、同令牌重试返回 `200` 并复用身份，异令牌返回 `409`。`replaceExisting: true` 为显式重新配对，轮换令牌并保留 Bot/历史；旧令牌随后失效。新 ID 限 1–200 个可见 ASCII 字符，保留 `center-` 前缀。中心中继注册表（`relay.sqlite`）只保存令牌 SHA-256，不写日志。新设备立即出现在 `GET /api/devices`（未连接前 `online: false`），Host 连接时 hello 上报的平台会覆盖登记时的值。
 
-## 个人已读与分组同步
+## 已读与分组同步
 
-每个中心只有一个个人同步组，所有设备默认关闭。请在浏览器中**用所有者密码登录**，进入「设备」→ 目标设备的更多操作 →「开启个人已读与分组同步」，核对名称和设备 ID 后确认。仅为本人使用的设备开启：组内设备可以共同读取和更新已读进度、Bot 分组及名称与旧版置顶顺序，此功能不传输消息正文、草稿或附件。升级前的登录会话和扫码登录的会话需要退出后用密码重新登录。旧服务端不显示此入口。
+同一中心所有已配对且凭据有效的桌面与 Android 客户端自动共享一份已读进度、Bot 分组（自定义组名与顺序、成员归属与手排顺序、「不活跃」及原位置）与旧版置顶顺序，无需单独开关；各端本地缓存，离线修改在重连后合并。不传输消息正文、草稿、附件、群聊、活跃时间或折叠状态；网页私聊不参与设备同步。请勿将共用或他人设备配对到同一中心。
 
-- 管理页用 `GET /api/devices?readingSync=1` 读取 `readingSyncEnabled` 和不透明的 `readingSyncCredentialVersion`，用 `PUT /api/devices/:deviceId/reading-sync` 提交 `{enabled, credentialVersion}`。仅密码登录的所有者会话可以操作，写入还需 `x-csrf-token`；设备管理权限、OAuth、Bot 和 MCP 均不授予此权限。重绑或中心重启后旧版本标签失效（409，需重新核对设备）。
-- 同一菜单可关闭同步。设备撤销或换绑不会继承授权；最后一台退出后，中心清空组内记录（含 Bot 分组），下次启用时生成新的随机组 ID。组、成员、进度、旧版置顶顺序和 Bot 分组保存在 `center.sqlite`，不写入 Bot 目录或配置快照；旧库启动时自动补齐 `bot_groups` 列并保留已有同步记录。
-- Host 使用现有设备认证轮询 `POST /api/host/reading-sync`，请求 `{groupId?, keys, updates?: [{key, position}], pins?: {revision, keys}, botGroups?: {revision, groups, previous}}`。仅接受列出的字段：已读 `keys`/`updates` 与 `pins` 使用客户端计算的 64 位小写十六进制 SHA-256（`keys`、`updates` 各最多 256 项，`position` 为正安全整数，置顶最多 128 个不重复 key）；`botGroups` 使用目录中已有的 `bot:<deviceId>:<botId>`、分组 ID/名称（内置组 `ungrouped`/`inactive` 名称为空，自定义组名 1–24 字符且不重名）及不活跃原位置（最多 256 组、1,024 个不重复 Bot 键），不接受群聊、活跃时间、折叠状态或消息正文。每次请求上限 256 KiB，每台设备每分钟最多 120 次；组内进度最多 65,536 个 key，超限整批回滚（413），不淘汰旧进度。
-- 设备认证失败返回 401，已认证但未入组只返回 `{enabled:false}`。入组后返回 `{enabled:true, groupId, positions, pins:{revision, keys}, botGroups:{revision, groups, previous}}`。首次省略 `groupId` 或 ID 不匹配时只读，返回当前组 ID、置顶列表、Bot 分组以及 `keys` 中已有的进度。ID 匹配时同一 key 的进度只取最大值，响应还包含本次更新涉及的进度。`pins` 与 `botGroups` 各自独立维护从 0 开始的版本（`botGroups` 初始为空的 `ungrouped`/`inactive` 与 `previous:{}`），提交版本与当前值相等时替换对应数据并递增；版本冲突返回最新状态，不覆盖、不影响其余字段。不带 `botGroups` 的旧端继续兼容且不改动中心分组；连接旧中心的新端在握手响应不含 `botGroups` 时只同步已读与置顶。
+- 同步数据持久保存在 `center.sqlite`，不写入 Bot 目录或配置快照。设备重绑或撤销不会清空同步数据；旧库升级时自动补齐 `bot_groups` 列并保留已有分组、已读、置顶与版本记录，旧表 `reading_sync_devices` 不再读取也不删除。
+- Host 凭设备认证轮询 `POST /api/host/reading-sync`，请求 `{groupId?, keys, updates?: [{key, position}], pins?: {revision, keys}, botGroups?: {revision, groups, previous}}`。仅接受列出的字段：已读 `keys`/`updates` 与 `pins` 使用客户端计算的 64 位小写十六进制 SHA-256（`keys`、`updates` 各最多 256 项，`position` 为正安全整数，置顶最多 128 个不重复 key）；`botGroups` 使用目录中已有的 `bot:<deviceId>:<botId>`、分组 ID/名称（内置组 `ungrouped`/`inactive` 名称为空，自定义组名 1–24 字符且不重名）及不活跃原位置（最多 256 组、1,024 个不重复 Bot 键），不接受群聊、活跃时间、折叠状态或消息正文。每次请求上限 256 KiB，每台设备每分钟最多 120 次；组内进度最多 65,536 个 key，超限整批回滚（413），不淘汰旧进度。
+- 未登录、所有者会话、OAuth 令牌、内部 relay 凭据以及已失效或已撤销设备均返回 401。有效设备返回 `{enabled:true, groupId, positions, pins:{revision, keys}, botGroups:{revision, groups, previous}}`（响应头 `Cache-Control: no-store`）。首次省略 `groupId` 或 ID 不匹配时只读，返回当前组 ID、置顶列表、Bot 分组以及 `keys` 中已有的进度。ID 匹配时同一 key 的进度只取最大值，响应还包含本次更新涉及的进度。`pins` 与 `botGroups` 各自独立维护从 0 开始的版本（`botGroups` 初始为空的 `ungrouped`/`inactive` 与 `previous:{}`），提交版本与当前值相等时替换对应数据并递增；版本冲突返回最新状态，不覆盖、不影响其余字段。旧端不带 `botGroups` 时继续兼容且不改动中心分组；连接旧中心的新端在响应不含 `botGroups` 时只同步已读与置顶。
 
 ## 配对码
 

@@ -16,7 +16,7 @@ import { BotAvatarImage } from './BotAvatarImage';
 import { readTabCache, writeTabCache } from './cache';
 import { createBotRecords, botCreateAttempt, botCreateReceipt, initialBotModelPatch, pendingBotCreation, type BotCreation } from './createBot';
 import { RemoveDeviceDialog } from './RemoveDeviceDialog';
-import { CenterApiError, errorMessage } from './transport';
+import { errorMessage } from './transport';
 import type { CenterApi } from './transport';
 import { useCaList, CaLoadError } from './useCaList';
 import {
@@ -133,7 +133,6 @@ type DevicesModal =
   | { kind: 'ca' }
   | { kind: 'create-bot'; device: CenterDevice; error?: string }
   | { kind: 'abandon-create'; record: BotCreation }
-  | { kind: 'reading-sync'; device: CenterDevice; credentialVersion: string }
   | { kind: 'remove-device'; device: CenterDevice }
   | { kind: 'delete-bot'; bot: CenterBotRef };
 
@@ -203,7 +202,6 @@ export function DevicesTab({
   const [renameDraft, setRenameDraft] = useState('');
   const [renamingBusy, setRenamingBusy] = useState(false);
   const [oauthBusyId, setOauthBusyId] = useState<string | null>(null);
-  const [readingSyncBusy, setReadingSyncBusy] = useState(false);
   const [deletingBot, setDeletingBot] = useState(false);
   const [deleteBotError, setDeleteBotError] = useState('');
 
@@ -302,7 +300,7 @@ export function DevicesTab({
       // Read the default after the directory: two parallel endpoints are not an atomic model snapshot.
       const [pickerRes, devList] = await Promise.all([
         api.getModelPicker().catch(() => null),
-        api.listDevices({ readingSync: true }).catch(() => sync.devices),
+        api.listDevices().catch(() => sync.devices),
       ]);
       if (!current()) return;
       const mergedDevices = devList.length > 0 ? devList : sync.devices;
@@ -343,8 +341,7 @@ export function DevicesTab({
   useEffect(() => {
     if (!hasLoaded) return;
     writeTabCache<DevicesCacheData>(cacheKey, 'devices', {
-      // Only a fresh password-authenticated response can offer the trust action.
-      devices: devices.map(({ readingSyncEnabled, readingSyncCredentialVersion, ...device }) => device),
+      devices,
       bots,
       picker,
       pendingPairing,
@@ -584,30 +581,6 @@ export function DevicesTab({
       setError(errorMessage(err, t('切换中心管理权限失败，请重试', 'Failed to update center admin access. Please try again.')));
     } finally {
       setOauthBusyId(null);
-    }
-  };
-
-  const handleReadingSync = async () => {
-    if (activeModal?.kind !== 'reading-sync' || readingSyncBusy) return;
-    const { device, credentialVersion } = activeModal;
-    setReadingSyncBusy(true);
-    setError('');
-    try {
-      const { enabled } = await api.setDeviceReadingSync(device.deviceId, !device.readingSyncEnabled, credentialVersion);
-      invalidate();
-      setDevices(prev => prev.map(d => d.deviceId === device.deviceId && d.readingSyncCredentialVersion === credentialVersion
-        ? { ...d, readingSyncEnabled: enabled } : d));
-      setNotice(enabled
-        ? t(`「${device.name}」已开启个人已读与分组同步`, `Personal read and group sync enabled for “${device.name}”`)
-        : t(`「${device.name}」已关闭个人已读与分组同步`, `Personal read and group sync disabled for “${device.name}”`));
-    } catch (err) {
-      setError(err instanceof CenterApiError && err.status === 409
-        ? t('设备信息已变更，请重新核对设备后再操作。', 'Device details changed. Check the device again before continuing.')
-        : errorMessage(err, t('无法更新个人已读与分组同步', 'Could not update personal read and group sync.')));
-      void runLoad();
-    } finally {
-      setReadingSyncBusy(false);
-      setActiveModal(null);
     }
   };
 
@@ -1489,7 +1462,6 @@ export function DevicesTab({
         visibleDevices.map(({ device, devBots, totalBots }) => {
           const isRenaming = renamingDeviceId === device.deviceId;
           const oauthEnabled = device.oauthAdminEnabled !== false;
-          const credentialVersion = device.readingSyncCredentialVersion;
           const runtime = runtimeByDevice[device.deviceId];
           const runtimeSummary = runtime ? formatRuntimeSummary(runtime, t) : null;
           const statusParts = [
@@ -1505,7 +1477,6 @@ export function DevicesTab({
           if (!oauthEnabled) {
             statusParts.push(t('中心管理已关闭', 'Admin access off'));
           }
-          if (device.readingSyncEnabled) statusParts.push(t('个人已读与分组同步已开启', 'Personal read and group sync on'));
 
           return (
             <section key={device.deviceId} className="ca-section ca-device">
@@ -1605,12 +1576,6 @@ export function DevicesTab({
                         disabled: oauthBusyId === device.deviceId,
                         onSelect: () => void handleToggleOAuthGrant(device, !oauthEnabled),
                       },
-                      ...(credentialVersion && typeof device.readingSyncEnabled === 'boolean' ? [{
-                        label: device.readingSyncEnabled
-                          ? t('关闭个人已读与分组同步', 'Disable personal read and group sync')
-                          : t('开启个人已读与分组同步', 'Enable personal read and group sync'),
-                        onSelect: () => setActiveModal({ kind: 'reading-sync', device, credentialVersion }),
-                      }] : []),
                       {
                         label: t('移除设备', 'Remove device'),
                         danger: true,
@@ -1740,7 +1705,6 @@ export function DevicesTab({
 
   const createModal = activeModal?.kind === 'create-bot' ? activeModal : null;
   const createBotBusy = Boolean(createModal && pendingBotCreation(createRecords, createModal.device.deviceId));
-  const syncDevice = activeModal?.kind === 'reading-sync' ? activeModal.device : null;
   const deviceToRemove = activeModal?.kind === 'remove-device' ? activeModal.device : null;
   const botToDelete = activeModal?.kind === 'delete-bot' ? activeModal.bot : null;
 
@@ -1749,22 +1713,6 @@ export function DevicesTab({
       <CaRefreshBar active={refreshing} />
 
       {cfgBot ? renderBotConfigSubView() : renderDevicesOverview()}
-
-      {syncDevice && (
-        <CaConfirmDialog
-          open
-          title={syncDevice.readingSyncEnabled ? t('关闭个人已读与分组同步？', 'Disable personal read and group sync?') : t('开启个人已读与分组同步？', 'Enable personal read and group sync?')}
-          description={syncDevice.readingSyncEnabled
-            ? t(`「${syncDevice.name}」将停止共享已读进度、Bot 分组及名称和旧版置顶顺序。如果这是最后一台设备，中心将清空本组的同步记录。`,
-              `“${syncDevice.name}” will stop sharing read progress, Bot groups and names, and legacy pin order. If it is the last device, the center will clear this group’s sync data.`)
-            : t(`仅为你本人使用的设备开启。「${syncDevice.name}」（${syncDevice.deviceId}）将与本中心已开启同步的其他设备共享已读进度、Bot 分组及名称和旧版置顶顺序。此功能不传输消息正文、草稿或附件。`,
-              `Only enable this for your own devices. “${syncDevice.name}” (${syncDevice.deviceId}) will share read progress, Bot groups and names, and legacy pin order with other devices in this center’s sync group. This feature does not send message content, drafts, or attachments.`)}
-          confirmLabel={syncDevice.readingSyncEnabled ? t('关闭同步', 'Disable sync') : t('开启同步', 'Enable sync')}
-          busy={readingSyncBusy}
-          onCancel={() => setActiveModal(null)}
-          onConfirm={handleReadingSync}
-        />
-      )}
 
       {/* Single modal slot: Remove Device Confirmation */}
       {deviceToRemove && (

@@ -23,7 +23,7 @@ const defaultBotGroups = {
   previous: {},
 };
 
-test('reading sync requires password-owner trust, merges positions and compares pin/group revisions within one credential-bound group', async t => {
+test('reading sync shares one persistent group across valid paired devices without toggles and rejects invalid auth', async t => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'center-reading-sync-'));
   const store = openCenterStore({ dataRoot, encryptionKey: randomBytes(32) });
   const bridge = openHostBridge({ dataRoot, store, relay: { getStatus: () => ({ onlineDeviceIds: [] }) } });
@@ -51,29 +51,33 @@ test('reading sync requires password-owner trust, merges positions and compares 
     { deviceId, replaceExisting, displayName: deviceId, platform: 'linux' }, replaceExisting ? 200 : 201)).json();
   const a = await register('laptop');
   const b = await register('phone');
-  const devices = async headers => (await send('GET', '/api/devices?readingSync=1', headers)).json();
-  const info = async device => (await devices(owner)).find(d => d.deviceId === device.deviceId);
-  const grant = (device, enabled, credentialVersion, headers = owner, status = 200) =>
-    send('PUT', `/api/devices/${device.deviceId}/reading-sync`, headers, { enabled, credentialVersion }, status);
-  const sync = async (device, payload, status) => (await send('POST', '/api/host/reading-sync', host(device), payload, status)).json();
-  const { readingSyncEnabled, readingSyncCredentialVersion: version } = await info(a);
-  assert.equal(readingSyncEnabled, false);
-  assert.equal(typeof version, 'string');
-  await send('POST', '/api/host/reading-sync', owner, { keys: [] }, 401);
-  await grant(a, true, version, host(a), 401);
-  await grant(a, true, version, { cookie: owner.cookie }, 403);
+  const sync = async (device, payload, status = 200) => {
+    const res = await send('POST', '/api/host/reading-sync', host(device), payload, status);
+    if (status === 200) assert.equal(res.headers['cache-control'], 'no-store');
+    return res.json();
+  };
+
+  // Legacy per-device toggle API and metadata are removed.
+  for (const url of ['/api/devices', '/api/devices?readingSync=1']) {
+    const list = (await send('GET', url, owner)).json();
+    assert.equal(list.length, 2);
+    assert.ok(list.every(d => !('readingSyncEnabled' in d) && !('readingSyncCredentialVersion' in d)));
+  }
+  await send('PUT', `/api/devices/${a.deviceId}/reading-sync`, owner, { enabled: true, credentialVersion: 'v1' }, 404);
+
+  // Unauthenticated, owner sessions (password or QR), OAuth tokens, bad tokens, and internal relay client cannot sync.
   const oauth = { authorization: `Bearer ${(await send('POST', '/api/oauth/token', host(a))).json().accessToken}` };
-  assert.ok((await devices(oauth)).every(d => !('readingSyncEnabled' in d) && !('readingSyncCredentialVersion' in d)));
-  await grant(a, true, version, oauth, 403);
-  await grant(a, true, version, { ...owner, ...oauth }, 403);
   const qr = (await send('POST', '/api/session/qr')).json();
   const qrNonce = JSON.parse(Buffer.from(qr.qrCode.split('.')[1], 'base64url')).s;
   await send('POST', '/api/oauth/qr-approve', oauth, { challengeId: qr.challengeId, qrNonce });
   const claimed = session(await send('POST', `/api/session/qr/${qr.challengeId}/claim`, owner, { browserSecret: qr.browserSecret }));
-  await grant(a, true, version, claimed, 403);
-  assert.deepEqual(await sync(a, { keys: [] }), { enabled: false });
+  const internal = { 'x-device-id': bridge.deviceId, authorization: `Bearer ${store.resolveCredential('center-internal-relay-client')}` };
+  for (const headers of [
+    {}, owner, claimed, oauth, { ...oauth, 'x-device-id': a.deviceId },
+    { 'x-device-id': a.deviceId, authorization: 'Bearer invalid_device_token_123456' }, internal,
+  ]) await send('POST', '/api/host/reading-sync', headers, { keys: [] }, 401);
 
-  await grant(a, true, version);
+  // Two paired devices sync immediately without any per-device toggle.
   const x = hash('one'), y = hash('two');
   const updates = [{ key: x, position: 9 }, { key: x, position: 4 }, { key: y, position: 7 }];
   const pins = { revision: 0, keys: [y, x] };
@@ -98,13 +102,12 @@ test('reading sync requires password-owner trust, merges positions and compares 
     { botGroups: { ...botGroups, extra: 1 } },
     { botGroups: { revision: 0, groups: [{ id: 'ungrouped', name: '', keys: ['room:one'] }, { id: 'inactive', name: '', keys: [] }], previous: {} } },
   ]) await sync(a, { ...write, ...invalid }, 400);
-  assert.deepEqual(await sync(b, write), { enabled: false });
   assert.deepEqual(await sync(a, { ...write, groupId: 'old', keys: [x, y] }), initial);
   const currentPins = { revision: 1, keys: [y, x] };
   const groupsV1 = { ...botGroups, revision: 1 };
   assert.deepEqual(await sync(a, write), { enabled: true, groupId, positions: { [x]: 9, [y]: 7 }, pins: currentPins, botGroups: groupsV1 });
-  const phoneVersion = (await info(b)).readingSyncCredentialVersion;
-  await grant(b, true, phoneVersion);
+  assert.deepEqual(await sync(b, { keys: [x, y] }),
+    { enabled: true, groupId, positions: { [x]: 9, [y]: 7 }, pins: currentPins, botGroups: groupsV1 });
   assert.deepEqual(await sync(b, { groupId, keys: [x], updates: [{ key: x, position: 5 }], pins: { revision: 0, keys: [] }, botGroups: defaultBotGroups }),
     { enabled: true, groupId, positions: { [x]: 9 }, pins: currentPins, botGroups: groupsV1 });
   const groupsV2 = {
@@ -116,61 +119,84 @@ test('reading sync requires password-owner trust, merges positions and compares 
     { enabled: true, groupId, positions: { [x]: 10 }, pins: currentPins, botGroups: groupsV2 });
   assert.deepEqual(await sync(a, { groupId, keys: [x] }),
     { enabled: true, groupId, positions: { [x]: 10 }, pins: currentPins, botGroups: groupsV2 });
-  await grant(b, false, phoneVersion);
-  assert.deepEqual(await sync(b, { keys: [x] }), { enabled: false });
+
+  // Re-binding invalidates the old token while the new token keeps the same group and data.
   const rebound = await register(a.deviceId, true);
   await sync(a, { keys: [] }, 401);
-  assert.deepEqual(await sync(rebound, write), { enabled: false });
-  await grant(rebound, true, version, owner, 409);
-  await grant(rebound, true, (await info(rebound)).readingSyncCredentialVersion);
-  const fresh = await sync(rebound, { ...write, keys: [x, y] });
-  assert.notEqual(fresh.groupId, groupId);
-  assert.deepEqual(fresh, { ...initial, groupId: fresh.groupId });
+  assert.deepEqual(await sync(rebound, { groupId, keys: [x, y] }),
+    { enabled: true, groupId, positions: { [x]: 10, [y]: 7 }, pins: currentPins, botGroups: groupsV2 });
+
+  // Revoking every device blocks their credentials without clearing persisted sync data.
   await send('DELETE', `/api/devices/${rebound.deviceId}`, owner, undefined, 204);
   await sync(rebound, { keys: [] }, 401);
-  await grant(b, true, phoneVersion);
-  assert.notEqual((await sync(b, { keys: [] })).groupId, fresh.groupId);
+  await send('DELETE', `/api/devices/${b.deviceId}`, owner, undefined, 204);
+  await sync(b, { keys: [] }, 401);
+  const c = await register('tablet');
+  assert.deepEqual(await sync(c, { keys: [x, y] }),
+    { enabled: true, groupId, positions: { [x]: 10, [y]: 7 }, pins: currentPins, botGroups: groupsV2 });
 });
 
-test('legacy reading_sync_group without bot_groups column migrates while preserving positions and pins', t => {
+test('fresh store omits reading_sync_devices and legacy schema migrates empty or populated groups across restarts', t => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'center-reading-sync-legacy-'));
   const encryptionKey = randomBytes(32);
   let store = openCenterStore({ dataRoot, encryptionKey });
+  const closeStore = () => { store?.close(); store = null; };
+  const reopen = () => { closeStore(); store = openCenterStore({ dataRoot, encryptionKey }); };
+  const withDb = fn => {
+    const db = new DatabaseSync(join(dataRoot, 'center.sqlite'));
+    try { return fn(db); } finally { db.close(); }
+  };
+  const resetLegacySchema = (seed = () => {}) => withDb(db => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS reading_sync_devices (
+        device_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, credential_version INTEGER NOT NULL
+      );
+      DROP TABLE reading_sync_group;
+      CREATE TABLE reading_sync_group (
+        id INTEGER PRIMARY KEY CHECK(id = 1), group_id TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0, pins TEXT NOT NULL DEFAULT '[]'
+      );
+    `);
+    seed(db);
+  });
   t.after(() => {
-    store?.close();
+    closeStore();
     rmSync(dataRoot, { recursive: true, force: true });
   });
-  store.close();
-  store = null;
 
-  const device = { deviceId: 'laptop', createdAt: '2026-01-01T00:00:00.000Z', credentialVersion: 1, revokedAt: null };
+  // Fresh store does not create reading_sync_devices.
+  closeStore();
+  assert.equal(withDb(db => db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reading_sync_devices'`).get()), undefined);
+
+  // Legacy DB with no group row initializes one on startup and keeps it across restarts.
+  resetLegacySchema();
+  reopen();
+  const emptyMigrated = store.syncReading({ keys: [] });
+  assert.ok(emptyMigrated.groupId);
+  assert.deepEqual(emptyMigrated, { enabled: true, groupId: emptyMigrated.groupId, positions: {}, pins: { revision: 0, keys: [] }, botGroups: defaultBotGroups });
+  reopen();
+  assert.equal(store.syncReading({ keys: [] }).groupId, emptyMigrated.groupId);
+
+  // Legacy DB with existing group/positions/pins migrates bot_groups, persists edits across restarts, and keeps reading_sync_devices.
+  closeStore();
   const pinHash = hash('legacy-pin'), posHash = hash('legacy-pos');
-  const db = new DatabaseSync(join(dataRoot, 'center.sqlite'));
-  db.exec(`
-    DROP TABLE reading_sync_group;
-    CREATE TABLE reading_sync_group (
-      id INTEGER PRIMARY KEY CHECK(id = 1), group_id TEXT NOT NULL,
-      revision INTEGER NOT NULL DEFAULT 0, pins TEXT NOT NULL DEFAULT '[]'
-    );
-  `);
-  db.prepare('INSERT INTO reading_sync_devices (device_id, created_at, credential_version) VALUES (?, ?, ?)').run(device.deviceId, device.createdAt, device.credentialVersion);
-  db.prepare('INSERT INTO reading_sync_group (id, group_id, revision, pins) VALUES (1, ?, 2, ?)').run('legacy-group', JSON.stringify([pinHash]));
-  db.prepare('INSERT INTO reading_sync_positions (key, position) VALUES (?, ?)').run(posHash, 11);
-  db.close();
-
-  store = openCenterStore({ dataRoot, encryptionKey });
-  assert.deepEqual(store.syncReading(device, { keys: [posHash] }), {
+  resetLegacySchema(db => {
+    db.prepare('INSERT INTO reading_sync_devices (device_id, created_at, credential_version) VALUES (?, ?, ?)').run('laptop', '2026-01-01T00:00:00.000Z', 1);
+    db.prepare('INSERT INTO reading_sync_group (id, group_id, revision, pins) VALUES (1, ?, 2, ?)').run('legacy-group', JSON.stringify([pinHash]));
+    db.prepare('INSERT INTO reading_sync_positions (key, position) VALUES (?, ?)').run(posHash, 11);
+  });
+  reopen();
+  assert.deepEqual(store.syncReading({ keys: [posHash] }), {
     enabled: true, groupId: 'legacy-group', positions: { [posHash]: 11 },
     pins: { revision: 2, keys: [pinHash] }, botGroups: defaultBotGroups,
   });
-
-  const botGroups = { ...defaultBotGroups, groups: [
-    { id: 'custom-1', name: 'Work', keys: ['bot:laptop:a'] }, ...defaultBotGroups.groups,
-  ] };
-  store.syncReading(device, { groupId: 'legacy-group', keys: [], updates: [{ key: posHash, position: 12 }], botGroups });
-  store.close();
-  store = openCenterStore({ dataRoot, encryptionKey });
-  const restored = store.syncReading(device, { keys: [posHash] });
-  assert.equal(restored.positions[posHash], 12);
-  assert.deepEqual(restored.botGroups, { ...botGroups, revision: 1 });
+  const botGroups = { ...defaultBotGroups, groups: [{ id: 'custom-1', name: 'Work', keys: ['bot:laptop:a'] }, ...defaultBotGroups.groups] };
+  store.syncReading({ groupId: 'legacy-group', keys: [], updates: [{ key: posHash, position: 12 }], botGroups });
+  reopen();
+  assert.deepEqual(store.syncReading({ keys: [posHash] }), {
+    enabled: true, groupId: 'legacy-group', positions: { [posHash]: 12 },
+    pins: { revision: 2, keys: [pinHash] }, botGroups: { ...botGroups, revision: 1 },
+  });
+  closeStore();
+  assert.equal(withDb(db => db.prepare(`SELECT count(*) AS n FROM reading_sync_devices`).get().n), 1);
 });

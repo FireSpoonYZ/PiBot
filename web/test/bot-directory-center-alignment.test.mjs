@@ -191,9 +191,10 @@ test('center-connected bot_directory excludes internal relay client, keeps offli
     assert.equal(connected.state, 'ready');
 
     const sync = input => desktop.request('center_reading_sync', input);
-    assert.deepEqual(await sync({ keys: [] }), { enabled: false });
-    store.setReadingSyncEnabled(bridge.registry.get(desktopDeviceId), true);
-    const { groupId } = await sync({ keys: [] });
+    const initialSync = await sync({ keys: [] });
+    assert.equal(initialSync.enabled, true);
+    assert.equal(typeof initialSync.groupId, 'string');
+    const { groupId } = initialSync;
     const key = 'f'.repeat(64);
     const acknowledged = await sync({ groupId, keys: [key], updates: [{ key, position: 42 }] });
     assert.equal(acknowledged.positions[key], 42);
