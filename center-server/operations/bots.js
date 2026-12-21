@@ -5,6 +5,7 @@ import {
   AVATAR_SHAPES,
   BOT_AVATAR_EYE_STYLES,
   BOT_AVATAR_MOUTH_STYLES,
+  BOT_THINKING_LEVELS,
 } from '../../center-contract/operations/bots.js';
 
 const MAX_SOUL_BYTES = 64 * 1024;
@@ -36,15 +37,7 @@ const AVATAR_KEYS = new Set([
   'mouthStyle',
 ]);
 
-const THINKING_LEVELS = new Set([
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+const THINKING_LEVELS = new Set(BOT_THINKING_LEVELS);
 
 const SESSION_ACTIONS = new Set([
   'stop',

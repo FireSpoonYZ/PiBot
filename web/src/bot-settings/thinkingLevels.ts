@@ -15,7 +15,7 @@ export type BotThinkingChoiceValue = typeof INHERIT_THINKING_LEVEL | VisibleThin
 export type GlobalThinkingChoiceValue = typeof GLOBAL_DEFAULT_THINKING_LEVEL | VisibleThinkingLevel;
 
 /** 与固定 Pi SDK `@earendil-works/pi-ai` 中 `EXTENDED_THINKING_LEVELS` 保持完全一致。 */
-const THINKING_LEVEL_ORDER: readonly ThinkingLevel[] = [
+const SDK_THINKING_LEVEL_ORDER: readonly Exclude<ThinkingLevel, 'persistent'>[] = [
   'off',
   'minimal',
   'low',
@@ -25,15 +25,21 @@ const THINKING_LEVEL_ORDER: readonly ThinkingLevel[] = [
   'max',
 ] as const;
 
-/** 界面允许展示的档位顺序（过滤掉 minimal）。 */
-export const VISIBLE_THINKING_LEVELS: readonly VisibleThinkingLevel[] = [
+/** 全部思考档位顺序：固定 Pi SDK 档位后接独立 persistent 档位。 */
+const THINKING_LEVEL_ORDER: readonly ThinkingLevel[] = [
+  ...SDK_THINKING_LEVEL_ORDER,
+  'persistent',
+] as const;
+
+/** 界面允许在模型映射编辑器中配置的固定档位顺序（过滤掉 minimal，不含独立 persistent）。 */
+export const VISIBLE_THINKING_LEVELS = [
   'off',
   'low',
   'medium',
   'high',
   'xhigh',
   'max',
-] as const;
+] as const satisfies readonly VisibleThinkingLevel[];
 
 const THINKING_LEVEL_SET: ReadonlySet<string> = new Set<string>(THINKING_LEVEL_ORDER);
 const VISIBLE_THINKING_LEVEL_SET: ReadonlySet<string> = new Set<string>(VISIBLE_THINKING_LEVELS);
@@ -118,7 +124,7 @@ function normalizeThinkingLevelValue(value: unknown): ThinkingLevel | null {
 }
 
 function isVisibleThinkingLevel(value: unknown): value is VisibleThinkingLevel {
-  return typeof value === 'string' && VISIBLE_THINKING_LEVEL_SET.has(value);
+  return typeof value === 'string' && (VISIBLE_THINKING_LEVEL_SET.has(value) || value === 'persistent');
 }
 
 /** 统一界面标签；仅接收可见档位，绝不输出 minimal / 极低 / 极简。 */
@@ -130,27 +136,29 @@ export function thinkingLevelLabel(level: VisibleThinkingLevel, t: TranslateFn):
     case 'high': return t('高', 'High');
     case 'xhigh': return t('很高', 'X-High');
     case 'max': return t('最高', 'Max');
+    case 'persistent': return t('持续', 'Persistent');
     default: return '';
   }
 }
 
 /**
- * 与固定 Pi SDK `@earendil-works/pi-ai` `clampThinkingLevel` 保持完全一致：
- * 命中即原样返回；否则先沿升序向高档查找，再沿降序向低档回退。
+ * 与固定 Pi SDK `@earendil-works/pi-ai` `clampThinkingLevel` 对齐：
+ * 命中即原样返回；未支持的 `persistent` 按 `max` 降到最高受支持固定档；
+ * 固定档仅在 SDK 固定档范围内先升后降回退，不会自动升级到 `persistent`。
  */
 function clampThinkingLevelToSupported(
   supportedLevels: readonly ThinkingLevel[],
   requested: ThinkingLevel,
 ): ThinkingLevel {
   if (supportedLevels.includes(requested)) return requested;
-  const requestedIndex = THINKING_LEVEL_ORDER.indexOf(requested);
+  const requestedIndex = SDK_THINKING_LEVEL_ORDER.indexOf(requested === 'persistent' ? 'max' : requested);
   if (requestedIndex === -1) return supportedLevels[0] ?? 'off';
-  for (let i = requestedIndex; i < THINKING_LEVEL_ORDER.length; i += 1) {
-    const candidate = THINKING_LEVEL_ORDER[i];
+  for (let i = requestedIndex; i < SDK_THINKING_LEVEL_ORDER.length; i += 1) {
+    const candidate = SDK_THINKING_LEVEL_ORDER[i];
     if (candidate && supportedLevels.includes(candidate)) return candidate;
   }
   for (let i = requestedIndex - 1; i >= 0; i -= 1) {
-    const candidate = THINKING_LEVEL_ORDER[i];
+    const candidate = SDK_THINKING_LEVEL_ORDER[i];
     if (candidate && supportedLevels.includes(candidate)) return candidate;
   }
   return supportedLevels[0] ?? 'off';
@@ -200,11 +208,11 @@ function getModelThinkingCapabilities(
     };
   }
 
-  // 旧 Center 未下发 supportedThinkingLevels：按 reasoning 标记兼容回退，隐藏 minimal，保留 xhigh/max 可选性。
+  // 旧 Center 未下发 supportedThinkingLevels：按 reasoning 标记兼容回退，隐藏 minimal，保留 xhigh/max 可选性，不伪造 persistent。
   return {
     capabilitiesKnown: false,
     supportsReasoning: true,
-    supportedLevels: THINKING_LEVEL_ORDER,
+    supportedLevels: SDK_THINKING_LEVEL_ORDER,
     visibleLevels: VISIBLE_THINKING_LEVELS,
     isSingleFixed: false,
     fixedLevel: null,
@@ -236,7 +244,15 @@ function resolveEffective(
     };
   }
 
-  // 旧 Center 能力未知时不臆测 clamp 结果；若偏好是旧 minimal 则不虚报为 low/off。
+  // 旧 Center 能力未知时不臆测 clamp 结果；若偏好是旧 minimal 则不虚报为 low/off，
+  // 若偏好是 persistent 则因未声明该能力而标记为自动适配（不伪造 persistent 或具体固定档）。
+  if (requested === 'persistent') {
+    return {
+      visibleEffectiveLevel: null,
+      adapted: true,
+      isEffectiveHiddenMinimal: false,
+    };
+  }
   return {
     visibleEffectiveLevel: isVisibleThinkingLevel(requested) ? requested : null,
     adapted: false,
@@ -248,6 +264,7 @@ function formatSummaryLabel(
   visibleEffectiveLevel: VisibleThinkingLevel | null,
   hasLegacyPreference: boolean,
   isEffectiveHiddenMinimal: boolean,
+  adapted: boolean,
   t: TranslateFn,
 ): string {
   if (visibleEffectiveLevel !== null) {
@@ -255,6 +272,9 @@ function formatSummaryLabel(
   }
   if (isEffectiveHiddenMinimal) {
     return hasLegacyPreference ? t('旧设置', 'Legacy') : t('自动适配', 'Adapted');
+  }
+  if (adapted) {
+    return t('自动适配', 'Adapted');
   }
   return t('默认', 'Default');
 }
@@ -264,7 +284,6 @@ function buildFollowGlobalDetail(params: {
   visibleEffectiveLevel: VisibleThinkingLevel | null;
   adapted: boolean;
   hasLegacyPreference: boolean;
-  isEffectiveHiddenMinimal: boolean;
   t: TranslateFn;
 }): string | null {
   const {
@@ -272,7 +291,6 @@ function buildFollowGlobalDetail(params: {
     visibleEffectiveLevel,
     adapted,
     hasLegacyPreference,
-    isEffectiveHiddenMinimal,
     t,
   } = params;
   if (!adapted) return null;
@@ -285,7 +303,7 @@ function buildFollowGlobalDetail(params: {
     const effLabel = thinkingLevelLabel(visibleEffectiveLevel, t);
     return t(`旧版全局偏好 → 当前「${effLabel}」`, `Legacy global → "${effLabel}"`);
   }
-  if (visiblePreference !== null && isEffectiveHiddenMinimal) {
+  if (visiblePreference !== null) {
     const prefLabel = thinkingLevelLabel(visiblePreference, t);
     return t(`全局「${prefLabel}」→ 当前模型自动适配`, `Global "${prefLabel}" → auto-adapted`);
   }
@@ -299,7 +317,6 @@ function buildAdaptationNotice(params: {
   visibleEffectiveLevel: VisibleThinkingLevel | null;
   adapted: boolean;
   hasLegacyPreference: boolean;
-  isEffectiveHiddenMinimal: boolean;
   t: TranslateFn;
 }): string | null {
   const {
@@ -309,7 +326,6 @@ function buildAdaptationNotice(params: {
     visibleEffectiveLevel,
     adapted,
     hasLegacyPreference,
-    isEffectiveHiddenMinimal,
     t,
   } = params;
   if (preference === null) return null;
@@ -336,7 +352,7 @@ function buildAdaptationNotice(params: {
       : t(`已保留「${prefLabel}」偏好，当前模型使用「${effLabel}」`, `Kept "${prefLabel}" preference; current model uses "${effLabel}".`);
   }
 
-  if (visiblePreference !== null && isEffectiveHiddenMinimal) {
+  if (visiblePreference !== null) {
     const prefLabel = thinkingLevelLabel(visiblePreference, t);
     return fromGlobal
       ? t(`全局已保留「${prefLabel}」偏好，当前模型将按支持范围自动适配。`, `Global keeps "${prefLabel}" preference; this model will adapt to a supported tier.`)
@@ -392,7 +408,6 @@ export function resolveThinkingLevelState(
         visibleEffectiveLevel: activeEff.visibleEffectiveLevel,
         adapted: activeEff.adapted,
         hasLegacyPreference,
-        isEffectiveHiddenMinimal: activeEff.isEffectiveHiddenMinimal,
         t,
       })
     : null;
@@ -402,7 +417,7 @@ export function resolveThinkingLevelState(
     readOnly: caps.isSingleFixed,
     fixedLabel,
     summaryLabel: caps.supportsReasoning
-      ? formatSummaryLabel(activeEff.visibleEffectiveLevel, hasLegacyPreference, activeEff.isEffectiveHiddenMinimal, t)
+      ? formatSummaryLabel(activeEff.visibleEffectiveLevel, hasLegacyPreference, activeEff.isEffectiveHiddenMinimal, activeEff.adapted, t)
       : (model?.reasoning === false ? t('关闭', 'Off') : t('默认', 'Default')),
     options,
     adaptationNotice,
@@ -423,7 +438,7 @@ export function resolveThinkingLevelState(
         value: INHERIT_THINKING_LEVEL,
         label: t('跟随全局', 'Follow global'),
         valueLabel: caps.supportsReasoning
-          ? formatSummaryLabel(globalEff.visibleEffectiveLevel, globalLegacy, globalEff.isEffectiveHiddenMinimal, t)
+          ? formatSummaryLabel(globalEff.visibleEffectiveLevel, globalLegacy, globalEff.isEffectiveHiddenMinimal, globalEff.adapted, t)
           : t('默认', 'Default'),
         detailLabel: caps.supportsReasoning
           ? buildFollowGlobalDetail({
@@ -431,7 +446,6 @@ export function resolveThinkingLevelState(
               visibleEffectiveLevel: globalEff.visibleEffectiveLevel,
               adapted: globalEff.adapted,
               hasLegacyPreference: globalLegacy,
-              isEffectiveHiddenMinimal: globalEff.isEffectiveHiddenMinimal,
               t,
             })
           : null,

@@ -119,7 +119,7 @@ export interface ProviderAuthFlow {
   prompt: null | { type: string; message: string; placeholder?: string; options?: Array<{id:string;label:string}> };
   error: string | null;
 }
-export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'persistent';
 export interface ModelSelection { modelRef?: string | null; thinkingLevel?: string | null; codemode?: boolean | null; codemodeOnly?: boolean | null }
 export interface ModelConfig { global: ModelSelection; revision: number }
 export interface BotModelConfig { global: ModelSelection; overrides: ModelSelection; effective: ModelSelection; revision: number }

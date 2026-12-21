@@ -686,11 +686,14 @@ export interface ProviderConfig {
   models: ModelConfig[];
 }
 
+/** Host 思考档位选择值：在固定 Pi SDK ModelThinkingLevel 之外包含独立 persistent 档位。 */
+export type ThinkingLevelSelection = ModelThinkingLevel | 'persistent';
+
 export interface RuntimeConfig {
   providers: ProviderConfig[];
   defaultModel?: string | null;
   /** 默认思考档位；缺省/null 交给 SDK 默认值。 */
-  thinkingLevel?: ModelThinkingLevel | null;
+  thinkingLevel?: ThinkingLevelSelection | null;
   hindsight?: HindsightOptions;
   /** Canonical Host extension config; ambiguous with legacy hindsight, never both. */
   extensions?: RuntimeExtensionsConfig;
@@ -750,7 +753,7 @@ export interface OpenRuntimeOptions {
   models?: Models;
   defaultModel?: string | null;
   /** 默认思考档位，与 runtime 配置同义；缺省/null 交给 SDK 默认值。 */
-  thinkingLevel?: ModelThinkingLevel | null;
+  thinkingLevel?: ThinkingLevelSelection | null;
   /** Optional explicit bash (Git Bash on Windows) executable; when omitted, HostEnv probes fixed Git install directories (Windows) or /bin/bash and /usr/bin/bash (Linux), never PATH. */
   bashPath?: string;
   /** Optional explicit search binaries for grep (rg) and find (fd); existence is checked at use. */
@@ -1936,7 +1939,7 @@ export function openHostService(options: HostServiceOptions): Promise<HostServic
 export interface ParsedRuntimeConfig {
   models: Models;
   defaultModel: string | null;
-  thinkingLevel?: ModelThinkingLevel;
+  thinkingLevel?: ThinkingLevelSelection;
   bashPath?: string;
   toolPaths?: { rg?: string; fd?: string };
   hindsight?: HindsightOptions;

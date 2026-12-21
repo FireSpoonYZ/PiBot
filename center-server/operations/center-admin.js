@@ -1,3 +1,5 @@
+import { BOT_THINKING_LEVELS } from '../../center-contract/operations/bots.js';
+
 const fail = (code, message) => {
   throw Object.assign(new Error(message), { code });
 };
@@ -5,7 +7,7 @@ const fail = (code, message) => {
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const MODEL_REF_RE = /^[^/\s]+\/.+$/u;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const THINKING_LEVELS = new Set(BOT_THINKING_LEVELS);
 
 const OPTIONAL_MODEL_PUBLIC_FIELDS = [
   'thinkingLevelMap',

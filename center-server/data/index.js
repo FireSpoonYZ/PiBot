@@ -7,7 +7,7 @@ import Ajv from 'ajv';
 import deepmerge from 'deepmerge';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import { normalizeBotLastReply } from '../../center-contract/host-events.js';
-import { stripLegacyAudioInput } from '../../center-contract/model-selection.js';
+import { appendPersistentReasoningLevel, stripLegacyAudioInput } from '../../center-contract/model-selection.js';
 import { assertPublicCredentialId } from '../auth.js';
 import { webhookStore } from './webhooks.js';
 import { googleRulesStore } from './google-rules.js';
@@ -1198,15 +1198,15 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       },
       // Picker availability uses credential metadata, not the secrets granted to a particular Host.
       getModelPicker() {
-        const models = store.listProviders().filter(provider =>
-          provider.enabled && (provider.credentialRef === null || credential(provider.credentialRef)?.configured || credential('center-internal-pi-oauth-' + provider.id)?.configured)
+        const models = executionProviders().filter(provider =>
+          provider.enabled && (provider.credentialRef === null || credential(provider.credentialRef)?.configured || provider.authMode === 'oauth')
         ).flatMap(provider => store.listModels(provider.id).filter(model => model.enabled).map(model => ({
           modelRef: provider.id + '/' + model.id,
           name: model.name,
           contextWindow: model.contextWindow,
           maxTokens: model.maxTokens,
           reasoning: model.reasoning,
-          supportedThinkingLevels: getSupportedThinkingLevels(model),
+          supportedThinkingLevels: appendPersistentReasoningLevel(getSupportedThinkingLevels(model), model, provider.api),
         })));
         models.sort((a, b) => Buffer.compare(Buffer.from(a.modelRef), Buffer.from(b.modelRef)));
         return { defaultModel: store.getModelConfig().global.modelRef ?? null, models, starredModels: store.listModelStars() };

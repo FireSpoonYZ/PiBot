@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { clampThinkingLevel } from '@earendil-works/pi-ai/models';
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { SystemEntry } from '@earendil-works/pi-durable';
 import { AGY_HISTORY_CHANGED } from '../center-contract/antigravity.js';
@@ -230,12 +231,16 @@ export function createAntigravityRunner({ antigravityClient }) {
         );
       }
 
+      const requestedReasoning = options?.reasoning ?? thinkingLevel;
+      const effectiveReasoning = requestedReasoning === 'persistent'
+        ? clampThinkingLevel(model, 'max')
+        : requestedReasoning;
       const runPayload = {
         sessionId: providerSessionId,
         runId,
         modelId: model.id,
-        ...(model.reasoning && typeof (options?.reasoning ?? thinkingLevel) === 'string'
-          ? { reasoning: options?.reasoning ?? thinkingLevel }
+        ...(model.reasoning && typeof effectiveReasoning === 'string'
+          ? { reasoning: effectiveReasoning }
           : {}),
         ...(initialSystemPrompt !== undefined ? { initialSystemPrompt } : {}),
         tools,

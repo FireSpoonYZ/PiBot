@@ -63,6 +63,7 @@ export const BOT_THINKING_LEVELS = Object.freeze([
   'high',
   'xhigh',
   'max',
+  'persistent',
 ]);
 
 export const BOT_SESSION_ACTIONS = Object.freeze([

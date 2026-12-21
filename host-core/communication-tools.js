@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { defineTool } from '@earendil-works/pi-durable';
+import { BOT_THINKING_LEVELS } from '../center-contract/operations/bots.js';
 import { resolveBotIdentity } from './bot-identity.js';
 import { assertId, messageError } from './message-protocol.js';
 import { inboxQueryKey } from './message-queries.js';
@@ -27,7 +28,7 @@ const FILES_SCHEMA = {
 const LIMIT_SCHEMA = { type: 'integer', minimum: 1, maximum: 200 };
 const THINKING_LEVEL_SCHEMA = {
   anyOf: [
-    { type: 'string', enum: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
+    { type: 'string', enum: [...BOT_THINKING_LEVELS] },
     { type: 'null' },
   ],
 };
@@ -467,7 +468,7 @@ export function createCommunicationTools({ host, getHarness, getMessageLog, publ
       }),
       tool({
         name: 'set_bot_model',
-        description: 'Set a Bot\'s Center-managed modelRef (provider/modelId), thinkingLevel (off, minimal, low, medium, high, xhigh, max), codemode, or codemodeOnly overrides.',
+        description: `Set a Bot's Center-managed modelRef (provider/modelId), thinkingLevel (${BOT_THINKING_LEVELS.join(', ')}), codemode, or codemodeOnly overrides.`,
         properties: {
           deviceId: ID_SCHEMA,
           botId: ID_SCHEMA,

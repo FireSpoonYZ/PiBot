@@ -506,3 +506,45 @@ test('legacy audio input compatibility filters only text+audio in Center snapsho
     fs.rmSync(dataRoot, { recursive: true, force: true });
   }
 });
+
+test('persistent thinking level: order, labels, downgrade/no-upgrade clamping, legacy Center, and editor exclusion', () => {
+  assert.equal(VISIBLE_THINKING_LEVELS.includes('persistent'), false);
+  assert.equal(thinkingLevelLabel('persistent', zh), '持续');
+  assert.equal(thinkingLevelLabel('persistent', en), 'Persistent');
+  assert.equal(parseModelExtraThinkingState('{"thinkingLevelMap":{"persistent":"persistent"}}').valid, false);
+
+  const astra = resolveThinkingLevelState({
+    scope: 'bot', preference: 'persistent', t: zh,
+    model: { reasoning: true, supportedThinkingLevels: ['persistent', 'high', 'off', 'max', 'low', 'xhigh', 'medium'] },
+  });
+  assert.deepEqual(astra.options.map((o) => o.value), [...VISIBLE_LEVELS, 'persistent']);
+  assert.deepEqual(astra.options.at(-1), { value: 'persistent', label: '持续' });
+  assert.equal(astra.storedChoiceValue, 'persistent');
+  assert.equal(astra.activeChoiceValue, 'persistent');
+  assert.equal(astra.notice, null);
+
+  const downgraded = resolveThinkingLevelState({
+    scope: 'bot', preference: 'persistent', t: zh,
+    model: { reasoning: true, supportedThinkingLevels: ['off', 'minimal', 'low', 'medium', 'high'] },
+  });
+  assert.equal(downgraded.options.some((o) => o.value === 'persistent'), false);
+  assert.equal(downgraded.storedChoiceValue, undefined);
+  assert.equal(downgraded.activeChoiceValue, 'high');
+  assert.equal(downgraded.adaptationNotice, '已保留「持续」偏好，当前模型使用「高」');
+
+  const noUpgrade = resolveThinkingLevelState({
+    scope: 'global', preference: 'max', t: en,
+    model: { reasoning: true, supportedThinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh', 'persistent'] },
+  });
+  assert.equal(noUpgrade.activeChoiceValue, 'xhigh');
+  assert.equal(noUpgrade.storedChoiceValue, undefined);
+  assert.equal(noUpgrade.summaryLabel, 'X-High');
+
+  const legacy = resolveThinkingLevelState({ scope: 'bot', model: { reasoning: true }, preference: 'persistent', t: zh });
+  assert.deepEqual(legacy.options.map((o) => o.value), VISIBLE_LEVELS);
+  assert.equal(legacy.effectiveLabel, null);
+  assert.equal(legacy.summaryLabel, '自动适配');
+  assert.equal(legacy.activeChoiceValue, undefined);
+  assert.equal(legacy.storedChoiceValue, undefined);
+  assertNoMinimalMention(legacy);
+});

@@ -15,6 +15,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { withCancel } from '@earendil-works/chord/context';
 import { defineExtension, defineTool, hook, GenerationTask, ResetEntry } from '@earendil-works/pi-durable';
+import { BOT_THINKING_LEVELS } from '../center-contract/operations/bots.js';
 import { messageError } from './message-protocol.js';
 import { parseModelRef } from './runtime-models.js';
 import { countRequestTokens, countMessageTokens } from './request-context.js';
@@ -47,7 +48,7 @@ const TERMINAL_JOB_STATUS = new Set([
 ]);
 const PUBLIC_ACTIONS = new Set(['status', 'configure', 'learn', 'review', 'curate', 'cancel']);
 const JOB_MODES = new Set(['learn', 'review', 'curate']);
-const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const THINKING_LEVELS = new Set(BOT_THINKING_LEVELS);
 // memory.call 只允许映射到既有 Hindsight 能力动作；上游 memory 工具语义由
 // Center 侧适配器决定暴露与否，本侧不发明第二套记忆接口。
 const MEMORY_ACTIONS = new Set([

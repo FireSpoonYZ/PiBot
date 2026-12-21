@@ -12,13 +12,18 @@ import { normalizeHindsightConfig, parseHindsightOptions } from './hindsight-con
 import { normalizeRuntimeExtensions, resolveRuntimeExtensions } from './extension-manager.js';
 import { readInputObject } from './cli-input.js';
 import { withBillionContextOutputRepair } from './request-context.js';
-import { stripLegacyAudioInput } from '../center-contract/model-selection.js';
+import { BOT_THINKING_LEVELS } from '../center-contract/operations/bots.js';
+import {
+  PERSISTENT_REASONING_MODEL_ID,
+  appendPersistentReasoningLevel,
+  stripLegacyAudioInput,
+} from '../center-contract/model-selection.js';
 
 const DEFAULT_CONTEXT_WINDOW = 256 * 1024;
 const DEFAULT_MAX_TOKENS = 1024;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-// pi 思考档位（pi-ai ModelThinkingLevel）；provider 原生档位差异归模型 thinkingLevelMap。
-const MODEL_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+// Only fixed Pi efforts can be mapped to provider strings.
+const SDK_THINKING_LEVELS = BOT_THINKING_LEVELS.filter(level => level !== 'persistent');
 const COST_RATES = ['input', 'output', 'cacheRead', 'cacheWrite'];
 // 已接入的 provider API 工厂；未知 api 显式报错，不静默当 openai-completions。
 const PROVIDER_APIS = new Map([
@@ -143,11 +148,11 @@ export function normalizeCodemodeFlag(value, fieldName = 'codemode') {
   return value;
 }
 
-/** 可选默认思考档位：仅接受已知 pi 档位；undefined/null 表示交给 SDK 默认值。 */
+/** 可选默认思考档位：接受已知 pi 档位及 persistent；undefined/null 表示交给 SDK 默认值。 */
 export function normalizeThinkingLevel(value) {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string' || !MODEL_THINKING_LEVELS.includes(value)) {
-    throw invalidArgument(`thinkingLevel must be one of ${MODEL_THINKING_LEVELS.join(', ')}`);
+  if (typeof value !== 'string' || !BOT_THINKING_LEVELS.includes(value)) {
+    throw invalidArgument(`thinkingLevel must be one of ${BOT_THINKING_LEVELS.join(', ')}`);
   }
   return value;
 }
@@ -188,13 +193,13 @@ function normalizeCost(raw, label) {
   return cost;
 }
 
-/** thinkingLevelMap 键只能是 pi 档位，值为 provider 原生档位字符串或 null（不支持）。 */
+/** thinkingLevelMap 键只能是 SDK 固定 pi 档位（不含 persistent），值为 provider 原生档位字符串或 null（不支持）。 */
 function normalizeThinkingLevelMap(raw, label) {
   if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) throw invalidArgument(`${label} must be an object`);
   const map = {};
   for (const [level, value] of Object.entries(raw)) {
-    if (!MODEL_THINKING_LEVELS.includes(level)) throw invalidArgument(`${label} has unknown level: ${level}`);
+    if (!SDK_THINKING_LEVELS.includes(level)) throw invalidArgument(`${label} has unknown level: ${level}`);
     if (value !== null && (typeof value !== 'string' || value.trim() === '')) {
       throw invalidArgument(`${label} ${level} must be a non-empty string or null`);
     }
@@ -594,7 +599,7 @@ export function describeModelCatalog(models, defaultModel) {
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
       reasoning: model.reasoning,
-      supportedThinkingLevels: getSupportedThinkingLevels(model),
+      supportedThinkingLevels: appendPersistentReasoningLevel(getSupportedThinkingLevels(model), model),
     });
   }
   entries.sort((a, b) => Buffer.compare(Buffer.from(a.modelRef, 'utf8'), Buffer.from(b.modelRef, 'utf8')));
@@ -711,6 +716,7 @@ export async function discoverProviderModels(input) {
         : id;
     const reasoning = Boolean(
       item.reasoning ||
+      (id === PERSISTENT_REASONING_MODEL_ID && item.reasoning !== false) ||
       /(?:reasoner|[-_/]r1\b|[-_/]o1\b|[-_/]o3\b|[-_/]o4\b|thinking|qwq)/i.test(id),
     );
     const contextWindow = [item.context_window, item.context_length, item.max_model_len, item.inputTokenLimit]

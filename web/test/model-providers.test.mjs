@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const { builtinProviders } = await import(new URL('../../host-core/node_modules/@earendil-works/pi-ai/dist/providers/all.js', import.meta.url));
 import { nativeCenterProvider } from '../../host-core/native-center-providers.js';
-import { applyCenterModels, discoverCenterProviderModels } from '../../host-core/runtime-models.js';
+import { applyCenterModels, describeModelCatalog, discoverCenterProviderModels } from '../../host-core/runtime-models.js';
 import { setupPiHttpRuntime } from '../../center-server/http-dispatcher.js';
 import { centerPiCredentialStore, openModelCatalog } from '../../center-server/model-catalog.js';
 import { openProviderAuth } from '../../center-server/provider-auth.js';
@@ -486,6 +486,36 @@ test('deleteProvider and deleteModel wipe credentials, clean modelRefs, and pers
     assert.equal(resetOpenai.configured, false);
   } finally {
     await catalog?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Center and Host advertise persistent only for reasoning Astra on Responses', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pibot-astra-'));
+  const store = openCenterStore({ dataRoot: root, encryptionKey: Buffer.alloc(32, 83) });
+  try {
+    const astra = 'gpt-6.3-astra';
+    const model = { id: astra, name: astra, reasoning: true, thinkingLevelMap: { max: 'max' },
+      contextWindow: 128000, maxTokens: 8192, input: ['text'], enabled: true };
+    for (const [id, api, overrides] of [
+      ['proxy', 'openai-responses', {}],
+      ['openai-codex', 'openai-codex-responses', {}],
+      ['override', 'openai-responses', { api: 'openai-completions' }],
+      ['plain', 'openai-responses', { reasoning: false }],
+      ['other', 'openai-responses', { id: 'gpt-6.2-astra' }],
+    ]) {
+      store.putProvider({ id, name: id, api, baseUrl: 'https://example.test/v1', credentialRef: null, enabled: true }, null);
+      store.putModel(id, { ...model, ...overrides }, null);
+    }
+    const snapshot = store.getDeviceSnapshot('dev-astra', 'wss://example.test/v1/link');
+    const catalog = describeModelCatalog(applyCenterModels(snapshot).models, null);
+    for (const view of [store.getModelPicker(), catalog]) {
+      const supported = view.models.filter(m => m.supportedThinkingLevels.includes('persistent'));
+      assert.deepEqual(supported.map(m => m.modelRef), ['openai-codex/' + astra, 'proxy/' + astra]);
+      for (const m of supported) assert.deepEqual(m.supportedThinkingLevels.slice(-2), ['max', 'persistent']);
+    }
+  } finally {
     store.close();
     rmSync(root, { recursive: true, force: true });
   }

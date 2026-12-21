@@ -176,7 +176,14 @@ node host-core/cli.js list --data-root '/path/to/data-root'
 
 `apiKeyEnv` 指定环境变量名，凭证仅在请求时从该变量读取，不写入 Bot、历史或中心；无密钥的本地服务可明确省略此字段。模块不扫描、迁移或覆盖旧 `models.json` / `auth.json`，不执行密钥命令，暂未迁移 OAuth。`modelRef` 已指定的 Bot 使用自身选择；为空时，首次主私聊采用配置中的默认值并持久保存，以后改变默认值不自动替换已有会话模型。配置可选包含 `bashPath` 与 `toolPaths`（见模块 4），解析后传给 `openRuntime`。
 
-`thinkingLevel` 可设置 `off/minimal/low/medium/high/xhigh/max`；省略或设为 `null` 使用 SDK 默认值。它应用于主会话和工作会话，设置热更新后在后续会话配置时生效。Provider 的 `api` 支持 `openai-completions`（缺省）、`openai-responses`、`anthropic-messages`、`pi-messages`，未知 API 显式拒绝。模型可提供 `input`、`cost`（含价格分档）、`compat`、`thinkingLevelMap` 和 `inputLimits`，保留原配置的视觉能力、兼容设置和预算。
+`thinkingLevel` 可设置 `off/minimal/low/medium/high/xhigh/max/persistent`；省略或设为 `null` 使用 SDK 默认值。它应用于主会话和工作会话，设置热更新后在后续会话配置时生效。Provider 的 `api` 支持 `openai-completions`（缺省）、`openai-responses`、`anthropic-messages`、`pi-messages`（`openai-codex-responses` 经 Center 原生路径提供，不新增本地 OAuth 配置），未知 API 显式拒绝。模型可提供 `input`、`cost`（含价格分档）、`compat`、`thinkingLevelMap`（键仅限 SDK 固定档位 `off..max`，不接受 `persistent`，不将其转发为 `effort`）和 `inputLimits`，保留原配置的视觉能力、兼容设置和预算。
+
+`persistent`（持续推理）为排在 `max` 之后的独立档位（不占用 `off`），仅对 `id === "gpt-6.3-astra"`、`reasoning === true` 且有效 `api` 为 `openai-responses` 或 `openai-codex-responses` 的模型开放：
+
+- 官方 `api.openai.com` Responses 使用 `experimental.persistent` + `clock` 协议；
+- `openai-codex-responses` 及其他 Responses 代理按 Codex/CPA 的 `disabled` 协议发送（须代理自身支持）；
+- 24h 预算只是推理预算上限，不是保证运行时长，也不是后台定时任务；
+- 不支持 `persistent` 的普通模型（或其他协议 / `reasoning: false`）在偏好为 `persistent` 时适配到最高可用固定档位。
 
 ### 命令与 API
 

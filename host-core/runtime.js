@@ -39,6 +39,7 @@ import {
   computeOverflowRecoveryBudget,
   createTurnProvenanceStore,
 } from './request-context.js';
+import { setPersistentReasoningTurnStart } from './persistent-reasoning.js';
 import { GenerationFailureState } from './generation-failure.js';
 import { resolveBotIdentity } from './bot-identity.js';
 import { CAPABILITY_STATUS_SECTION, createPluginManager } from './plugins/manager.js';
@@ -1191,6 +1192,7 @@ export async function openRuntime(options) {
           const turnKey = typeof frozenTurn?.requestId === 'string' && frozenTurn.requestId.length > 0
             ? frozenTurn.requestId
             : undefined;
+          const turnFrozenAt = checkpoint.thinkingLevel === 'persistent' ? frozenTurn?.frozenAt : undefined;
           // prepareContext 收原始 request（不带 Host 注入）：BC 等上下文贡献返回的
           // 完整视图不能覆盖、也不重复计费本轮 Host 控制指引；持久 prepared 预算
           // 仍记真实投影，最终守卫按有序子序列增量把指引只计一次。
@@ -1216,7 +1218,7 @@ export async function openRuntime(options) {
             const bcProvider = plugins.getBillionContextBinding(requestView);
             if (bcProvider) {
               requestRecoveryState.set(api.taskId, {
-                cutoff: checkpoint.cutoff, preflightTarget, maxTokens, turnKey, baselineMessages, baselineTokens,
+                cutoff: checkpoint.cutoff, preflightTarget, maxTokens, turnKey, turnFrozenAt, baselineMessages, baselineTokens,
                 baseMessages: requestView.messages, bcProvider,
               }, context.abortSignal);
             } else {
@@ -1236,6 +1238,7 @@ export async function openRuntime(options) {
               contextWindow: model.contextWindow,
               tokenCount: preparedTokens,
               messages: requestView.messages,
+              ...(turnFrozenAt !== undefined ? { frozenAt: turnFrozenAt } : {}),
             };
           }, context);
           if (!online) throw errWithCode('center is offline', 'CENTER_OFFLINE');
@@ -1334,6 +1337,9 @@ export async function openRuntime(options) {
           setBillionContextOutputBudget(compacted?.messages ?? request.messages, total, prepared.contextWindow);
         }
         const nextRequest = compacted ? { ...request, messages: compacted.messages } : request;
+        if (prepared.frozenAt !== undefined) {
+          setPersistentReasoningTurnStart(nextRequest.messages, prepared.frozenAt);
+        }
         await decisions.checkPreparedRequest(api, context);
         if (nextRequest !== request) return nextRequest;
       } catch (err) {
@@ -1365,6 +1371,9 @@ export async function openRuntime(options) {
         context.abortSignal?.throwIfAborted();
         if (!online || closing) return;
         setBillionContextOutputBudget(result.messages, result.total, effectiveContextWindow);
+        if (recovery.turnFrozenAt !== undefined) {
+          setPersistentReasoningTurnStart(result.messages, recovery.turnFrozenAt);
+        }
         return nextRequest;
       } catch (err) {
         requestRecoveryState.delete(api.taskId);
