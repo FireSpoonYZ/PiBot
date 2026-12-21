@@ -25,6 +25,8 @@
   --signal-primary-soft: rgba(var(--signal-rgb), 0.09);
   --signal-primary-border: rgba(var(--signal-rgb), 0.32);
   --signal-selection: rgba(var(--signal-rgb), 0.14);
+  --focus-field-ring: 0 0 0 2px var(--signal-primary-soft);
+  --focus-ring-color: rgba(var(--signal-rgb), 0.65);
 
   /* Channel triples keep translucent states usable without color-mix(). */
   --live-rgb: 17, 109, 76;

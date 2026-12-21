@@ -13,9 +13,15 @@
 
 :is(.ca-root, .ca-modal-portal, .ca-schema-form) * { box-sizing: border-box; }
 :is(.ca-root, .ca-modal-portal, .ca-schema-form) svg { flex: none; }
-:is(.ca-root, .ca-modal-portal, .ca-schema-form) :is(button, input, select, textarea, a, summary):focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+:is(.ca-root, .ca-modal-portal, .ca-schema-form) :where(button, select, a, summary, input[type="checkbox"], input[type="radio"], input[type="range"]):focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+:is(.ca-root, .ca-modal-portal, .ca-schema-form) :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"]), textarea):focus,
+:is(.ca-root, .ca-modal-portal, .ca-schema-form) :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"]), textarea):focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
 }
 :is(.ca-root, .ca-modal-portal, .ca-schema-form) :is(button, input, select, textarea):disabled {
   opacity: .55;
@@ -211,7 +217,7 @@
 .ca-row-col { align-items: flex-start; flex-flow: column nowrap; }
 .ca-row-col > .ca-row-main, .ca-row-col > .ca-row-trigger { flex: none; width: 100%; }
 .ca-row.is-clickable { cursor: pointer; min-height: var(--tap-min); }
-.ca-row.is-clickable:focus-visible { outline: 2px solid var(--signal-primary); }
+.ca-row.is-clickable:focus-visible { outline: 2px solid var(--focus-ring-color); }
 
 /* Controls retain full-size hit areas even for quiet inline actions. */
 .ca-btn, .ca-chip, .ca-seg-btn, .ca-file-tab, .ca-disclosure-btn, .ca-card-disclosure-head,
@@ -645,7 +651,7 @@ details[open] > .ca-advanced-summary::before { transform: rotate(45deg); }
   touch-action: manipulation;
 }
 .ca-dropzone.is-dragging, .ca-dropzone:active { background: var(--signal-primary-soft); border-color: var(--signal-primary); }
-.ca-dropzone:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 2px; }
+.ca-dropzone:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 2px; }
 .ca-dropzone-icon { color: var(--ink-secondary); margin-bottom: var(--space-2); }
 
 /* Google Workspace */

@@ -266,7 +266,7 @@
   background: var(--surface-raised);
 }
 .scope-shell:not(.scope-shell-desktop) .scope-composer-row:focus-within,
-.scope-shell:not(.scope-shell-desktop) .is-drop-hover .scope-composer-row { border-color: var(--signal-primary); }
+.scope-shell:not(.scope-shell-desktop) .is-drop-hover .scope-composer-row { border-color: var(--signal-primary); box-shadow: var(--focus-field-ring); }
 .scope-shell:not(.scope-shell-desktop) .scope-composer-input {
   flex: 1;
   min-width: 0;
@@ -345,7 +345,7 @@
 .scope-shell:not(.scope-shell-desktop) .primary-button.danger-button { background: var(--state-danger); }
 .scope-shell:not(.scope-shell-desktop) .secondary-button.danger-outline { color: var(--state-danger); border-color: var(--state-danger-border); }
 .scope-shell:not(.scope-shell-desktop) button:disabled { opacity: .52; }
-.scope-shell :where(button, input):focus-visible { outline: 2px solid var(--signal-primary); outline-offset: -2px; }
+.scope-shell :where(button, input[type="checkbox"], input[type="radio"]):focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: -2px; }
 @keyframes scope-spin { to { transform: rotate(360deg); } }
 .scope-shell .scope-spin { animation: scope-spin 1s linear infinite; transform-origin: center; }
 @media (hover: hover) and (pointer: fine) {

@@ -84,10 +84,17 @@
 .ob-panel .ob-code { resize: none; }
 .ob-panel textarea:disabled { opacity: .6; }
 .ob-panel .hst-input:focus,
+.ob-panel .hst-input:focus-visible,
 .ob-panel textarea:focus,
+.ob-panel textarea:focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
+  border-radius: var(--radius-control);
+}
 .ob-check:focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
   border-radius: var(--radius-control);
 }
 .ob-panel .ob-check-row {

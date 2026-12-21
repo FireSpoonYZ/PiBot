@@ -50,7 +50,7 @@
 }
 
 .bot-slash-item:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 
@@ -181,7 +181,7 @@
 }
 
 .grok-composer-edit-cancel-btn:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: 2px;
 }
 
@@ -205,7 +205,7 @@
 }
 
 .grok-composer-row :is(.grok-composer-plus-circle, .grok-composer-mic-inline, .grok-composer-action-pill, .grok-composer-steer-btn):focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: 1px;
 }
 
@@ -470,7 +470,7 @@
 }
 
 .cf-queue-icon-btn:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: 2px;
 }
 
@@ -507,7 +507,7 @@
 }
 
 .cf-queue-text-btn:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: 2px;
 }
 
@@ -556,7 +556,7 @@
 }
 
 .grok-composer-steer-btn:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: 2px;
 }
 
@@ -654,7 +654,7 @@
 }
 
 .composer-voice-stop-btn:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: 2px;
 }
 
@@ -715,7 +715,7 @@
 }
 
 .gws-browser-strip:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 

@@ -9,7 +9,7 @@
   border-radius: var(--radius-md);
 }
 .archived-bot-row:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 .archived-bot-avatar { flex: none; }

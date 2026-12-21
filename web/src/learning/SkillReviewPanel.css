@@ -77,4 +77,5 @@
 }
 .skill-review-codebox pre { max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .skill-review-editor-textarea { width: 100%; min-height: 260px; border: 1px solid var(--border-default); background: var(--surface-raised); resize: vertical; }
-.skill-review-editor-textarea:focus-visible, .skill-review-card:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 2px; }
+.skill-review-editor-textarea:focus, .skill-review-editor-textarea:focus-visible { outline: none; border-color: var(--signal-primary); box-shadow: var(--focus-field-ring); }
+.skill-review-card:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 1px; }

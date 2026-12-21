@@ -25,7 +25,7 @@ body {
 button, textarea, input, select { font: inherit; color: inherit; }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; }
 button:disabled { opacity: 0.45; cursor: default; }
-:where(button, textarea):focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 2px; }
+:where(button):focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 1px; }
 button svg { flex: none; }
 
 /* ==========================================================================
@@ -351,7 +351,7 @@ button svg { flex: none; }
   overscroll-behavior: contain;
 }
 
-.pet-speech-body:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 2px; }
+.pet-speech-body:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 2px; }
 .pet-md { overflow-wrap: anywhere; line-height: 1.6; font-size: var(--text-md); }
 .pet-md > :first-child { margin-top: 0; }
 .pet-md > :last-child { margin-bottom: 0; }
@@ -635,6 +635,8 @@ button svg { flex: none; }
   line-height: 19px;
   outline: none;
 }
+.pet-composer-input:focus,
+.pet-composer-input:focus-visible { outline: none; box-shadow: none; }
 .pet-composer-input::placeholder { color: var(--ink-muted); }
 
 .pet-pill-mic {

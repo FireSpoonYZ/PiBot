@@ -133,7 +133,7 @@
 }
 .baby-grok-bot-context-menu__item:focus-visible {
   background: var(--surface-1);
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 .baby-grok-bot-context-menu__item.danger,

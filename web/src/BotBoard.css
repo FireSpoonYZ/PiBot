@@ -80,11 +80,13 @@
   color: var(--ink-tertiary);
 }
 
-.bot-board-search:focus-within,
+.bot-board-search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--signal-primary), var(--focus-field-ring);
+}
 .bot-board-row-main:focus-visible,
 .bot-board-other > summary:focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
 }
 
 .bot-board-search input {
@@ -98,6 +100,8 @@
   color: var(--ink-primary);
   font-size: var(--text-md);
 }
+.bot-board-search input:focus,
+.bot-board-search input:focus-visible { outline: none; box-shadow: none; }
 
 .bot-board-search input::-webkit-search-cancel-button { -webkit-appearance: none; }
 .bot-board-filters .ui-chip { padding-inline: var(--space-2); }

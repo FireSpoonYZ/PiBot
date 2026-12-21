@@ -144,8 +144,13 @@
 }
 
 .shower-text:focus,
+.shower-text:focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
+}
 .shower-diagnostics > summary:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 

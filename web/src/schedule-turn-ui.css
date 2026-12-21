@@ -57,7 +57,7 @@
 .pb-sched-raw-toggle:focus-visible,
 .pb-sched-trigger-prompt:focus-visible,
 .pb-sched-raw-pre:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 

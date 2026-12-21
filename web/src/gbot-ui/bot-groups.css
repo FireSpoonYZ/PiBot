@@ -126,13 +126,18 @@
   font-size: var(--text-base);
 }
 .bot-group-error, .ui-btn.bot-group-delete { color: var(--state-danger); }
+.bot-group-field input:focus,
+.bot-group-field input:focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
+}
 .bot-group-trigger:focus-visible,
 .bot-group-arrange:focus-visible,
-.bot-group-field input:focus-visible,
 .bot-group-member:focus-visible,
 .bot-group-option:focus-visible,
 .bot-group-fold:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 @media (hover: hover) {

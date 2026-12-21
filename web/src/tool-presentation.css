@@ -56,7 +56,7 @@
 }
 
 .tp-completed-tasks > summary:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 
@@ -140,7 +140,7 @@
 }
 
 .qa-card:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 2px;
 }
 
@@ -226,7 +226,7 @@
 }
 
 .qa-head-toggle:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 1px;
 }
 
@@ -348,7 +348,7 @@
 }
 
 .qa-icon-btn:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 1px;
 }
 
@@ -489,7 +489,7 @@
 }
 
 .qa-opt:focus-within {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 1px;
 }
 
@@ -678,15 +678,12 @@
     background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
-.qa-note-input:focus {
-  border-color: var(--signal-primary-border, var(--signal-primary, var(--color-primary)));
-  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
-  outline: none;
-}
-
+.qa-note-input:focus,
 .qa-note-input:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 1px;
+  border-color: var(--signal-primary, var(--color-primary));
+  background: var(--surface-raised, var(--color-surface-2, var(--bg)));
+  box-shadow: var(--focus-field-ring, 0 0 0 2px var(--signal-primary-soft));
+  outline: none;
 }
 
 .qa-note-input:disabled {
@@ -830,7 +827,7 @@
 .qa-note-btn:focus-visible,
 .qa-btn-outline:focus-visible,
 .qa-btn-primary:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 2px;
 }
 
@@ -997,10 +994,11 @@
     background-color var(--dur-fast, 150ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
+.tp-input:focus,
 .tp-input:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
-  outline-offset: 1px;
+  outline: none;
   border-color: var(--signal-primary, var(--color-primary, var(--accent)));
+  box-shadow: var(--focus-field-ring, 0 0 0 2px var(--signal-primary-soft));
 }
 
 .tp-input[aria-invalid="true"] {
@@ -1047,7 +1045,7 @@
 }
 
 .tp-optional-fields > summary:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 2px;
 }
 
@@ -1115,7 +1113,7 @@
 }
 
 .tp-btn:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 2px;
 }
 

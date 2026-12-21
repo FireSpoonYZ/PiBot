@@ -133,18 +133,23 @@ pre { margin: 0; font-family: var(--font-mono); }
     min-height: auto;
     accent-color: var(--signal-primary);
   }
-}
-
-:where(button, input, select, textarea, summary, a, [tabindex]):focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
-}
-:where(input, select, textarea):focus { border-color: var(--signal-primary); }
-button:focus-visible { outline-color: var(--signal-primary); }
-
-:where(button, input, select, textarea):disabled {
-  opacity: .52;
-  cursor: not-allowed;
+  /* Keyboard focus rings stay in @layer base so component styles always win regardless of CSS chunk order. */
+  :where(button, select, summary, a, input[type="checkbox"], input[type="radio"], input[type="range"]):focus-visible {
+    outline: 2px solid var(--focus-ring-color);
+    outline-offset: 1px;
+  }
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"]), textarea):focus,
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"]), textarea):focus-visible {
+    outline: none;
+    border-color: var(--signal-primary);
+  }
+  :where(select):focus { border-color: var(--signal-primary); }
+  :where([contenteditable="true"]):focus,
+  :where([contenteditable="true"]):focus-visible { outline: none; }
+  :where(button, input, select, textarea):disabled {
+    opacity: .52;
+    cursor: not-allowed;
+  }
 }
 .primary-button:active:not(:disabled),
 .secondary-button:active:not(:disabled),
@@ -519,7 +524,7 @@ dialog::backdrop { background: var(--scrim); }
 .tool summary:focus-visible { outline-offset: -3px; border-radius: 12px; }
 .tool pre { flex: 0 1 auto; margin: 0; max-width: 100%; min-width: 0; min-height: 0; padding: 0; border-radius: 0; background: transparent; font-size: .85rem; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; overflow-y: hidden; overscroll-behavior: contain; }
 .tool pre.is-overflow { overflow-y: auto; }
-.tool pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tool pre:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) { .tool summary:hover { background: var(--surface-hover); } }
 
 /* ————— Bot chat stream (bot-chat-* family used by BotChats/Host shared DOM) ————— */
@@ -552,7 +557,7 @@ dialog::backdrop { background: var(--scrim); }
 .bot-chat-turn-duration { display: inline-flex; align-items: center; gap: 4px; }
 .bot-chat-turn-clock { width: 11px; height: 11px; flex-shrink: 0; opacity: .85; }
 .bot-chat-turn-action { display: inline-flex; align-items: center; justify-content: center; min-height: auto; padding: 2px 4px; margin: -2px 0; border: 0; border-radius: 6px; background: transparent; color: inherit; line-height: 1; }
-.bot-chat-turn-action:focus-visible { color: var(--text); background: color-mix(in srgb, var(--surface) 82%, var(--text) 8%); outline: 2px solid var(--signal-primary); outline-offset: 2px; }
+.bot-chat-turn-action:focus-visible { color: var(--text); background: color-mix(in srgb, var(--surface) 82%, var(--text) 8%); outline: 2px solid var(--focus-ring-color); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .bot-chat-turn-action:hover:not(:disabled) { color: var(--text); background: color-mix(in srgb, var(--surface) 82%, var(--text) 8%); }
 }
@@ -569,7 +574,7 @@ dialog::backdrop { background: var(--scrim); }
 .grok-bot-empty-hero { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; padding: 0; border: 0; border-radius: var(--radius-xl); background: transparent; cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; filter: drop-shadow(0 8px 18px color-mix(in srgb, var(--scrim) 20%, transparent)); transition: transform var(--dur-fast) var(--ease-out); }
 .grok-bot-empty-hero.is-static { cursor: default; }
 .grok-bot-empty-hero:not(.is-static):active { transform: scale(0.94); }
-.grok-bot-empty-hero:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 4px; }
+.grok-bot-empty-hero:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 4px; }
 .grok-bot-empty-hero .grok-bot-platform-badge svg { width: 64%; height: 64%; }
 .sand-grok-bot-mark { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; user-select: none; }
 .sand-grok-bot-mark.is-interactive { cursor: pointer; }
@@ -789,7 +794,7 @@ dialog::backdrop { background: var(--scrim); }
   cursor: zoom-out;
 }
 .image-attachment-viewer-content:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -4px;
 }
 .image-attachment-viewer-content img {
@@ -823,7 +828,7 @@ dialog::backdrop { background: var(--scrim); }
   transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 .image-attachment-viewer-close:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: 2px;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -1394,7 +1399,7 @@ details.raw-history > .raw-history-content {
 .desktop-shell .composer-row:focus-within,
 .desktop-shell .composer.is-drop-hover .composer-row {
   border-color: var(--signal-primary);
-  outline: 2px solid var(--signal-primary-soft);
+  box-shadow: var(--focus-field-ring);
 }
 .desktop-shell .composer-input {
   flex: 1;

@@ -77,9 +77,15 @@
   touch-action: manipulation;
 }
 
-.tb-scope :is(button, input, textarea, select):focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+.tb-scope :is(button, select, input[type="checkbox"], input[type="radio"]):focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.tb-scope :is(input:not([type="checkbox"], [type="radio"]), textarea):focus,
+.tb-scope :is(input:not([type="checkbox"], [type="radio"]), textarea):focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
 }
 
 .tb-scope :is(.task-list, .steps-list) { list-style: none; margin: 0; padding: 0; }

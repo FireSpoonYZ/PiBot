@@ -48,7 +48,6 @@
 .ui-toast:focus-visible,
 .ui-skeleton:focus-visible,
 .ui-state-box:focus-visible,
-.ui-overlay-content:focus-visible,
 .ui-segmented-item:focus-visible,
 .ui-seg-btn:focus-visible,
 .ui-action-sheet-item:focus-visible,
@@ -59,7 +58,7 @@
 .ui-condition-dock-tab:focus-visible,
 .ui-condition-dock-single-head:focus-visible,
 .ui-condition-dock-toggle:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 

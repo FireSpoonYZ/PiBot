@@ -358,10 +358,17 @@
 .gws-collapse-trigger:focus-visible,
 .gws-details > summary:focus-visible,
 .gws-choice-card input:focus-visible,
+.gws-setup-client-form select:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.gws-input:focus,
 .gws-input:focus-visible,
-.gws-setup-client-form :is(input, select):focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+.gws-setup-client-form input:not([type="checkbox"], [type="radio"]):focus,
+.gws-setup-client-form input:not([type="checkbox"], [type="radio"]):focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
 }
 
 @media (hover: hover) and (pointer: fine) {
