@@ -24,7 +24,6 @@ import {
 	AGENT_NAME,
 	ensureIsolatedProfile,
 	resolveProfile,
-	sessionBridgeServerName,
 } from "./profile.ts";
 import { makeSessionKey, SessionStore } from "./sessions.ts";
 import {
@@ -226,18 +225,16 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		let slot = sessions.get(key);
 		if (slot) return slot;
 
-		const bridgeName = sessionBridgeServerName(key);
 		const driver = new AcpDriver({
 			server: sharedServer,
 			resolveEffort: resolveSessionThoughtLevel,
-			mcpServers: () => (slot.mcpToken ? [mcpBridge.serverConfig(slot.mcpToken, bridgeName)] : []),
+			mcpServers: () => (slot.mcpToken ? [mcpBridge.serverConfig(slot.mcpToken)] : []),
 		});
 
 		slot = {
 			key,
 			deviceId,
 			sessionId,
-			bridgeName,
 			driver,
 			mcpToken: "",
 			mcpRegistration: null,

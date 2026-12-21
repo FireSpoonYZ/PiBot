@@ -75,7 +75,7 @@ OAuth 授权与模型目录路由保持独立且不变：`/api/providers/antigra
 ## 工具、图片与权限边界
 
 - **仅 Code Mode**：顶层工具保持 `codemode` 与已启用的 model-only 工具（例如 `ask_user_question`）；普通设备工具在 `codemode` 内按需发现并执行，MCP 工具声明基本稳定。
-- **共享回环 MCP 桥接与 run 引用校验**：共享 `agy` 进程通过按会话隔离的回环 MCP 桥接（`pibot-bridge*`）回连 Center。HTTP 请求进入时先同步捕获目标会话当前 active run 引用，读完请求体派发前校验仍为同一 run 引用；无 active run 时拒绝 `tools/call` 并返回普通 MCP 错误，不会毒化其他会话或共享连接。
+- **共享回环 MCP 桥接与 run 引用校验**：共享 `agy` 进程通过按会话隔离的回环 MCP 桥接（`pibot-bridge`）回连 Center。HTTP 请求进入时先同步捕获目标会话当前 active run 引用，读完请求体派发前校验仍为同一 run 引用；无 active run 时拒绝 `tools/call` 并返回普通 MCP 错误，不会毒化其他会话或共享连接。
 - **150s 慢工具升级（`bridge_poll_result`）**：`agy` 的 MCP 客户端在约 180 秒后会放弃单次请求且不自动重试。当 Host 工具执行超过 `150_000ms`（150 秒）时，Center 返回含 `callId` 的 `STILL RUNNING` 提示，引导模型调用只读的 `bridge_poll_result({ callId })` 等待同一在途调用结果（可再次等待 150 秒窗口）。`bridge_poll_result` 只读结果，不重跑工具，不合成用户消息。
 - **图片传递**：
   - 用户图片随当轮 prompt 以原生 ACP `image` 块发送；
