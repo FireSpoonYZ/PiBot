@@ -29,9 +29,9 @@ Star 按完整 `provider/modelId` 保存在中心，供该中心的客户端和�
 
 `POST /api/devices` 需要所有者会话与 `x-csrf-token`（与其他管理端写路由相同）。请求 `{displayName, platform, deviceId?, deviceToken?, replaceExisting?}`：`displayName` 去除首尾空白后为 1–64 个字符，`platform` 为 `windows`、`linux`、`macos` 或 `android`；其他字段或取值返回 `400 INVALID_ARGUMENT`。省略设备身份时生成 UUID 和令牌。首次登记返回 `201 {deviceId, deviceToken, displayName, platform}`。客户端先在原生私有存储保存固定 ID/令牌；同 ID、同令牌重试返回 `200` 并复用身份，异令牌返回 `409`。`replaceExisting: true` 为显式重新配对，轮换令牌并保留 Bot/历史；旧令牌随后失效。新 ID 限 1–200 个可见 ASCII 字符，保留 `center-` 前缀。中心中继注册表（`relay.sqlite`）只保存令牌 SHA-256，不写日志。新设备立即出现在 `GET /api/devices`（未连接前 `online: false`），Host 连接时 hello 上报的平台会覆盖登记时的值。
 
-## 个人已读同步
+## 个人已读与分组同步
 
-每个中心只有一个个人同步组，所有设备默认关闭。请在浏览器中**用所有者密码登录**，进入「设备」→ 目标设备的更多操作 →「开启个人已读同步」，核对名称和设备 ID 后确认。仅为本人使用的设备开启：组内设备可以共同读取和更新已读进度、Bot 分组及名称与旧版置顶顺序，此功能不传输消息正文、草稿或附件。升级前的登录会话和扫码登录的会话需要退出后用密码重新登录。旧服务端不显示此入口。
+每个中心只有一个个人同步组，所有设备默认关闭。请在浏览器中**用所有者密码登录**，进入「设备」→ 目标设备的更多操作 →「开启个人已读与分组同步」，核对名称和设备 ID 后确认。仅为本人使用的设备开启：组内设备可以共同读取和更新已读进度、Bot 分组及名称与旧版置顶顺序，此功能不传输消息正文、草稿或附件。升级前的登录会话和扫码登录的会话需要退出后用密码重新登录。旧服务端不显示此入口。
 
 - 管理页用 `GET /api/devices?readingSync=1` 读取 `readingSyncEnabled` 和不透明的 `readingSyncCredentialVersion`，用 `PUT /api/devices/:deviceId/reading-sync` 提交 `{enabled, credentialVersion}`。仅密码登录的所有者会话可以操作，写入还需 `x-csrf-token`；设备管理权限、OAuth、Bot 和 MCP 均不授予此权限。重绑或中心重启后旧版本标签失效（409，需重新核对设备）。
 - 同一菜单可关闭同步。设备撤销或换绑不会继承授权；最后一台退出后，中心清空组内记录（含 Bot 分组），下次启用时生成新的随机组 ID。组、成员、进度、旧版置顶顺序和 Bot 分组保存在 `center.sqlite`，不写入 Bot 目录或配置快照；旧库启动时自动补齐 `bot_groups` 列并保留已有同步记录。

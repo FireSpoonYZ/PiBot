@@ -107,6 +107,20 @@ test('remote progress between two replies advances the unread boundary without r
   assert.equal(state.pending.size, 0);
 });
 
+test('a fresh cache restores a Center read cursor below the current reply', async t => {
+  const state = new ReadingState('');
+  const point = primary(11);
+  state.baseline([point]);
+  const { next } = session(t, new Map([[point.key, point]]), state);
+  (await next()).resolve(response);
+  const page = await next();
+  page.resolve({ ...response, positions: { [page.input.keys[0]]: 9 } });
+  await setImmediate();
+  assert.equal(state.markers.get(point.key).position, 9);
+  assert.equal(isUnread(point, state.markers.get(point.key)), true);
+  assert.equal(state.pending.size, 0);
+});
+
 test('late replies cannot clear a newer message; offline reads survive until acknowledged and revocation discards the old group', async t => {
   const state = new ReadingState('');
   state.groupId = response.groupId;
@@ -234,12 +248,20 @@ test('bot groups adopt remote on empty client, stay quiet on routine reorder, an
   await setImmediate();
   assert.equal(groups.applied.length, 1);
 
+  // The layout cache can be lost separately from the persisted reading-sync base.
+  groups.current = groupsOf([], ['bot:desk:a', 'bot:phone:b', 'bot:phone:c']);
+  const recover = await next(1200);
+  assert.equal(recover.input.botGroups, undefined);
+  recover.resolve(withGroups(1, remote));
+  await setImmediate();
+  assert.deepEqual(groups.current, remote);
+
   const updated = groupsOf([{ id: 'custom-2', name: 'Ops', keys: ['bot:phone:b'] }], ['bot:desk:a', 'bot:phone:c']);
   const pull = await next(1200);
   assert.equal(pull.input.botGroups, undefined);
   pull.resolve(withGroups(2, updated));
   await setImmediate();
-  assert.deepEqual(groups.applied, [remote, updated]);
+  assert.deepEqual(groups.applied, [remote, remote, updated]);
   assert.deepEqual(state.groupBase, updated);
 });
 

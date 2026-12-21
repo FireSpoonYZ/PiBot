@@ -597,12 +597,12 @@ export function DevicesTab({
       setDevices(prev => prev.map(d => d.deviceId === device.deviceId && d.readingSyncCredentialVersion === credentialVersion
         ? { ...d, readingSyncEnabled: enabled } : d));
       setNotice(enabled
-        ? t(`「${device.name}」已开启个人已读同步`, `Personal read sync enabled for “${device.name}”`)
-        : t(`「${device.name}」已关闭个人已读同步`, `Personal read sync disabled for “${device.name}”`));
+        ? t(`「${device.name}」已开启个人已读与分组同步`, `Personal read and group sync enabled for “${device.name}”`)
+        : t(`「${device.name}」已关闭个人已读与分组同步`, `Personal read and group sync disabled for “${device.name}”`));
     } catch (err) {
       setError(err instanceof CenterApiError && err.status === 409
         ? t('设备信息已变更，请重新核对设备后再操作。', 'Device details changed. Check the device again before continuing.')
-        : errorMessage(err, t('无法更新个人已读同步', 'Could not update personal read sync.')));
+        : errorMessage(err, t('无法更新个人已读与分组同步', 'Could not update personal read and group sync.')));
       void runLoad();
     } finally {
       setReadingSyncBusy(false);
@@ -1511,7 +1511,7 @@ export function DevicesTab({
           if (!oauthEnabled) {
             statusParts.push(t('中心管理已关闭', 'Admin access off'));
           }
-          if (device.readingSyncEnabled) statusParts.push(t('个人已读同步已开启', 'Personal read sync on'));
+          if (device.readingSyncEnabled) statusParts.push(t('个人已读与分组同步已开启', 'Personal read and group sync on'));
 
           return (
             <section key={device.deviceId} className="ca-section ca-device">
@@ -1613,8 +1613,8 @@ export function DevicesTab({
                       },
                       ...(credentialVersion && typeof device.readingSyncEnabled === 'boolean' ? [{
                         label: device.readingSyncEnabled
-                          ? t('关闭个人已读同步', 'Disable personal read sync')
-                          : t('开启个人已读同步', 'Enable personal read sync'),
+                          ? t('关闭个人已读与分组同步', 'Disable personal read and group sync')
+                          : t('开启个人已读与分组同步', 'Enable personal read and group sync'),
                         onSelect: () => setActiveModal({ kind: 'reading-sync', device, credentialVersion }),
                       }] : []),
                       {
@@ -1759,7 +1759,7 @@ export function DevicesTab({
       {syncDevice && (
         <CaConfirmDialog
           open
-          title={syncDevice.readingSyncEnabled ? t('关闭个人已读同步？', 'Disable personal read sync?') : t('开启个人已读同步？', 'Enable personal read sync?')}
+          title={syncDevice.readingSyncEnabled ? t('关闭个人已读与分组同步？', 'Disable personal read and group sync?') : t('开启个人已读与分组同步？', 'Enable personal read and group sync?')}
           description={syncDevice.readingSyncEnabled
             ? t(`「${syncDevice.name}」将停止共享已读进度、Bot 分组及名称和旧版置顶顺序。如果这是最后一台设备，中心将清空本组的同步记录。`,
               `“${syncDevice.name}” will stop sharing read progress, Bot groups and names, and legacy pin order. If it is the last device, the center will clear this group’s sync data.`)

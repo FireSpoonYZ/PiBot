@@ -194,8 +194,14 @@ export function startReadingSync(
       if (!remoteGroupValue || (sendGroups && !sameSyncedGroups(proposedGroups!, remoteValue))) {
         dirty = true; // Newly enabled or concurrent edit: replay on top of its revision next pass.
       } else if (live.groups && live.groups.scope === groups.scope && live.groups.editSeq === groups.editSeq) {
-        if (!state.groupBase || !sameSyncedGroups(state.groupBase, remoteValue)) {
-          if (!sameSyncedGroups(groups.current, remoteValue)) live.groups.apply(remoteValue);
+        const baseChanged = !state.groupBase || !sameSyncedGroups(state.groupBase, remoteValue);
+        // A lost layout cache can leave the sync base intact. Ignore local auto-sort and new bots.
+        const needsRestore = baseChanged || remoteValue.groups.some(group => {
+          const local = groups.current.groups.find(item => item.id === group.id);
+          return !local || local.name !== group.name || group.keys.some(key => !local.keys.includes(key));
+        });
+        if (needsRestore && !sameSyncedGroups(groups.current, remoteValue)) live.groups.apply(remoteValue);
+        if (baseChanged) {
           state.groupBase = remoteValue;
           changed = true;
         }

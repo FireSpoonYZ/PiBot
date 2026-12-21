@@ -163,4 +163,14 @@ test('legacy reading_sync_group without bot_groups column migrates while preserv
     enabled: true, groupId: 'legacy-group', positions: { [posHash]: 11 },
     pins: { revision: 2, keys: [pinHash] }, botGroups: defaultBotGroups,
   });
+
+  const botGroups = { ...defaultBotGroups, groups: [
+    { id: 'custom-1', name: 'Work', keys: ['bot:laptop:a'] }, ...defaultBotGroups.groups,
+  ] };
+  store.syncReading(device, { groupId: 'legacy-group', keys: [], updates: [{ key: posHash, position: 12 }], botGroups });
+  store.close();
+  store = openCenterStore({ dataRoot, encryptionKey });
+  const restored = store.syncReading(device, { keys: [posHash] });
+  assert.equal(restored.positions[posHash], 12);
+  assert.deepEqual(restored.botGroups, { ...botGroups, revision: 1 });
 });

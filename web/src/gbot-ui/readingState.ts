@@ -135,8 +135,8 @@ export class ReadingState {
 
   confirm(point: ReadPoint, local: boolean) {
     const old = this.markers.get(point.key);
-    if (old && old.stream === point.stream &&
-        (old.position > point.position || (old.position === point.position && old.confirmed))) return false;
+    // An initial local baseline is not a receipt and must not hide an earlier Center cursor.
+    if (old?.confirmed && old.stream === point.stream && old.position >= point.position) return false;
     this.markers.set(point.key, { ...point, confirmed: true });
     if (local && this.groupId && point.stream) {
       this.pending.set(point.stream, Math.max(this.pending.get(point.stream) ?? 0, point.position));
