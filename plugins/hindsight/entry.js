@@ -57,8 +57,13 @@ export function createPlugin({ installationId, version, dataDir, host }) {
       let active = false;
       let closed = false;
       const check = () => {
-        if (!active || closed) throw Object.assign(new Error('Hindsight is not active.'), { code: 'EXTENSION_DISABLED' });
         host.assertCapabilityAllowed(botId, installationId);
+        if (closed || memory.isClosed?.()) {
+          throw Object.assign(new Error('Hindsight binding is closed.'), { code: 'HINDSIGHT_CLOSED' });
+        }
+        if (!active) {
+          throw Object.assign(new Error('Hindsight is not active.'), { code: 'HINDSIGHT_INACTIVE' });
+        }
       };
       const getBotPolicy = (id) => {
         if (id !== botId || !active || closed) return { enabled: false, canWrite: false, autoRecall: false };
@@ -177,11 +182,14 @@ export function createPlugin({ installationId, version, dataDir, host }) {
       const bot = {
         durableContributions: { tools: createHindsightTools(controller, host.sdk.defineTool, namespace) },
         requestContributions: {
-          async beforeRequest(request, api, context) {
+          async beforeRequest(request, api, context, options) {
             check();
-            if (await host.resolveConversationBot(api.conversationId) !== botId) return undefined;
+            if (await host.resolveConversationBot(api.conversationId) !== botId) {
+              options?.markSkipped?.();
+              return undefined;
+            }
             check();
-            const result = await memory.beforeRequest(request, api, context);
+            const result = await memory.beforeRequest(request, api, context, options);
             // Belt-and-suspenders: stateful Antigravity trajectories must never receive ephemeral recall injection.
             return host.isAntigravityBot?.(botId) === true ? undefined : result;
           },
@@ -198,7 +206,15 @@ export function createPlugin({ installationId, version, dataDir, host }) {
           const writable = enabled && (nextConfig?.mode ?? 'read-write') === 'read-write';
           policy = await writePolicy(botId, writable);
         },
-        async activate() { host.assertCapabilityAllowed(botId, installationId); active = true; memory.resume(); },
+        async activate() {
+          host.assertCapabilityAllowed(botId, installationId);
+          if (closed || memory.isClosed?.()) {
+            throw Object.assign(new Error('Hindsight binding is closed.'), { code: 'HINDSIGHT_CLOSED' });
+          }
+          active = true;
+          memory.resume();
+        },
+        isClosed() { return closed || Boolean(memory.isClosed?.()); },
         async quiesce() { active = false; closed = true; await memory.quiesce(); },
         async close() { await bot.quiesce(); await memory.close(); bots.delete(bot); },
       };

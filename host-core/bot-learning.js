@@ -14,7 +14,7 @@
 //   双向投影（thinking 块、图片字节与 provider 私有字段不保真）。
 import { createHash, randomUUID } from 'node:crypto';
 import { withCancel } from '@earendil-works/chord/context';
-import { defineExtension, defineTool, hook, GenerationTask, ResetEntry } from '@earendil-works/pi-durable';
+import { defineDoc, defineExtension, defineTool, hook, GenerationTask, ResetEntry } from '@earendil-works/pi-durable';
 import { BOT_THINKING_LEVELS } from '../center-contract/operations/bots.js';
 import { messageError } from './message-protocol.js';
 import { parseModelRef } from './runtime-models.js';
@@ -28,6 +28,15 @@ import {
 const REPLAY_ENTRY_KIND = 'learning.replay';
 const INPUT_ENTRY_KIND = 'learning.review-input';
 const RESET_ENTRY_KIND = ResetEntry.kind;
+// Per-Bot re-enable boundary persisted in durable.sqlite so automatic review
+// never backfills disabled-period conversation entries across restarts/toggles.
+export const BotLearningBoundary = defineDoc({
+  kind: 'host.bot-learning-boundary',
+  version: 1,
+  scope: 'session',
+  initial: () => ({ byBot: {} }),
+  checkpointWhen: () => false,
+});
 // 增量快照一次最多扫描的主会话条目数；冷启动/重启后游标缺失时取最近一段尾部，
 // 避免把整段历史塞进一次 start 请求。
 const SNAPSHOT_MAX_ENTRIES = 120;
@@ -67,6 +76,22 @@ const SAFE_ERROR_CODES = new Set([
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPositiveEpoch(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+function isNonNegInt(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function normalizeBotPolicy(raw) {
+  const enabledEpoch = raw?.effectiveEnabled === true && isPositiveEpoch(raw?.enabledEpoch)
+    ? raw.enabledEpoch
+    : null;
+  const effectiveEnabled = raw?.effectiveEnabled === true && enabledEpoch !== null;
+  return { effectiveEnabled, enabledEpoch };
 }
 
 function assertNonBlank(value, name) {
@@ -274,6 +299,12 @@ export function createBotLearning({
   const privacy = dataPrivacy ?? createGoogleWorkspacePrivacy({ getHarness, context });
   let closing = false;
   let suspended = false;
+  let offline = false;
+  // Auto-learning defaults to OFF; only applyLearningSnapshot mutates botPolicies.
+  const botPolicies = new Map();
+  const boundariesByBot = new Map();
+  const anchorFailedBots = new Set();
+  let boundaryChain = Promise.resolve();
   const settleMs = Number.isFinite(idleSettleMs) && idleSettleMs >= 0 ? Math.floor(idleSettleMs) : DEFAULT_IDLE_SETTLE_MS;
   const settleTimers = new Map();
   const pendingBotChecks = new Set();
@@ -289,9 +320,106 @@ export function createBotLearning({
   const reportChains = new Map();
   // botId -> Promise：追踪在飞的远端 cancel 请求，确保空闲重试不早于取消到达 Center。
   const cancelInFlightByBot = new Map();
-  // botId -> 已上报的最大 entryId：Center 受理即推进；失败保留，下次完结把
-  // 未上报区间一并捎上——增量从不丢、也不重发 Center 已确认的部分。
-  const reportCursors = new Map();
+
+  function getEffectivePolicy(botId) {
+    return botPolicies.get(botId) ?? { effectiveEnabled: false, enabledEpoch: null };
+  }
+
+  function isAutoLearningEnabled(botId) {
+    return getEffectivePolicy(botId).effectiveEnabled === true;
+  }
+
+  function policyMatches(botId, epoch) {
+    const current = getEffectivePolicy(botId);
+    return current.effectiveEnabled && current.enabledEpoch === epoch;
+  }
+
+  function canPersistBoundary(harness) {
+    return Boolean(harness && typeof harness.snapshot === 'function' && typeof harness.commit === 'function');
+  }
+
+  function validBoundaryRecord(raw) {
+    return isPlainObject(raw) &&
+      isPositiveEpoch(raw.epoch) &&
+      typeof raw.sessionId === 'string' && raw.sessionId !== '' &&
+      isNonNegInt(raw.cutoffEntryId);
+  }
+
+  async function loadBoundary(botId) {
+    const cached = boundariesByBot.get(botId);
+    if (cached) return cached;
+    const harness = getHarness?.();
+    if (!canPersistBoundary(harness)) return null;
+    const doc = await harness.snapshot(BotLearningBoundary, context);
+    const raw = doc?.byBot?.[botId];
+    if (!validBoundaryRecord(raw)) return null;
+    const record = { epoch: raw.epoch, sessionId: raw.sessionId, cutoffEntryId: raw.cutoffEntryId };
+    boundariesByBot.set(botId, record);
+    return record;
+  }
+
+  async function persistBoundary(botId, record) {
+    const harness = getHarness?.();
+    let persisted = record;
+    if (canPersistBoundary(harness)) {
+      await harness.commit(async (tx) => {
+        if (typeof tx?.doc !== 'function') return;
+        const doc = await tx.doc(BotLearningBoundary);
+        if (!isPlainObject(doc.byBot)) doc.byBot = {};
+        const current = doc.byBot[botId];
+        if (validBoundaryRecord(current) && current.sessionId === record.sessionId && current.epoch > record.epoch) {
+          persisted = { epoch: current.epoch, sessionId: current.sessionId, cutoffEntryId: current.cutoffEntryId };
+          return;
+        }
+        doc.byBot[botId] = {
+          epoch: record.epoch,
+          sessionId: record.sessionId,
+          cutoffEntryId: record.cutoffEntryId,
+        };
+      }, context);
+    }
+    boundariesByBot.set(botId, persisted);
+    anchorFailedBots.delete(botId);
+    return persisted;
+  }
+
+  async function readPrimaryHeadEntryId(bot) {
+    if (typeof openPrimaryConversation !== 'function') return 0;
+    const conversation = await openPrimaryConversation(bot);
+    if (!conversation || typeof conversation.entries !== 'function') return 0;
+    const page = await conversation.entries({ order: 'descending' }, 1, undefined, context);
+    const first = page?.items?.[0];
+    return Number.isSafeInteger(first?.id) && first.id > 0 ? first.id : 0;
+  }
+
+  async function anchorBotBoundary(botId, epoch) {
+    if (closing || !isPositiveEpoch(epoch) || !policyMatches(botId, epoch)) return null;
+    const bot = host.getBot?.(botId);
+    if (!bot || typeof bot.primaryConversationId !== 'string' || bot.primaryConversationId === '') return null;
+    const sessionId = bot.primaryConversationId;
+    try {
+      const existing = await loadBoundary(botId);
+      if (existing && existing.sessionId === sessionId && existing.epoch >= epoch) {
+        anchorFailedBots.delete(botId);
+        return existing;
+      }
+      const headEntryId = await readPrimaryHeadEntryId(bot);
+      if (closing || !policyMatches(botId, epoch)) return null;
+      const cutoffEntryId = existing && existing.sessionId === sessionId
+        ? Math.max(existing.cutoffEntryId, headEntryId)
+        : headEntryId;
+      return await persistBoundary(botId, { epoch, sessionId, cutoffEntryId });
+    } catch {
+      anchorFailedBots.add(botId);
+      return null;
+    }
+  }
+
+  function enqueueBoundaryWork(fn) {
+    const next = boundaryChain.then(fn, fn).catch(() => {});
+    boundaryChain = next;
+    return next;
+  }
 
   function normalizeOutcomeStatus(rawStatus, aborted = false) {
     if (rawStatus === 'completed' || rawStatus === 'done' || rawStatus === 'succeeded') return 'completed';
@@ -370,33 +498,48 @@ export function createBotLearning({
    * 从已提交主会话历史构建 OpenAI 式快照：
    * - messages 始终携带最近一段完整对话尾部（对齐上游复放最近上下文的行为，确保多轮任务
    *   在达到间隔阈值时不会只剩最后一轮）；
-   * - incremental=true 时仅按 cursor 之后的新条目统计增量 turns 与 iterations（包含主会话
-   *   用户轮及统一会话下的 Scope 委派工作轮 host.work-trigger）；
+   * - incremental=true 时严格只选 entry.id > minEntryId（重开边界之后）的条目进入消息与计数，
+   *   并仅按 cursor 之后的新条目统计增量 turns 与 iterations（包含主会话用户轮及统一会话下
+   *   的 Scope 委派工作轮 host.work-trigger）；
    * - pi.reset 之后的上下文才算数：扫描中遇到 reset 条目清掉已累计消息与计数。
    */
-  async function buildSnapshot(bot, { incremental, allowUnchangedCursor = false }) {
+  async function buildSnapshot(bot, { incremental, cursor = 0, minEntryId = 0, allowUnchangedCursor = false }) {
     const conversation = await openPrimaryConversation(bot);
     if (!conversation && incremental) return null;
-    const cursor = reportCursors.get(bot.botId) ?? 0;
+    const effectiveCursor = incremental ? Math.max(cursor, minEntryId) : 0;
     const entries = [];
+    let scanTruncated = 0;
     if (conversation) {
       let pageCursor;
+      let hasMoreOlder = false;
       for (;;) {
         const page = await conversation.entries({ order: 'descending' }, SNAPSHOT_MAX_ENTRIES, pageCursor, context);
         // descending 页内部是新到旧：反转后按页 unshift，保证整体升序。
         entries.unshift(...(page?.items ?? []).reverse());
-        if (!page?.next || entries.length >= SNAPSHOT_MAX_ENTRIES) break;
+        hasMoreOlder = Boolean(page?.next);
+        if (!hasMoreOlder || entries.length >= SNAPSHOT_MAX_ENTRIES) break;
         pageCursor = page.next;
       }
-      if (entries.length > SNAPSHOT_MAX_ENTRIES) entries.splice(0, entries.length - SNAPSHOT_MAX_ENTRIES);
+      if (entries.length > SNAPSHOT_MAX_ENTRIES) {
+        scanTruncated += entries.length - SNAPSHOT_MAX_ENTRIES;
+        entries.splice(0, entries.length - SNAPSHOT_MAX_ENTRIES);
+      }
+      if (incremental && hasMoreOlder && typeof entries[0]?.id === 'number' && entries[0].id > effectiveCursor + 1) {
+        scanTruncated += 1;
+      }
       if (entries.length === 0 && incremental) return null;
     }
     const filtered = conversation
       ? await privacy.filterConversationEntriesForLearning(conversation.id, entries, { callContext: context })
       : { cleanEntries: entries, isolatedCount: 0, tainted: false, taintStartEntryId: null };
-    const cleanEntries = filtered.cleanEntries;
+    const cleanEntries = incremental && minEntryId > 0
+      ? filtered.cleanEntries.filter((entry) => typeof entry.id === 'number' && entry.id > minEntryId)
+      : filtered.cleanEntries;
     const throughEntryId = cleanEntries[cleanEntries.length - 1]?.id ?? 0;
-    if (incremental && !allowUnchangedCursor && throughEntryId <= cursor) {
+    if (incremental && !allowUnchangedCursor && throughEntryId <= effectiveCursor) {
+      return null;
+    }
+    if (incremental && allowUnchangedCursor && throughEntryId < effectiveCursor) {
       return null;
     }
     const messages = [];
@@ -410,7 +553,7 @@ export function createBotLearning({
         turns = 0;
         continue;
       }
-      const isNew = !incremental || (typeof entry.id === 'number' && entry.id > cursor);
+      const isNew = !incremental || (typeof entry.id === 'number' && entry.id > effectiveCursor);
       if (isNew) {
         const senderKind = entry?.data?.turn?.sender?.kind ?? entry?.data?.attribution?.kind;
         if (entry.kind === 'host.work-trigger' || (entry.kind !== 'host.scope-message' && senderKind === 'user')) {
@@ -424,7 +567,7 @@ export function createBotLearning({
       }
     }
     // 字节预算内保留最新尾部：丢弃最旧消息并在 span.truncated 如实标记。
-    let truncated = 0;
+    let truncated = scanTruncated;
     while (messages.length > 0 && Buffer.byteLength(JSON.stringify(messages), 'utf8') > SNAPSHOT_MAX_BYTES) {
       messages.shift();
       truncated += 1;
@@ -447,7 +590,7 @@ export function createBotLearning({
       memoryEnabled: memory.enabled,
       memory,
       span: {
-        afterEntryId: incremental ? Math.min(cursor, throughEntryId) : 0,
+        afterEntryId: incremental ? Math.min(effectiveCursor, throughEntryId) : 0,
         throughEntryId,
         truncated,
       },
@@ -468,6 +611,33 @@ export function createBotLearning({
       isolated: filtered.tainted === true,
       isolatedCount: filtered.isolatedCount ?? 0,
     };
+  }
+
+  /** Curate 不读取也不传输聊天正文，仅交付必要模型与会话元数据。 */
+  function buildCurateSnapshot(bot, customSnapshot = null) {
+    const selection = getBotModels?.()[bot.botId] ?? {};
+    let model = typeof customSnapshot?.model === 'string' && customSnapshot.model.trim() !== ''
+      ? customSnapshot.model.trim() : null;
+    let provider = typeof customSnapshot?.provider === 'string' && customSnapshot.provider.trim() !== ''
+      ? customSnapshot.provider.trim() : null;
+    if ((!model || !provider) && typeof selection.modelRef === 'string' && selection.modelRef.trim() !== '') {
+      try {
+        const parsed = parseModelRef(selection.modelRef.trim());
+        provider ??= parsed.provider;
+        model ??= parsed.modelId;
+      } catch { /* modelRef 异常时如实缺省，由 Center 决定 */ }
+    }
+    const snapshot = {
+      messages: [],
+      sessionId: typeof customSnapshot?.sessionId === 'string' && customSnapshot.sessionId !== ''
+        ? customSnapshot.sessionId
+        : bot.primaryConversationId,
+      memoryEnabled: false,
+      memory: { enabled: false, canRead: false, canWrite: false },
+    };
+    if (model) snapshot.model = model;
+    if (provider) snapshot.provider = provider;
+    return snapshot;
   }
 
   /** 上报提交对应的可信发送者 kind（user|host|null）：只认 entry.data 注入的归属，绝不信 wire 字段。 */
@@ -1006,8 +1176,130 @@ export function createBotLearning({
     }
   }
 
+  function stopAutoLearningForBot(botId) {
+    if (!botId) return;
+    clearSettleTimer(botId);
+    pendingBotChecks.delete(botId);
+    deferredBotChecks.delete(botId);
+    preemptedRetryBots.delete(botId);
+    const job = jobs.get(botId);
+    if (job && job.automatic === true) {
+      abortJob(job);
+      void safeCancelRemote(botId, job.jobId);
+    }
+  }
+
+  function hasAnyAutoLearningEnabled() {
+    const bots = typeof host.listBots === 'function' ? host.listBots() : null;
+    if (Array.isArray(bots)) {
+      return bots.some((bot) => !bot?.archivedAt && getEffectivePolicy(bot.botId).effectiveEnabled);
+    }
+    for (const policy of botPolicies.values()) {
+      if (policy.effectiveEnabled) return true;
+    }
+    return false;
+  }
+
+  let curatorTickRunning = false;
+  let curatorRun = Promise.resolve();
+  let curatorTimer = null;
+
+  function stopCuratorTimer() {
+    if (curatorTimer !== null) {
+      clearInterval(curatorTimer);
+      curatorTimer = null;
+    }
+  }
+
+  function syncCuratorTimer() {
+    if (closing || suspended || offline || !hasAnyAutoLearningEnabled()) {
+      stopCuratorTimer();
+      return;
+    }
+    if (curatorTimer === null) {
+      curatorTimer = setInterval(() => {
+        if (!curatorTickRunning) curatorRun = tickCurator();
+      }, 60_000);
+      curatorTimer.unref?.();
+    }
+  }
+
+  function reconcileBotPolicy(botId, prev, next) {
+    if (!next.effectiveEnabled) {
+      if (prev.effectiveEnabled || jobs.get(botId)?.automatic === true ||
+          settleTimers.has(botId) || pendingBotChecks.has(botId) ||
+          deferredBotChecks.has(botId) || preemptedRetryBots.has(botId)) {
+        stopAutoLearningForBot(botId);
+      }
+      return null;
+    }
+    if (isPositiveEpoch(next.enabledEpoch)) {
+      if (prev.enabledEpoch !== null && prev.enabledEpoch !== next.enabledEpoch) {
+        stopAutoLearningForBot(botId);
+      }
+      const cached = boundariesByBot.get(botId);
+      const bot = host.getBot?.(botId);
+      if (anchorFailedBots.has(botId) || !cached || cached.epoch !== next.enabledEpoch ||
+          (bot && cached.sessionId !== bot.primaryConversationId)) {
+        return next.enabledEpoch;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 同步 Center 下发的设备学习策略快照（幂等，有效策略唯一写入入口）：
+   * - 缺失 learningPolicy（旧 Center）按默认关处理并停止定时检查；
+   * - 禁用或 epoch 跃迁时同步停定时器、清待办并中止在途自动作业（不动手动作业）；
+   * - 启用或进入新 enabledEpoch 时在返回 Promise 完成前持久化主会话重开水位边界。
+   */
+  function applyLearningSnapshot(snapshot) {
+    const lp = isPlainObject(snapshot?.learningPolicy) ? snapshot.learningPolicy : null;
+    const rawBots = lp && isPlainObject(lp.bots) ? lp.bots : {};
+    const candidateBotIds = new Set([
+      ...botPolicies.keys(),
+      ...Object.keys(rawBots),
+      ...(typeof host.listBots === 'function' ? host.listBots().map((bot) => bot.botId) : []),
+      ...jobs.keys(),
+      ...settleTimers.keys(),
+      ...pendingBotChecks,
+      ...deferredBotChecks,
+      ...preemptedRetryBots,
+    ]);
+
+    const prevByBot = new Map();
+    for (const botId of candidateBotIds) prevByBot.set(botId, getEffectivePolicy(botId));
+
+    botPolicies.clear();
+    for (const [botId, raw] of Object.entries(rawBots)) {
+      botPolicies.set(botId, normalizeBotPolicy(raw));
+    }
+
+    const toAnchor = [];
+    for (const botId of candidateBotIds) {
+      const epoch = reconcileBotPolicy(botId, prevByBot.get(botId), getEffectivePolicy(botId));
+      if (epoch !== null) toAnchor.push({ botId, epoch });
+    }
+
+    syncCuratorTimer();
+    if (toAnchor.length === 0) return boundaryChain;
+    return enqueueBoundaryWork(async () => {
+      for (const { botId, epoch } of toAnchor) {
+        if (closing) break;
+        await anchorBotBoundary(botId, epoch);
+      }
+    });
+  }
+
   function scheduleIdleSettle(botId, minDelayMs = 0) {
     if (closing || !botId) return;
+    if (!isAutoLearningEnabled(botId)) {
+      clearSettleTimer(botId);
+      pendingBotChecks.delete(botId);
+      deferredBotChecks.delete(botId);
+      preemptedRetryBots.delete(botId);
+      return;
+    }
     clearSettleTimer(botId);
     if (suspended) {
       deferredBotChecks.add(botId);
@@ -1037,8 +1329,10 @@ export function createBotLearning({
     preemptEpochByBot.set(botId, (preemptEpochByBot.get(botId) ?? 0) + 1);
     const job = jobs.get(botId);
     if (job && job.automatic === true) {
-      preemptedRetryBots.add(botId);
-      pendingBotChecks.add(botId);
+      if (isAutoLearningEnabled(botId)) {
+        preemptedRetryBots.add(botId);
+        pendingBotChecks.add(botId);
+      }
       abortJob(job);
       void safeCancelRemote(botId, job.jobId);
     }
@@ -1059,7 +1353,7 @@ export function createBotLearning({
 
   /** 前台轮取消/失败结算后补挂空闲检查，确保被抢占恢复计数的自动反思不遗漏。 */
   function scheduleIdleCheck(botId) {
-    if (closing || !botId) return;
+    if (closing || !botId || !isAutoLearningEnabled(botId)) return;
     if (preemptedRetryBots.has(botId) || pendingBotChecks.has(botId)) {
       scheduleIdleSettle(botId);
     }
@@ -1071,10 +1365,12 @@ export function createBotLearning({
    * 进入 15 秒空闲静置窗口；静置期间若有新轮则重置窗口，真正空闲后才向 Center 上报。
    */
   function noteCompletedSubmission(botId, formatted) {
-    if (closing || !formatted || formatted.status !== 'done') return;
+    if (closing || !botId || !formatted || formatted.status !== 'done') return;
+    if (!isAutoLearningEnabled(botId)) return;
     const submissionId = formatted.submissionId;
     if (typeof submissionId !== 'number' && typeof submissionId !== 'string') return;
     enqueueReport(botId, async () => {
+      if (!isAutoLearningEnabled(botId)) return;
       const senderKind = await submissionSenderKind(submissionId).catch(() => null);
       if (senderKind !== 'user') return;
       scheduleIdleSettle(botId);
@@ -1083,8 +1379,9 @@ export function createBotLearning({
 
   /** Scope 委派工作轮完结后安排空闲检查；轮次与迭代数由主会话历史统计。 */
   function noteCompletedWorkTurn(botId, info = {}) {
-    if (closing || !botId) return;
+    if (closing || !botId || !isAutoLearningEnabled(botId)) return;
     enqueueReport(botId, async () => {
+      if (!isAutoLearningEnabled(botId)) return;
       if (typeof info.submissionId === 'number' || typeof info.submissionId === 'string') {
         try {
           const sub = await getHarness().submission(info.submissionId, context);
@@ -1105,6 +1402,13 @@ export function createBotLearning({
 
   async function flushIdleReview(botId) {
     if (closing) return;
+    const { effectiveEnabled, enabledEpoch: policyEpoch } = getEffectivePolicy(botId);
+    if (!effectiveEnabled) {
+      pendingBotChecks.delete(botId);
+      deferredBotChecks.delete(botId);
+      preemptedRetryBots.delete(botId);
+      return;
+    }
     if (suspended) {
       deferredBotChecks.add(botId);
       return;
@@ -1118,67 +1422,101 @@ export function createBotLearning({
       preemptedRetryBots.delete(botId);
       return;
     }
+    const stale = () => closing || !policyMatches(botId, policyEpoch) ||
+      (preemptEpochByBot.get(botId) ?? 0) !== startEpoch;
     if (isBotIdle && !(await isBotIdle(bot))) {
-      if (!closing && (preemptEpochByBot.get(botId) ?? 0) === startEpoch) scheduleIdleSettle(botId, 50);
+      if (!stale()) scheduleIdleSettle(botId, 50);
       return;
     }
     const pendingCancel = cancelInFlightByBot.get(botId);
     if (pendingCancel) await pendingCancel;
-    if (closing || (preemptEpochByBot.get(botId) ?? 0) !== startEpoch) return;
+    await boundaryChain;
+    if (stale()) return;
     const status = await client.botLearning(host.deviceId, botId, { action: 'status' });
-    if (closing || (preemptEpochByBot.get(botId) ?? 0) !== startEpoch) return;
-    if (status?.settings?.review?.enabled === false) {
-      pendingBotChecks.delete(botId);
-      preemptedRetryBots.delete(botId);
+    if (stale()) return;
+    const statusPolicy = normalizeBotPolicy(status?.policy);
+    if (!statusPolicy.effectiveEnabled || statusPolicy.enabledEpoch !== policyEpoch) {
+      stopAutoLearningForBot(botId);
       return;
     }
     if (isBotIdle && !(await isBotIdle(bot))) {
-      if (!closing && (preemptEpochByBot.get(botId) ?? 0) === startEpoch) scheduleIdleSettle(botId, 50);
+      if (!stale()) scheduleIdleSettle(botId, 50);
       return;
     }
     // 若 Center 侧上一轮被取消作业仍在 CANCEL_GRACE_MS 结算窗口内（activeJob 尚未清空、
     // 计数尚未回滚）或另有活动作业，保留重试标记并延后重查，避免提前 start 误返 already-reported 吞掉重试。
     if (status?.activeJob) {
-      if (!closing && (preemptEpochByBot.get(botId) ?? 0) === startEpoch) scheduleIdleSettle(botId, 50);
+      if (!stale()) scheduleIdleSettle(botId, 50);
       return;
     }
     if (status.settings?.reviewModelRef) assertUsableModel(status.settings.reviewModelRef);
+    if (anchorFailedBots.has(botId)) {
+      await enqueueBoundaryWork(() => anchorBotBoundary(botId, policyEpoch));
+      if (anchorFailedBots.has(botId) || stale()) return;
+    }
+    const boundary = await loadBoundary(botId);
+    if (stale()) return;
+    if (!boundary || boundary.epoch !== policyEpoch || boundary.sessionId !== bot.primaryConversationId) {
+      // Missing, mismatched, or older-epoch boundary must fail closed: anchor at current head
+      // instead of defaulting to cutoffEntryId=0 and risking disabled-period backfill.
+      await enqueueBoundaryWork(() => anchorBotBoundary(botId, policyEpoch));
+      pendingBotChecks.delete(botId);
+      preemptedRetryBots.delete(botId);
+      return;
+    }
+    const cutoffEntryId = boundary.cutoffEntryId;
     const storedCursor = status?.counters?.reviewCursor;
-    reportCursors.set(botId, storedCursor?.sessionId === bot.primaryConversationId ? storedCursor.throughEntryId : 0);
-    const allowRetry = preemptedRetryBots.has(botId);
-    const built = await buildSnapshot(bot, { incremental: true, allowUnchangedCursor: allowRetry });
+    const serverThrough = storedCursor?.sessionId === bot.primaryConversationId && isNonNegInt(storedCursor.throughEntryId)
+      ? storedCursor.throughEntryId
+      : 0;
+    const sameCursorEpoch = storedCursor?.sessionId === bot.primaryConversationId &&
+      (storedCursor.epoch === undefined || storedCursor.epoch === policyEpoch);
+    const baseCursor = Math.max(serverThrough, cutoffEntryId);
+    const allowRetry = preemptedRetryBots.has(botId) && sameCursorEpoch;
+    const built = await buildSnapshot(bot, {
+      incremental: true,
+      cursor: baseCursor,
+      minEntryId: cutoffEntryId,
+      allowUnchangedCursor: allowRetry,
+    });
     if (!built) {
       pendingBotChecks.delete(botId);
       preemptedRetryBots.delete(botId);
       return;
     }
     if (suspended) {
-      deferredBotChecks.add(botId);
+      if (policyMatches(botId, policyEpoch)) deferredBotChecks.add(botId);
       return;
     }
-    if ((preemptEpochByBot.get(botId) ?? 0) !== startEpoch) return;
+    if (stale()) return;
     const { snapshot, iterations, turns } = built;
     const isUnchangedRetry = snapshot.span.throughEntryId === snapshot.span.afterEntryId && turns === 0 && iterations === 0;
+    const epochTag = `:e${policyEpoch}`;
     const requestId = isUnchangedRetry
-      ? `auto-review-retry:${bot.primaryConversationId}:${snapshot.span.throughEntryId}:${status?.counters?.jobsCancelled ?? 0}:${status?.counters?.jobsInterrupted ?? 0}`
-      : `auto-review:${bot.primaryConversationId}:${snapshot.span.throughEntryId}`;
+      ? `auto-review-retry:${bot.primaryConversationId}${epochTag}:${snapshot.span.throughEntryId}:${status?.counters?.jobsCancelled ?? 0}:${status?.counters?.jobsInterrupted ?? 0}`
+      : `auto-review:${bot.primaryConversationId}${epochTag}:${snapshot.span.throughEntryId}`;
     const receipt = await client.botLearning(host.deviceId, botId, {
-      action: 'start', mode: 'review', automatic: true, requestId, snapshot, iterations, turns,
+      action: 'start',
+      mode: 'review',
+      automatic: true,
+      requestId,
+      snapshot,
+      iterations,
+      turns,
+      policyEpoch,
     });
     pendingBotChecks.delete(botId);
     preemptedRetryBots.delete(botId);
-    if (receipt?.reason === 'disabled') return;
-    // Center 已受理本次增量（无论是否成 job）：推进游标，未受理的下次完结补报。
-    reportCursors.set(botId, Math.max(reportCursors.get(botId) ?? 0, snapshot.span.throughEntryId));
-    if ((preemptEpochByBot.get(botId) ?? 0) !== startEpoch) {
-      if (liveJob(receipt)) {
+    if (!liveJob(receipt)) return;
+    if (stale()) {
+      if (policyMatches(botId, policyEpoch)) {
         preemptedRetryBots.add(botId);
         pendingBotChecks.add(botId);
-        void safeCancelRemote(botId, receipt.jobId);
       }
+      void safeCancelRemote(botId, receipt.jobId);
       return;
     }
-    if (liveJob(receipt)) startDriver(bot, receipt.jobId, { mode: 'review', automatic: true });
+    startDriver(bot, receipt.jobId, { mode: 'review', automatic: true, policyEpoch });
   }
 
   /**
@@ -1204,7 +1542,15 @@ export function createBotLearning({
       for (const key of ['reviewModelRef', 'curatorModelRef']) {
         if (input.config?.[key] != null) assertUsableModel(input.config[key]);
       }
-      return client.botLearning(host.deviceId, botId, { ...input, action: 'configure' });
+      const result = await client.botLearning(host.deviceId, botId, { ...input, action: 'configure' });
+      if (isPlainObject(result?.policy)) {
+        const current = getEffectivePolicy(botId);
+        const reported = normalizeBotPolicy(result.policy);
+        if (current.effectiveEnabled && (!reported.effectiveEnabled || reported.enabledEpoch > current.enabledEpoch)) {
+          stopAutoLearningForBot(botId);
+        }
+      }
+      return result;
     }
     if (action === 'cancel') {
       const job = jobs.get(botId);
@@ -1228,7 +1574,9 @@ export function createBotLearning({
     const requestId = typeof input.requestId === 'string' && input.requestId !== '' ? input.requestId : randomUUID();
     const start = { action: 'start', mode: action, requestId, automatic: false };
     if (typeof input.focus === 'string' && input.focus !== '') start.focus = input.focus;
-    if (isPlainObject(input.snapshot)) {
+    if (action === 'curate') {
+      start.snapshot = buildCurateSnapshot(bot, isPlainObject(input.snapshot) ? input.snapshot : null);
+    } else if (isPlainObject(input.snapshot)) {
       const memory = await memoryStatus(botId);
       start.snapshot = { ...input.snapshot, memory, memoryEnabled: memory.enabled };
     } else {
@@ -1257,21 +1605,36 @@ export function createBotLearning({
     return { ...receipt, driven: false };
   }
 
-  let curatorTickRunning = false;
   async function tickCurator() {
-    if (closing || suspended || curatorTickRunning) return;
+    if (closing || suspended || offline || curatorTickRunning) return;
+    if (!hasAnyAutoLearningEnabled()) {
+      stopCuratorTimer();
+      return;
+    }
     const client = getCenterClient?.();
-    if (!client) return;
+    if (!client || typeof client.botLearning !== 'function') return;
     curatorTickRunning = true;
     try {
-      for (const bot of host.listBots()) {
-        if (closing || suspended || bot.archivedAt || jobs.has(bot.botId)) continue;
+      const bots = typeof host.listBots === 'function' ? host.listBots() : [];
+      for (const bot of bots) {
+        if (closing || suspended || offline || bot.archivedAt || jobs.has(bot.botId)) continue;
+        const localPolicy = getEffectivePolicy(bot.botId);
+        if (!localPolicy.effectiveEnabled || !isPositiveEpoch(localPolicy.enabledEpoch)) continue;
+        const policyEpoch = localPolicy.enabledEpoch;
         try {
           const startEpoch = preemptEpochByBot.get(bot.botId) ?? 0;
+          const stale = () => closing || suspended || offline || !policyMatches(bot.botId, policyEpoch) ||
+            (preemptEpochByBot.get(bot.botId) ?? 0) !== startEpoch;
           const status = await client.botLearning(host.deviceId, bot.botId, { action: 'status' });
+          if (stale()) continue;
+          const statusPolicy = normalizeBotPolicy(status?.policy);
+          if (!statusPolicy.effectiveEnabled || statusPolicy.enabledEpoch !== policyEpoch) {
+            stopAutoLearningForBot(bot.botId);
+            continue;
+          }
           const settings = status.settings;
           if (status.activeJob) continue;
-          // Center 已给出下次可整理时间且未到期：不读主会话、不查模型、不上传快照。
+          // Center 已给出下次可整理时间且未到期：不查空闲/模型、不上传快照。
           // null/缺字段（首次或旧 Center）/非法值照旧走下方流程，最终准入仍由 Center 判定。
           const nextEligibleAt = typeof status.nextCuratorEligibleAt === 'string'
             ? Date.parse(status.nextCuratorEligibleAt)
@@ -1280,30 +1643,28 @@ export function createBotLearning({
           const lastActivity = Date.parse(bot.lastActivityAt ?? bot.createdAt);
           if (!Number.isFinite(lastActivity) || Date.now() - lastActivity < settings.curator.minIdleHours * 3_600_000) continue;
           if (!(await isBotIdle(bot))) continue;
-          if ((preemptEpochByBot.get(bot.botId) ?? 0) !== startEpoch) continue;
+          if (stale()) continue;
           if (settings.curatorModelRef) assertUsableModel(settings.curatorModelRef);
-          const built = await buildSnapshot(bot, { incremental: false });
-          if (!built) continue;
-          if (suspended || (preemptEpochByBot.get(bot.botId) ?? 0) !== startEpoch) continue;
+          const snapshot = buildCurateSnapshot(bot);
           const receipt = await client.botLearning(host.deviceId, bot.botId, {
-            action: 'start', mode: 'curate', automatic: true, requestId: randomUUID(), snapshot: built.snapshot,
+            action: 'start',
+            mode: 'curate',
+            automatic: true,
+            requestId: randomUUID(),
+            snapshot,
+            policyEpoch,
           });
-          if ((preemptEpochByBot.get(bot.botId) ?? 0) !== startEpoch) {
+          if (stale()) {
             if (liveJob(receipt)) void safeCancelRemote(bot.botId, receipt.jobId);
             continue;
           }
-          if (liveJob(receipt)) startDriver(bot, receipt.jobId, { mode: 'curate', automatic: true });
+          if (liveJob(receipt)) startDriver(bot, receipt.jobId, { mode: 'curate', automatic: true, policyEpoch });
         } catch { /* retry on the next idle tick */ }
       }
     } finally {
       curatorTickRunning = false;
     }
   }
-  let curatorRun = Promise.resolve();
-  const curatorTimer = setInterval(() => {
-    if (!curatorTickRunning) curatorRun = tickCurator();
-  }, 60_000);
-  curatorTimer.unref?.();
 
   /** Bot 删除/归档前调用：中止在驱动作业并尽力向 Center 取消。 */
   async function cancelBot(botId) {
@@ -1311,8 +1672,8 @@ export function createBotLearning({
     pendingBotChecks.delete(botId);
     deferredBotChecks.delete(botId);
     preemptedRetryBots.delete(botId);
-    reportCursors.delete(botId);
     lastOutcomeByBot.delete(botId);
+    syncCuratorTimer();
     const job = jobs.get(botId);
     if (!job) {
       emitLearningState(botId);
@@ -1324,6 +1685,8 @@ export function createBotLearning({
 
   /** Center 断线：本地全部作业中止（provider/工具调用经 runContext 取消），不发取消请求。 */
   function notifyOffline() {
+    offline = true;
+    stopCuratorTimer();
     for (const botId of [...settleTimers.keys()]) clearSettleTimer(botId);
     // Keep cancellation visible until the provider and restricted extension settle.
     for (const job of jobs.values()) abortJob(job);
@@ -1332,11 +1695,11 @@ export function createBotLearning({
   async function close() {
     if (closing) return;
     closing = true;
-    clearInterval(curatorTimer);
+    stopCuratorTimer();
     for (const botId of [...settleTimers.keys()]) clearSettleTimer(botId);
     const active = [...jobs.values()];
     for (const job of active) abortJob(job);
-    await Promise.allSettled(active.map((job) => job.done));
+    await Promise.allSettled([...active.map((job) => job.done), boundaryChain]);
     await Promise.allSettled(active.map((job) => safeCancelRemote(job.botId, job.jobId)));
     jobs.clear();
     reportChains.clear();
@@ -1348,13 +1711,16 @@ export function createBotLearning({
 
   function resume() {
     suspended = false;
+    offline = false;
     for (const botId of deferredBotChecks) {
-      scheduleIdleSettle(botId);
+      if (isAutoLearningEnabled(botId)) scheduleIdleSettle(botId);
     }
     deferredBotChecks.clear();
+    syncCuratorTimer();
   }
 
   return {
+    applyLearningSnapshot,
     manageBotLearning,
     noteCompletedSubmission,
     noteCompletedWorkTurn,
@@ -1366,13 +1732,14 @@ export function createBotLearning({
     close,
     suspend: () => {
       suspended = true;
+      stopCuratorTimer();
       for (const botId of [...settleTimers.keys()]) {
         clearSettleTimer(botId);
-        deferredBotChecks.add(botId);
+        if (isAutoLearningEnabled(botId)) deferredBotChecks.add(botId);
       }
     },
     resume,
-    drainAdmissions: () => Promise.allSettled([...reportChains.values(), curatorRun]),
+    drainAdmissions: () => Promise.allSettled([...reportChains.values(), curatorRun, boundaryChain]),
     isActive: (botId) => jobs.has(botId),
     waitForJobs: () => Promise.allSettled([...jobs.values()].map((job) => job.done)),
   };

@@ -25,6 +25,7 @@ import {
   questionnaireWaitKey,
 } from './bot-session-context.js';
 import { isSilentAssistantReply } from './runtime-bot-board.js';
+import { readTaskTurnNotices } from './generation-failure.js';
 import {
   normalizeBodyParts,
   extractCenterFileRefs,
@@ -505,7 +506,7 @@ function peerBodyFromScopeMessage(entry) {
  * 无可显示消息则整条不可显示，返回 null。
  * host.work-trigger / pi.compaction 永不渲染为气泡；host.scope-message 只显示对端原文，不显示 Host 包装。
  */
-function projectEntry(entry, sessionState, budget, waitPresentations) {
+function projectEntry(entry, sessionState, budget, waitPresentations, turnNoticesDoc) {
   if (entry?.kind === 'host.work-trigger' || entry?.kind === 'pi.compaction') return null;
   const attribution = projectAttribution(deriveEntryAttribution(entry, sessionState));
   if (entry?.kind === 'host.scope-message') {
@@ -540,6 +541,10 @@ function projectEntry(entry, sessionState, budget, waitPresentations) {
   if (messages.length === 0) return null;
   const item = { id: entry.id, kind: entry.kind, messages };
   if (attribution !== null) item.attribution = attribution;
+  if (entry?.kind === 'pi.assistant' || messages.some((m) => m.role === 'assistant')) {
+    const turnNotices = readTaskTurnNotices(turnNoticesDoc, entry?.byTaskId);
+    if (turnNotices.length > 0) item.turnNotices = turnNotices;
+  }
   return { item, messagesDropped };
 }
 
@@ -975,7 +980,7 @@ export function projectLiveState(view, sessionState = null, extras = null) {
     if (Number.isSafeInteger(entry?.id) && suppressedProactiveEntryIds.has(entry.id)) {
       continue;
     }
-    const projected = projectEntry(entry, sessionState, budget, extras?.waitPresentations);
+    const projected = projectEntry(entry, sessionState, budget, extras?.waitPresentations, extras?.turnNoticesDoc);
     if (!projected) continue;
     seenDisplayable++;
     if (seenDisplayable > MAX_HISTORY_ENTRIES) {

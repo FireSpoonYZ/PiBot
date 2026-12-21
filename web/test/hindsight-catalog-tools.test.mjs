@@ -88,7 +88,7 @@ async function catalogFixture(t, botIds) {
 async function bindBot(f, botId, effectiveConfig) {
   const plugin = createHindsightPlugin({
     installationId: 'inst-hindsight',
-    version: '1.3.2',
+    version: '1.3.3',
     dataDir: join(f.dependencies.host.dataRoot, 'plugin'),
     host: {
       ...f.dependencies,

@@ -1,5 +1,7 @@
 import type { Models, ModelCost, ModelInputLimits, ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
 import type { EntryRecord } from '@earendil-works/pi-durable';
+import type { TurnNotice } from './turn-notices.js';
+export type { TurnNotice, TurnNoticeCode, TurnNoticeImpact } from './turn-notices.js';
 import type {
   ActionRequest,
   ActionResult,
@@ -1388,6 +1390,8 @@ export interface LiveHistoryItem {
   messages: LiveMessage[];
   /** Frozen turn origin of the entry; absent on older Hosts and unattributed host entries. */
   attribution?: Attribution;
+  /** Non-blocking per-turn notices on assistant entries (requires turn-notices-v1). */
+  turnNotices?: TurnNotice[];
 }
 
 export interface LiveTool {

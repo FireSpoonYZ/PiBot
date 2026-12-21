@@ -60,6 +60,7 @@ const INTERNAL_LIVE_EXTENSIONS = normalizeLiveExtensions({
   hostSources: true,
   centerFiles: true,
   primaryDelta: true,
+  turnNotices: true,
 });
 
 // Only authenticated host connections that negotiated scopeProtocol:1 may send

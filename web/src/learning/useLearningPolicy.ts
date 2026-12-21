@@ -7,6 +7,7 @@ import {
   editLearningDraft, learningPatch, learningValues, rebaseAfterToggle,
   type LearningDraft, type LearningValues,
 } from './learningDraft';
+import { isLearningRevisionConflictError, resolveBotAutoLearning } from './learningPolicyHelpers';
 
 interface Options {
   api: Pick<CenterApi, 'getBotLearningStatus' | 'configureBotLearning' | 'triggerBotLearning' | 'cancelBotLearning'>;
@@ -29,6 +30,9 @@ const running = (status?: string) => status === 'queued' || status === 'running'
 
 function failureText(failure: unknown, t: ReturnType<typeof useText>): string {
   const { code, status, message } = record(failure);
+  if (isLearningRevisionConflictError(failure)) {
+    return t('学习设置已在别处更新，已刷新最新状态，请核对后重试。', 'Learning settings changed elsewhere. Latest status reloaded—review and retry.');
+  }
   if (status === 404 || code === 'NOT_FOUND') {
     return t('当前中心未提供此 Bot 的学习设置。', 'Learning settings are unavailable for this Bot.');
   }
@@ -37,6 +41,9 @@ function failureText(failure: unknown, t: ReturnType<typeof useText>): string {
   }
   if (status === 401 || code === 'CONTROL_UNAUTHORIZED' || code === 'UNAUTHORIZED') {
     return t('请重新登录中心后重试。', 'Sign in to the center again and retry.');
+  }
+  if (status === 403 || code === 'FORBIDDEN') {
+    return t('当前没有修改此学习设置的权限。', 'You do not have permission to change this learning setting.');
   }
   if (code === 'NOT_CONNECTED' || code === 'CENTER_OFFLINE') {
     return t('未连接中心，请连接后重试。', 'Not connected to the center. Reconnect and retry.');
@@ -52,15 +59,13 @@ export function useLearningPolicy({ api, deviceId, botId, active, onSettled }: O
 
   // Reopening the same IDs after closing must not revive their previous requests or draft.
   const target = useMemo(() => ({
-    deviceId, botId, live: false, active: false, state: empty, lastSkillEvery: 10,
+    deviceId, botId, live: false, active: false, state: empty,
     reading: null as symbol | null, refreshPending: false,
   }), [deviceId, botId]);
   const [view, setView] = useState({ target, state: empty });
   const { status, draft, busy, error, readError } = view.target === target ? view.state : empty;
   const update = useCallback((patch: Partial<State>) => {
     if (!target.live) return;
-    const every = patch.status?.settings.review.skillEvery;
-    if (every !== undefined && every < 1000) target.lastSkillEvery = every;
     // The synchronous snapshot also locks out a second event before React renders busy.
     target.state = { ...target.state, ...patch };
     setView({ target, state: target.state });
@@ -81,6 +86,14 @@ export function useLearningPolicy({ api, deviceId, botId, active, onSettled }: O
       }
       const previous = target.state.status;
       if (next.settings.revision < (previous?.settings.revision ?? -1)) return;
+      if (
+        next.settings.revision === previous?.settings.revision &&
+        next.policy &&
+        previous?.policy &&
+        next.policy.globalRevision < previous.policy.globalRevision
+      ) {
+        return;
+      }
       update({ status: next, readError: '', ...(reason === 'refresh' && { error: '' }) });
       const watched = previous?.activeJob;
       const stopped = watched && running(watched.status) && watched.jobId !== next.activeJob?.jobId;
@@ -126,7 +139,7 @@ export function useLearningPolicy({ api, deviceId, botId, active, onSettled }: O
     } catch (failure) {
       if (!target.live) return;
       update({ error: failureText(failure, latest.current.t) });
-      if (record(failure).code === 'REVISION_CONFLICT' || record(failure).status === 409) target.refreshPending = true;
+      if (isLearningRevisionConflictError(failure)) target.refreshPending = true;
     } finally {
       if (target.live && target.refreshPending) {
         target.refreshPending = false;
@@ -136,20 +149,34 @@ export function useLearningPolicy({ api, deviceId, botId, active, onSettled }: O
     }
   }
 
+  const resolved = useMemo(() => resolveBotAutoLearning(status), [status]);
   const conflict = !!draft && draft.base.revision !== status?.settings.revision;
-  const skillDirty = !!draft && draft.values.skillEvery !== String(draft.base.review.skillEvery);
   const patch = draft && learningPatch(draft);
   const canSave = !!patch && !conflict && !busy;
 
-  async function configure(kind: 'save' | 'toggle', config: BotLearningSettingsPatch, title: string) {
+  async function configure(
+    kind: 'save' | 'toggle',
+    config: BotLearningSettingsPatch,
+    title: string | ((nextStatus: BotLearningStatus) => string),
+  ) {
     const current = target.state.status;
     if (!current || conflict || target.state.draft !== draft || current.settings.revision !== status?.settings.revision) return;
     const expected = draft?.base.revision ?? current.settings.revision;
     await write(kind, async () => {
-      const { settings } = await latest.current.api.configureBotLearning(deviceId, botId, expected, config);
+      const { settings, policy: nextPolicy } = await latest.current.api.configureBotLearning(deviceId, botId, expected, config);
       if (settings.revision !== expected + 1) throw new Error(t('收到旧版学习策略，请刷新。', 'Outdated learning policy. Please refresh.'));
-      update({ status: { ...current, settings }, draft: kind === 'save' ? null : rebaseAfterToggle(draft, expected, settings) });
-      return title;
+      const wasEffective = resolveBotAutoLearning(current)?.effectiveEnabled ?? false;
+      const nextStatus: BotLearningStatus = {
+        ...current,
+        settings,
+        ...(nextPolicy ? { policy: nextPolicy } : {}),
+      };
+      const isNowEffective = resolveBotAutoLearning(nextStatus)?.effectiveEnabled ?? false;
+      update({ status: nextStatus, draft: kind === 'save' ? null : rebaseAfterToggle(draft, expected, settings) });
+      if (wasEffective && !isNowEffective && running(current.activeJob?.status) && current.activeJob?.automatic) {
+        target.refreshPending = true;
+      }
+      return typeof title === 'function' ? title(nextStatus) : title;
     });
   }
 
@@ -170,16 +197,23 @@ export function useLearningPolicy({ api, deviceId, botId, active, onSettled }: O
     if (canSave && patch) await configure('save', patch, t('学习策略已保存', 'Learning policy saved'));
   }
 
-  async function toggleReview(enabled: boolean) {
-    await configure('toggle', { review: { enabled } }, enabled
-      ? t('已开启自动反思', 'Automatic reflection enabled') : t('已关闭自动反思', 'Automatic reflection disabled'));
-  }
-
-  async function toggleExtract(enabled: boolean) {
-    if (skillDirty || !status || status.settings.review.enabled === false) return;
-    const skillEvery = enabled ? target.lastSkillEvery : 10000;
-    await configure('toggle', { review: { skillEvery } }, enabled
-      ? t('已开启自动提炼技能', 'Auto skill extraction enabled') : t('已暂停自动提炼技能', 'Auto skill extraction paused'));
+  async function setAutoLearning(override: boolean | null) {
+    const current = target.state.status;
+    const currentResolved = resolveBotAutoLearning(current);
+    if (!current || !currentResolved) return;
+    if (override === null && !currentResolved.supported) return;
+    if (currentResolved.overrideEnabled === override) return;
+    await configure('toggle', { review: { enabled: override } }, nextStatus => {
+      const nextResolved = resolveBotAutoLearning(nextStatus);
+      if (override === null) {
+        return nextResolved?.effectiveEnabled
+          ? t('已恢复跟随全局（当前开启）', 'Following global default (currently on)')
+          : t('已恢复跟随全局（当前关闭）', 'Following global default (currently off)');
+      }
+      return override
+        ? t('已为本 Bot 开启自动学习', 'Automatic learning enabled for this Bot')
+        : t('已为本 Bot 关闭自动学习', 'Automatic learning disabled for this Bot');
+    });
   }
 
   async function trigger(mode: 'review' | 'curate') {
@@ -187,7 +221,11 @@ export function useLearningPolicy({ api, deviceId, botId, active, onSettled }: O
     await write('job', async () => {
       const result = await latest.current.api.triggerBotLearning(deviceId, botId, mode);
       if (result.status === 'skipped' || result.status === 'deferred') {
-        throw new Error(t('本次没有可复盘的内容，请稍后重试。', 'Nothing to review this time. Try again later.'));
+        throw new Error(
+          mode === 'curate'
+            ? t('本次无需整理，请稍后重试。', 'Nothing to curate right now. Try again later.')
+            : t('本次没有可复盘的内容，请稍后重试。', 'Nothing to review this time. Try again later.'),
+        );
       }
       if (['failed', 'cancelled', 'interrupted'].includes(result.status)) {
         target.refreshPending = true;
@@ -209,8 +247,8 @@ export function useLearningPolicy({ api, deviceId, botId, active, onSettled }: O
 
   const refresh = useCallback(() => read('refresh'), [read]);
   return {
-    status, values: draft?.values ?? (status && learningValues(status.settings)), dirty: !!draft,
-    conflict, canSave, skillDirty, busy, error: error || readError, refresh, change, discard, save, toggleReview, toggleExtract, trigger, cancel,
+    status, resolved, values: draft?.values ?? (status && learningValues(status.settings)), dirty: !!draft,
+    conflict, canSave, busy, error: error || readError, refresh, change, discard, save, setAutoLearning, trigger, cancel,
   };
 }
 

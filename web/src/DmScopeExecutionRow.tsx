@@ -1,5 +1,6 @@
 import { Markdown } from './Markdown';
 import { TurnToolCallsSection } from './hub/shared';
+import { TurnNoticesList } from './TurnProcessRail';
 import { GrokBotFailureRow, type GrokAvatarPreset } from './GrokBotAvatar';
 import { formatTurnDuration, resolveAssistantFailureDetail } from './chatTurnModel';
 import type { DmExecutionTimelineItem } from './dmScopeTimeline';
@@ -176,6 +177,8 @@ export function DmScopeExecutionRow({
         {showSilentPass && item.isLive ? (
           <p className="dm-exec-silent-pass">{t('本次无需回复（pass）', 'No reply needed (pass)')}</p>
         ) : null}
+
+        <TurnNoticesList notices={turn.notices} isLive={item.isLive} t={t} />
 
         {hasError ? (
           <GrokBotFailureRow

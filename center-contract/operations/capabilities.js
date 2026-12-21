@@ -42,7 +42,7 @@ const learningConfigSchema = {
   type: 'object',
   additionalProperties: false,
   description:
-    'Patch automatic review settings, curator cadence, runtime budget, and auxiliary model refs. Null follows the Bot model. Explicit provider/model refs must already be enabled and granted to the target Host.',
+    'Patch per-Bot automatic learning override (true=force on, false=force off, null=follow Center global default; controls automatic review, skill extraction, and curator together), review intervals, curator cadence, runtime budget, and auxiliary model refs. Never mutates Center global policy. Null model refs follow the Bot model; explicit provider/model refs must already be enabled and granted to the target Host.',
   properties: {
     reviewModelRef: {
       anyOf: [{ type: 'string', minLength: 1, maxLength: 512 }, { type: 'null' }],
@@ -54,7 +54,10 @@ const learningConfigSchema = {
       type: 'object',
       additionalProperties: false,
       properties: {
-        enabled: { type: 'boolean', description: 'Whether this Bot runs automatic idle reviews for memory and skills.' },
+        enabled: {
+          anyOf: [{ type: 'boolean' }, { type: 'null' }],
+          description: 'Per-Bot automatic learning override (controls automatic memory review, skill extraction, and curator together): true = force on, false = force off, null = follow Center global policy.',
+        },
         memoryEvery: { type: 'integer', minimum: 1, maximum: 10000 },
         skillEvery: { type: 'integer', minimum: 1, maximum: 10000 },
       },
@@ -214,11 +217,28 @@ export const operations = Object.freeze([
     required: ['installationId', 'files'],
   }),
 
-  // --- Bot Learning ---
+  // --- Bot Learning & Global Auto-Learning Policy ---
+  readOperation({
+    name: 'capability_learning_policy_get',
+    description:
+      'Read the Center global automatic learning policy (default off; controls automatic memory review, skill extraction, and curator together for Bots following global), CAS revision, and enabledEpoch.',
+  }),
+
+  writeOperation({
+    name: 'capability_learning_policy_set',
+    description:
+      'Update the Center global automatic learning default using CAS expectedRevision. Affects all Bots following global (overrideEnabled=null) and cancels in-flight automatic review/curate jobs for truly disabled Bots without touching explicit per-Bot overrides or manual jobs.',
+    properties: {
+      expectedRevision: { ...revisionSchema, description: 'Expected current global learning policy revision for CAS.' },
+      enabled: { type: 'boolean', description: 'Desired Center global automatic learning default.' },
+    },
+    required: ['expectedRevision', 'enabled'],
+  }),
+
   readOperation({
     name: 'capability_learning_status',
     description:
-      'Read a Bot learning service status: settings (with CAS revision), automatic trigger counters, activeJob, lastJob, and nextCuratorEligibleAt.',
+      'Read a Bot learning service status: effective/override/global auto-learning policy, settings (with CAS revision), automatic trigger counters, activeJob, lastJob, and nextCuratorEligibleAt.',
     properties: {
       ...botTargetProps,
     },
@@ -227,7 +247,7 @@ export const operations = Object.freeze([
   writeOperation({
     name: 'capability_learning_configure',
     description:
-      'Update a Bot learning configuration using CAS expectedRevision. Auxiliary model refs must already be enabled and granted to the target Host.',
+      'Update a single Bot learning configuration using CAS expectedRevision, including setting review.enabled to true (force on), false (force off), or null (follow Center global policy). Never modifies the Center global policy; auxiliary model refs must already be enabled and granted to the target Host.',
     properties: {
       ...botTargetProps,
       expectedRevision: { ...revisionSchema, description: 'Expected current settings.revision for CAS.' },

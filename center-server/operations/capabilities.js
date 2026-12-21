@@ -881,6 +881,9 @@ function sanitizeLearningConfigPatch(rawConfig) {
         if (subKey !== 'enabled' && subKey !== 'memoryEvery' && subKey !== 'skillEvery') {
           fail('VALIDATION_FAILED', `Unknown review field '${subKey}'`);
         }
+        if (subKey === 'enabled' && subVal !== null && typeof subVal !== 'boolean') {
+          fail('VALIDATION_FAILED', 'review.enabled must be boolean or null');
+        }
         section[subKey] = subVal;
       }
       out.review = section;
@@ -1462,7 +1465,25 @@ export function createHandlers(deps) {
       });
     },
 
-    // --- Bot Learning ---
+    // --- Bot Learning & Global Auto-Learning Policy ---
+    async capability_learning_policy_get(rawArgs, rawActor) {
+      assertActor(rawActor);
+      assertArgsObject(rawArgs);
+      return owner('GET', '/api/learning-policy', { params: {}, query: {} });
+    },
+
+    async capability_learning_policy_set(rawArgs, rawActor) {
+      assertActor(rawActor);
+      const args = assertArgsObject(rawArgs);
+      const expectedRevision = requireRevision(args.expectedRevision);
+      const enabled = requireBoolean(args.enabled, 'enabled');
+      return owner('PUT', '/api/learning-policy', {
+        params: {},
+        body: { expectedRevision, enabled },
+        query: {},
+      });
+    },
+
     async capability_learning_status(rawArgs, rawActor) {
       const actor = assertActor(rawActor);
       const args = assertArgsObject(rawArgs);

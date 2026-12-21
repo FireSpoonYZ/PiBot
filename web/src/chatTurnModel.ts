@@ -1,4 +1,5 @@
 import type { BotLiveState, ImageAttachment } from '../../host-core/index.js';
+import { mergeTurnNotices, type TurnNotice } from '../../host-core/turn-notices.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../center-contract/google-workspace.js';
 import { resolveActiveActivityStartedAt, type BotActivity } from './botActivity.ts';
 import {
@@ -14,7 +15,8 @@ import {
   stripTrailingHostAttachmentLines,
 } from './composerFlowControl.ts';
 
-export type { BodyPart, CenterFilePublishedPresentation };
+export { mergeTurnNotices };
+export type { BodyPart, CenterFilePublishedPresentation, TurnNotice };
 
 /**
  * Unified Bot session UI attribution (contract: safe projection of backend
@@ -111,6 +113,8 @@ export interface ChatTurn {
   bodyParts?: BodyPart[];
   /** 本轮助手由可信内置工具正式入库的中心文件列表（按 fileId 去重，保留首次出现顺序）。 */
   publishedFiles?: CenterFilePublishedPresentation[];
+  /** 本轮非阻断安全告警（如可选记忆增强不可用/未能保存），绝不等同于回复失败 turn.error。 */
+  notices?: TurnNotice[];
   error?: string;
   thinking?: string;
   toolSummary?: string[];
@@ -160,6 +164,38 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function asArray<T = unknown>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
+}
+
+const NOTICE_REASON: Record<TurnNotice['code'], [zh: string, en: string]> = {
+  MEMORY_UNAVAILABLE: ['本轮记忆不可用', 'Memory was unavailable for this turn'],
+  MEMORY_STORE_FAILED: ['本地记忆存储异常', 'Local memory storage failed for this turn'],
+  MEMORY_NOT_READY: ['记忆能力尚未就绪', 'Memory is not ready yet for this turn'],
+  MEMORY_RECALL_UNAVAILABLE: ['本轮记忆服务不可用', 'Memory service was unavailable for this turn'],
+};
+
+const NOTICE_IMPACT: Record<TurnNotice['impact'], [zh: string, en: string]> = {
+  recall_and_retain: ['未能读取也未能保存本轮记忆', 'not read or saved'],
+  recall_only: ['未能读取历史记忆', 'could not read memory'],
+  retain_only: ['未能保存本轮记忆', 'not saved'],
+};
+
+/** 按错误可证明事实生成双语安全文案，绝不假称记忆已保存，绝不回显原始异常。 */
+export function resolveTurnNoticeText(
+  notice: TurnNotice,
+  t: (zh: string, en: string) => string,
+): string {
+  if (notice.code === 'MEMORY_RECALL_UNAVAILABLE' && notice.impact === 'recall_only') {
+    return t(
+      '本轮未能读取历史记忆，且无法确认本轮记忆是否已保存，聊天正常继续。',
+      'Could not read memory for this turn, and saving could not be confirmed. Chat continued normally.',
+    );
+  }
+  const [zhReason, enReason] = NOTICE_REASON[notice.code];
+  const [zhImpact, enImpact] = NOTICE_IMPACT[notice.impact];
+  return t(
+    `${zhReason}，${zhImpact}，聊天正常继续。`,
+    `${enReason} (${enImpact}). Chat continued normally.`,
+  );
 }
 
 /** 从历史/实时 user 消息的 attachments 数组提取展示所需的元数据；字段非法逐项丢弃。 */
@@ -501,6 +537,7 @@ interface AssistantTurnAccumulator {
   textParts: string[];
   thinkingParts: string[];
   tools: ChatToolCallItem[];
+  notices: TurnNotice[];
   /** 原始交错顺序的展示块序列；工具引用与 tools 同步（原地状态更新）。 */
   blocks: AccBlock[];
   settledToolIds: Set<string>;
@@ -1552,7 +1589,13 @@ export function mergePrimaryHistoryEntries(
       if (id > 0 && id <= clearedThroughEntryId) return;
     }
     const key = String(item.id);
-    byId.set(key, overlayHistoryWait(item, usePrevious ? byId.get(key) : undefined, active));
+    const prev = usePrevious ? byId.get(key) : undefined;
+    const next = overlayHistoryWait(item, prev, active);
+    const prevNotices = prev ? mergeTurnNotices(prev.turnNotices, asRecord(prev.data).turnNotices) : [];
+    const combined = prevNotices.length > 0
+      ? mergeTurnNotices(next.turnNotices, asRecord(next.data).turnNotices, prevNotices)
+      : [];
+    byId.set(key, combined.length > 0 ? { ...next, data: { ...asRecord(next.data), turnNotices: combined } } : next);
   };
   for (const item of asArray<HistoryEntry>(liveHistory)) put(item, false);
   // Paused raw entries never inherit a presentation, even from a preceding duplicate raw row.
@@ -1796,6 +1839,7 @@ export function parseHistoryEntries(
       textParts: [],
       thinkingParts: [],
       tools: [],
+      notices: [],
       blocks: [],
       settledToolIds: new Set<string>(),
       startMs,
@@ -1929,6 +1973,7 @@ export function parseHistoryEntries(
     acc.turn.thinking = acc.thinkingParts.length > 0 ? acc.thinkingParts.join('\n\n') : undefined;
     acc.turn.tools = acc.tools.length > 0 ? acc.tools : undefined;
     acc.turn.toolSummary = acc.tools.length > 0 ? acc.tools.map((tool) => tool.name) : undefined;
+    acc.turn.notices = acc.notices.length > 0 ? acc.notices : undefined;
     const publishedFiles = acc.tools.length > 0 ? collectPublishedFiles(acc.tools) : [];
     acc.turn.publishedFiles = publishedFiles.length > 0 ? publishedFiles : undefined;
     // 稳定的块 key：
@@ -2101,6 +2146,7 @@ export function parseHistoryEntries(
     // host.user-message 的图片附件元数据在条目级 data.attachments（不在单个 message 上）。
     const itemData = asRecord(item.data);
     const entryAttachments = readMessageAttachments(itemData.attachments);
+    const entryTurnNotices = mergeTurnNotices(item.turnNotices, itemData.turnNotices);
     const model = asArray<unknown>(item.model);
     const blocks = model.length > 0 ? model : asArray<unknown>(item.messages);
     if (!currentAssistant && (
@@ -2328,10 +2374,10 @@ export function parseHistoryEntries(
           (typeof entry.errorMessage === 'string' ? entry.errorMessage.trim() : '') ||
           (entry.stopReason === 'error' || entry.isError === true ? 'model_error' : undefined);
 
-        if (!currentAssistant && !error && !joinedText && !toolSeq && !thinkingParts.some(part => part.trim())) {
+        if (!currentAssistant && !error && !joinedText && !toolSeq && !thinkingParts.some(part => part.trim()) && entryTurnNotices.length === 0) {
           replyBoundary = undefined;
         }
-        if (!messageHasDisplay && !error) {
+        if (!messageHasDisplay && !error && entryTurnNotices.length === 0) {
           if (itemAttr?.replyTo) {
             silentEmptyReplyTos.add(itemAttr.replyTo);
           } else if (isProactiveGoogleAssistantTrigger(lastUserTriggerTurn)) {
@@ -2355,6 +2401,9 @@ export function parseHistoryEntries(
         }
         if (error) {
           acc.turn.error = error;
+        }
+        if (entryTurnNotices.length > 0) {
+          acc.notices = mergeTurnNotices(acc.notices, entryTurnNotices);
         }
         // 按消息内记录顺序落实展示块：同消息内连续工具并入一组，不跨消息合并
         // 工具组；同 callId 已由 accAddTool 去重，不会重复入块。
@@ -2849,6 +2898,7 @@ export function parseHistoryEntries(
         Boolean(turn.text) ||
         Boolean(turn.tools && turn.tools.length > 0) ||
         Boolean(turn.publishedFiles && turn.publishedFiles.length > 0) ||
+        Boolean(turn.notices && turn.notices.length > 0) ||
         Boolean(turn.error) ||
         Boolean(turn.thinking)),
   );
@@ -3058,7 +3108,7 @@ export function chatTurnsWithoutBotDm(turns: readonly ChatTurn[]): ChatTurn[] {
     if (!anyChanged) return [turn];
     const hasTools = Boolean(tools && tools.length > 0);
     const hasBlocks = Boolean(blocks && blocks.length > 0);
-    if (!turn.text.trim() && !turn.thinking?.trim() && !turn.error && !hasTools && !hasBlocks && !turn.publishedFiles?.length) {
+    if (!turn.text.trim() && !turn.thinking?.trim() && !turn.error && !hasTools && !hasBlocks && !turn.publishedFiles?.length && !turn.notices?.length) {
       return [];
     }
     return [{
@@ -3107,7 +3157,7 @@ export function chatTurnsWithoutToolOutput(
     const keptTools = blocks
       ? blocks.flatMap(block => block.kind === 'tools' ? block.tools : [])
       : keepTools(turn.tools ?? []);
-    if (!turn.text.trim() && !turn.error && keptTools.length === 0 && !turn.publishedFiles?.length) return [];
+    if (!turn.text.trim() && !turn.error && keptTools.length === 0 && !turn.publishedFiles?.length && !turn.notices?.length) return [];
     return [{
       ...turn,
       blocks: blocks?.length ? blocks : undefined,
@@ -3125,7 +3175,8 @@ export function hasAssistantVisibleContent(turn: ChatTurn): boolean {
     turn.text.trim() ||
       turn.thinking?.trim() ||
       (turn.tools && turn.tools.length > 0) ||
-      (turn.publishedFiles && turn.publishedFiles.length > 0),
+      (turn.publishedFiles && turn.publishedFiles.length > 0) ||
+      (turn.notices && turn.notices.length > 0),
   );
 }
 

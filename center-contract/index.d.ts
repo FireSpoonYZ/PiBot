@@ -481,6 +481,17 @@ export interface RuntimeBot {
   model: ModelSelection;
   capabilities: EffectiveCapability[];
 }
+/** Per-Bot effective automatic learning state pushed inside DeviceRuntimeSnapshot. */
+export interface DeviceLearningBotPolicy {
+  effectiveEnabled: boolean;
+  enabledEpoch: number | null;
+}
+/** Center automatic learning policy pushed inside DeviceRuntimeSnapshot (independent of execution fingerprint). */
+export interface DeviceLearningPolicySnapshot {
+  enabled: boolean;
+  enabledEpoch: number;
+  bots: Record<string, DeviceLearningBotPolicy>;
+}
 /** Secrets are available only to the authenticated assigned device, in memory. */
 export interface DeviceRuntimeSnapshot {
   protocol: 1;
@@ -491,6 +502,7 @@ export interface DeviceRuntimeSnapshot {
   models: Record<string, Model[]>;
   bots: RuntimeBot[];
   connectorTools?: { amap: boolean; taxi: boolean; mijia: boolean };
+  learningPolicy?: DeviceLearningPolicySnapshot;
   credentials: Record<string, string>;
 }
 /** Per-Bot outcome inside a runtime receipt. */
@@ -724,13 +736,35 @@ export interface LearningMemoryStatus {
 export interface LearningSourceInput { url: string }
 export interface LearningSourceResult { url: string; content: string; truncated?: boolean }
 
+export interface LearningPolicyView {
+  enabled: boolean;
+  revision: number;
+  enabledEpoch: number;
+  updatedAt: string | null;
+}
+export interface PutLearningPolicyRequest {
+  expectedRevision: number;
+  enabled: boolean;
+}
+export interface BotAutoLearningPolicy {
+  globalEnabled: boolean;
+  globalRevision: number;
+  /** null = follow Center global policy; true = force on; false = force off. */
+  overrideEnabled: boolean | null;
+  /** Effective auto-learning state controlling automatic review/skill extraction and curator. */
+  effectiveEnabled: boolean;
+  /** Monotonic epoch bumped only when this Bot transitions false -> true; null when disabled. */
+  enabledEpoch: number | null;
+}
+
 export interface BotLearningSettings {
   revision: number;
+  /** Derived effective auto-learning boolean for backward compatibility (review + curate). */
   enabled?: boolean;
   reviewModelRef: string | null;
   curatorModelRef: string | null;
   review: {
-    /** Automatic reviews default to enabled. Older Centers omit this field. */
+    /** Derived effective auto-learning boolean so older Hosts/UIs stop when disabled. Older Centers may omit this field. */
     enabled?: boolean;
     memoryEvery: number;
     skillEvery: number;
@@ -756,9 +790,18 @@ export interface BotLearningSettings {
 export interface BotLearningSettingsPatch {
   reviewModelRef?: string | null;
   curatorModelRef?: string | null;
-  review?: Partial<BotLearningSettings['review']>;
+  review?: {
+    /** Per-Bot automatic learning override: true = force on, false = force off, null = follow Center global policy. */
+    enabled?: boolean | null;
+    memoryEvery?: number;
+    skillEvery?: number;
+  };
   curator?: Partial<Omit<BotLearningSettings['curator'], 'enabled' | 'paused'>>;
   budget?: Partial<BotLearningSettings['budget']>;
+}
+export interface BotLearningConfigureResult {
+  settings: BotLearningSettings;
+  policy?: BotAutoLearningPolicy;
 }
 export interface BotLearningCounters {
   turnsSinceMemoryReview: number;
@@ -792,6 +835,7 @@ export interface BotLearningJobSummary {
 export interface BotLearningStatus {
   deviceId: string;
   botId: string;
+  policy?: BotAutoLearningPolicy;
   settings: BotLearningSettings;
   counters: BotLearningCounters;
   activeJob: BotLearningJobSummary | null;

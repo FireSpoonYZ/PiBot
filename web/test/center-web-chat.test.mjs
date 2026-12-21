@@ -109,7 +109,7 @@ function makePrimarySnapshot(botId, sequence, overrides = {}) {
 function makeRichPrimarySnapshot(botId, sequence) {
   const waitPresentation = requestDetails('ask-inst-1', 11, '55', QUESTIONS).presentation;
   return makePrimarySnapshot(botId, sequence, {
-    lastEntryId: 4,
+    lastEntryId: 5,
     durableWaits: [{ installationId: 'ask-inst-1', conversationId: 11, requestId: '55' }],
     history: [
       {
@@ -161,6 +161,12 @@ function makeRichPrimarySnapshot(botId, sequence) {
           truncated: false,
           presentation: PENDING_GOOGLE_APPROVAL,
         }],
+      },
+      {
+        id: 5,
+        kind: 'pi.assistant',
+        messages: [{ role: 'assistant', text: 'Reply ok.', truncated: false }],
+        turnNotices: [{ capability: 'hindsight', code: 'MEMORY_UNAVAILABLE', impact: 'recall_and_retain' }],
       },
     ],
   });
@@ -1189,19 +1195,31 @@ test('POST /api/chat/live streams primary snapshot/update/end, filters extension
     assert.equal(snap.state.history[2].messages[0].presentation.kind, 'questionnaire');
     // Native Google approval presentation must be stripped by relay projection.
     assert.equal(snap.state.history[3].messages[0].presentation, undefined);
+    // Non-blocking turnNotices must pass through internalLive for standalone center-web.
+    assert.deepEqual(snap.state.history[4].turnNotices, [
+      { capability: 'hindsight', code: 'MEMORY_UNAVAILABLE', impact: 'recall_and_retain' },
+    ]);
 
     // Wait for at least one empty-line heartbeat while idle.
     await stream.waitForHeartbeats(1);
     assert.ok(stream.heartbeats >= 1);
 
-    // Host sends a primary-delta update followed by normal end.
+    // Host sends a primary-delta update (including assistant turnNotices) followed by normal end.
+    const updatedHistory = [
+      {
+        id: 5,
+        kind: 'pi.assistant',
+        messages: [{ role: 'assistant', text: 'Reply ok.', truncated: false }],
+        turnNotices: [{ capability: 'hindsight', code: 'MEMORY_RECALL_UNAVAILABLE', impact: 'recall_only' }],
+      },
+    ];
     activeLiveHelpers.helpers.sendUpdate({
       type: 'update',
       botId: 'bot-1',
       conversationId: 'conv-primary-1',
       sequence: 2,
       baseSequence: 1,
-      changes: { busy: true, durableWaits: [] },
+      changes: { busy: true, durableWaits: [], history: updatedHistory },
     });
     await stream.waitForFrames(2);
     assert.deepEqual(stream.frames[1], {
@@ -1210,7 +1228,7 @@ test('POST /api/chat/live streams primary snapshot/update/end, filters extension
       conversationId: 'conv-primary-1',
       sequence: 2,
       baseSequence: 1,
-      changes: { busy: true, durableWaits: [] },
+      changes: { busy: true, durableWaits: [], history: updatedHistory },
     });
 
     activeLiveHelpers.helpers.sendEnd('stopped');

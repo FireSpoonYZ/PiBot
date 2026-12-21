@@ -12,6 +12,7 @@ import type {
   BotCapabilityEntry,
   BotCwdConfig,
   BotInstallationProbeResult,
+  BotLearningConfigureResult,
   BotLearningPatchConfig,
   BotLearningStatus,
   BotLearningTriggerResult,
@@ -66,6 +67,7 @@ import type {
   InstallationConfig,
   InstallationSkillFilesResponse,
   JsonValue,
+  LearningPolicyView,
   LoginRequest,
   McpOAuthStart,
   McpOAuthStatus,
@@ -91,6 +93,7 @@ import type {
   PutInstallationConfig,
   PutInstallationDisplayName,
   PutInstallationSkillFilesRequest,
+  PutLearningPolicyRequest,
   PutMemoryPolicyInput,
   QrLoginChallengeResponse,
   QrLoginClaimResponse,
@@ -582,6 +585,11 @@ export function createCenterApi(transport: CenterTransport) {
       req<DeploymentReceipt[]>('GET', `${instPath(installationId)}/deployments`),
     getOperation: (operationId: string) => req<Operation>('GET', `/api/operations/${enc(operationId)}`),
 
+    // Global Auto-Learning Policy
+    getLearningPolicy: () => req<LearningPolicyView>('GET', '/api/learning-policy'),
+    putLearningPolicy: (input: PutLearningPolicyRequest) =>
+      req<LearningPolicyView>('PUT', '/api/learning-policy', input),
+
     // Unified 3-Tier Memory Policy
     getMemoryPolicy: () => req<MemoryPolicyView>('GET', '/api/memory-policy'),
     putMemoryPolicy: (input: PutMemoryPolicyInput) => req<MemoryPolicyView>('PUT', '/api/memory-policy', input),
@@ -687,7 +695,7 @@ export function createCenterApi(transport: CenterTransport) {
     getBotLearningStatus: (deviceId: string, botId: string) =>
       req<BotLearningStatus>('POST', `${botPath(deviceId, botId)}/learning`, { action: 'status' }),
     configureBotLearning: (deviceId: string, botId: string, expectedRevision: number, config: BotLearningPatchConfig) =>
-      req<{ settings: BotLearningStatus['settings'] }>('POST', `${botPath(deviceId, botId)}/learning`, {
+      req<BotLearningConfigureResult>('POST', `${botPath(deviceId, botId)}/learning`, {
         action: 'configure',
         expectedRevision,
         config,

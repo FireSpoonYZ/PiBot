@@ -27,7 +27,95 @@
 }
 
 .learning-policy-error {
-  color: var(--ca-danger, var(--color-danger, var(--danger)));
+  margin: 0;
+  color: var(--state-danger-ink, var(--ca-danger, var(--color-danger, var(--danger))));
+}
+
+.learning-auto {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.learning-auto.is-skills {
+  padding-bottom: var(--space-3, 12px);
+  margin-bottom: var(--space-3, 12px);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.learning-auto.is-center {
+  margin-bottom: var(--space-4, 16px);
+}
+
+.learning-auto-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+
+.learning-auto-title {
+  font-size: var(--text-md, 0.9375rem);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--ink-primary);
+}
+
+.learning-auto-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1, 4px);
+  min-width: 0;
+}
+
+.learning-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-2, 8px);
+  border-radius: var(--radius-sm, 8px);
+  font-size: var(--text-xs, 0.8125rem);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.45;
+  background: var(--surface-1);
+  color: var(--ink-secondary);
+}
+
+.learning-pill.is-live {
+  background: var(--state-live-soft);
+  color: var(--state-live-ink);
+}
+
+.learning-pill.is-accent {
+  background: var(--signal-primary-soft);
+  color: var(--signal-primary);
+}
+
+.learning-auto-seg {
+  width: 100%;
+  max-width: 36rem;
+  min-width: 0;
+}
+
+.learning-auto-seg .ui-segmented {
+  width: 100%;
+}
+
+.learning-auto-seg.is-inherited .ui-segmented-item.is-active {
+  background: var(--surface-raised);
+  border-color: var(--signal-primary-border);
+  border-style: dashed;
+}
+
+.learning-auto-desc {
+  margin: 0;
+  max-width: 68ch;
+  font-size: var(--text-sm, 0.875rem);
+  line-height: 1.55;
+  color: var(--ink-secondary);
 }
 
 .learning-policy-toggle,

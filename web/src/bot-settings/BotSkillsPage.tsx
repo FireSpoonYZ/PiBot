@@ -1,4 +1,4 @@
-// 单 Bot 完整技能闭环页：自动反思设置 + 立即复盘 + 新建技能（含 YAML frontmatter 自动补齐）
+// 单 Bot 完整技能闭环页：自动学习设置 + 立即复盘 + 新建技能（含 YAML frontmatter 自动补齐）
 // + 聚合技能列表（支持自动全局启用）+ 内置多文件编辑器（只读包一键转为可编辑副本）+ 可用范围切换。
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { ArrowLeft, Copy, Edit3, Lock, Pin, Plus, RefreshCw, Sparkles, Trash2, Unlock } from 'lucide-react';
@@ -11,7 +11,9 @@ import type {
 import type { CenterBotCapabilityEntry } from '../../../host-core/desktop-client.js';
 import type { DesktopIdentity, DesktopPanelApi } from '../connection/types.ts';
 import { createCenterApi } from '../center-admin/transport';
+import { BotAutoLearningControl } from '../learning/BotAutoLearningControl';
 import { LearningPolicyFields } from '../learning/LearningPolicyFields';
+import { formatBotAutoLearningSummary } from '../learning/learningPolicyHelpers';
 import { useLearningPolicy } from '../learning/useLearningPolicy';
 import { ActionBar, ConfirmDialog } from '../components/ui';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
@@ -24,7 +26,6 @@ import {
   Disclosure,
   EmptyState,
   LoadingState,
-  Row,
   SearchField,
   Segmented,
   Switch,
@@ -1216,14 +1217,13 @@ export function BotSkillsPage({
   } else {
     // --- View C: 主列表视图 ---
     const learning = policy.status;
+    const resolvedLearning = policy.resolved;
     const busy = busyKey !== null || !!policy.busy;
-    const autoReviewEnabled = learning?.settings.review.enabled !== false;
-    const autoExtractEnabled = autoReviewEnabled && !!learning && learning.settings.review.skillEvery < 1000;
     const jobActive = learning?.activeJob?.status === 'queued' || learning?.activeJob?.status === 'running';
     const learningSummary = policy.conflict ? t('需核对', 'Check changes')
       : policy.dirty ? t('未保存', 'Unsaved')
-      : !learning ? ''
-      : autoReviewEnabled ? t('自动反思已开', 'Reflection on') : t('自动反思已关', 'Reflection off');
+      : !resolvedLearning ? ''
+      : formatBotAutoLearningSummary(resolvedLearning, t);
 
     view = (
       <div className="bs-inline-panel bs-skills">
@@ -1238,7 +1238,7 @@ export function BotSkillsPage({
               disabled={busy}
               onClick={() => void policy.cancel()}
             >
-              {t('取消复盘', 'Cancel review')}
+              {learning?.activeJob?.mode === 'curate' ? t('取消整理', 'Cancel curation') : t('取消复盘', 'Cancel review')}
             </button>
           ) : (
             <button
@@ -1271,38 +1271,7 @@ export function BotSkillsPage({
         />
         {learning ? (
           <Disclosure title={t('学习设置', 'Learning settings')} summary={learningSummary}>
-            <Row
-              title={t('空闲时自动反思', 'Reflect when idle')}
-              subtitle={autoReviewEnabled ? t(`每 ${learning.settings.review.memoryEvery} 轮复盘记忆`, `Review memory every ${learning.settings.review.memoryEvery} turns`) : undefined}
-              trailing={(
-                <Switch
-                  checked={autoReviewEnabled}
-                  label={t('空闲时自动反思', 'Reflect when idle')}
-                  disabled={busy || policy.conflict}
-                  onChange={next => void policy.toggleReview(next)}
-                />
-              )}
-            />
-            <Row
-              title={t('自动提炼技能', 'Auto-extract skills')}
-              subtitle={
-                policy.skillDirty
-                  ? t('请先保存或丢弃提炼周期的修改', 'Save or discard changes to the extraction interval first')
-                  : !autoReviewEnabled
-                    ? t('开启自动反思后可调整', 'Turn on automatic reflection to change this setting')
-                    : autoExtractEnabled
-                      ? t(`每 ${learning.settings.review.skillEvery} 个工具步提炼一次`, `Every ${learning.settings.review.skillEvery} tool steps`)
-                      : t('仍可手动复盘', 'Manual review is still available')
-              }
-              trailing={(
-                <Switch
-                  checked={autoExtractEnabled}
-                  label={t('自动提炼技能', 'Auto-extract skills')}
-                  disabled={!autoReviewEnabled || busy || policy.conflict || policy.skillDirty}
-                  onChange={next => void policy.toggleExtract(next)}
-                />
-              )}
-            />
+            <BotAutoLearningControl policy={policy} variant="skills" disabled={busy} />
             {learning.lastJob?.error ? (
               <div className="bs-auth-note" role="alert">{learning.lastJob.error.message || learning.lastJob.error.code}</div>
             ) : null}
@@ -1339,7 +1308,7 @@ export function BotSkillsPage({
           <EmptyState
             icon={<Sparkles aria-hidden="true" />}
             title={t('暂无符合条件的技能', 'No skills found')}
-            hint={unifiedSkills.length ? undefined : t('新建技能，或开启自动提炼。', 'Create a skill or turn on auto-extraction.')}
+            hint={unifiedSkills.length ? undefined : t('新建技能，开启自动学习或立即复盘。', 'Create a skill, enable automatic learning, or run a review.')}
           />
         ) : (
           <div className="bs-skills-list">

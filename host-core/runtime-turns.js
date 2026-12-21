@@ -203,8 +203,30 @@ export function createTurnAdmission(deps) {
   const forceIdlePrep = new Set();  // `${botId}:${requestId}`：steer 遇 ConversationIdle 回退后下轮强制走完整空闲准备
   const retryTimers = new Map();    // botId -> timer
   const retryAttempts = new Map();  // botId -> n（失败退避计数，成功清空）
-  const appliedSetIds = new Map();  // botId -> 最近一次已确认/已恢复的完整 setId
   const workBackoff = new Map();    // nativeId -> ms epoch，工作决策准入退避
+
+  // 唯一真源：以插件管理器当前真正已应用且处于活跃态的集合为准，后台换绑/卸载/失效自动校准。
+  function isSetApplied(botId, setId) {
+    return plugins.isActive() && setId != null && plugins.appliedSetId(botId) === setId;
+  }
+
+  function extractPlanDigests(plans) {
+    const digests = {};
+    for (const plan of Array.isArray(plans) ? plans : []) {
+      if (
+        plan && typeof plan === 'object' &&
+        typeof plan.installationId === 'string' && plan.installationId &&
+        plan.action !== 'disable' && plan.action !== 'uninstall' &&
+        typeof plan.digest === 'string' && plan.digest.trim()
+      ) {
+        digests[plan.installationId] = {
+          version: plan.targetVersion ?? null,
+          digest: plan.digest.trim(),
+        };
+      }
+    }
+    return digests;
+  }
   // 停止 gate：beginStop 在首个 await 前同步推进本进程代次并 arm gate；
   // armed 期间所有原生忙检查/canRunWork 恒忙恒否，取消确认前另一轮不争用 Bot 资源。
   // 代次跨进程单调：initializeBots 冷启动先把各 Bot 持久代次预载入本地 map，
@@ -553,12 +575,14 @@ export function createTurnAdmission(deps) {
     const prepareErrors = Array.isArray(preparation.failedPlans) && preparation.failedPlans.length > 0
       ? new Map(preparation.failedPlans.map((item) => [item.installationId, item.error]))
       : null;
+    const planDigests = extractPlanDigests(preparation.plans);
     const applied = await plugins.applyBot(current, capabilities, {
       deviceId: host.deviceId,
       credentials,
       atomic: true,
       degradeUnavailable: true,
       setId: preparation.setId,
+      digests: planDigests,
       ...(prepareErrors ? { prepareErrors } : {}),
     });
     const fatalErrors = Array.isArray(applied?.fatalErrors)
@@ -571,10 +595,9 @@ export function createTurnAdmission(deps) {
       (plugins.getDegradedCapabilities?.(bot.botId)?.length ?? 0) > 0;
     setBotFingerprint(
       bot.botId,
-      hasDegraded ? null : botExecutionFingerprint(selection, capabilities, credentials, current.cwd),
+      hasDegraded ? null : botExecutionFingerprint(selection, capabilities, credentials, current.cwd, planDigests),
     );
     if (Number.isSafeInteger(snapshot.revision)) setBotAppliedRevision(bot.botId, snapshot.revision);
-    appliedSetIds.set(bot.botId, preparation.setId);
   }
 
   /** 准入失败：条目转 failed、保留正文供同 requestId 重试，并对可重试错误安排退避自动重试。 */
@@ -679,7 +702,7 @@ export function createTurnAdmission(deps) {
       await setPhase(bot, item.requestId, 'synchronizing');
       preparation = await centerRuntime.restoreTurn({ botId: bot.botId, admissionId: item.admissionId });
       grant = { admissionId: item.admissionId, setId: preparation.setId };
-      const needsSwitch = appliedSetIds.get(bot.botId) !== preparation.setId;
+      const needsSwitch = !isSetApplied(bot.botId, preparation.setId);
       if (isUserSteer && !needsSwitch && await canSteerActivePrimary(bot)) {
         steeringActiveRun = true;
       } else if (await botBusyForSet(bot, needsSwitch)) {
@@ -690,7 +713,7 @@ export function createTurnAdmission(deps) {
       // 2. 先过实际准入边界再查中心：Busy 检查必须在任何可能签发 grant 的操作之前。
       // 过早 prepare 的 knownSetId 快路会持久化 admission——之后排队消息即使本地仍 queued，
       // 恢复时也会沿用旧 set（E2E：问卷等待期排队消息提前拿到旧版 grant）。
-      // 本地 appliedSetIds 不足以证明就绪（后台 applyBot 可能已换绑定）：
+      // 本地集合不足以证明就绪（中心策略可能已变化）：
       // 先用「同 set 仅需会话空闲」的保守 gate 拦住一切早授予，就绪后才真正 prepare/confirm。
       // 用户输入在持久化后、实际准入前抢占同 Bot 非用户 work；被抢占 work 不推进
       // handled 水位，用户队列排空后由 work lane 按相同原始消息重新触发。
@@ -728,8 +751,9 @@ export function createTurnAdmission(deps) {
         const target = (preparation.snapshot.bots ?? []).find((entry) => entry.botId === bot.botId);
         if (!target?.model?.modelRef) throw errWithCode('center model is required', 'TURN_SYNC_FAILED');
       }
-      // 3. 目标 set 与当前不同才要求全 Bot 原生空闲；相同 set 只要求主会话空闲（steer 允许同 set 注入活跃轮）。
-      const needsSwitch = appliedSetIds.get(bot.botId) !== preparation.setId;
+      // 3. 目标 set 与当前已应用集合不同（或后台换绑/失效/卸载后已清空）才要求全 Bot 原生空闲；
+      // 相同且有效时只要求主会话空闲（steer 仅允许同已应用 set 注入活跃轮）。
+      const needsSwitch = !isSetApplied(bot.botId, preparation.setId);
       if (needsSwitch && (steeringActiveRun || await botBusyForSet(bot, true))) {
         // 有原生工作在跑且需切换执行集：保持 queued，等原生完成/下个触发点再泵。
         await setPhase(bot, item.requestId, 'queued');
@@ -816,7 +840,7 @@ export function createTurnAdmission(deps) {
         codemodeOnly: profile.codemodeOnly,
       }, context);
     }
-    const stillSteering = isUserSteer && await canSteerActivePrimary(bot);
+    const stillSteering = isUserSteer && isSetApplied(bot.botId, preparation.setId) && await canSteerActivePrimary(bot);
     if (!stillSteering) {
       await applyAgentProfile(harness(), conversation.id, profile, context);
     }
@@ -890,8 +914,9 @@ export function createTurnAdmission(deps) {
       await setPhase(bot, item.requestId, 'queued');
       return null;
     }
+    const canSteerWithAppliedSet = isSetApplied(bot.botId, preparation.setId);
     const wantSteer = (item.delivery === 'steer' || alive.delivery === 'steer') && item.origin?.sender?.kind === 'user';
-    const steerNow = !forceIdle && wantSteer && await canSteerActivePrimary(bot);
+    const steerNow = !forceIdle && wantSteer && canSteerWithAppliedSet && await canSteerActivePrimary(bot);
     if (!steerNow) {
       // 安全轮边界：提交前把该 Bot 全部收件 scope 增量导入统一主会话，
       // 迟到回复/群消息进入本轮上下文；导入水位在 sessions 内原子提交。
@@ -899,7 +924,7 @@ export function createTurnAdmission(deps) {
       // sync 的多个 await 期间后台工作可能已占会话：提交是最后一个 grant，
       // 提交前必须复核会话仍空闲，busy 则保持 queued 等下次泵（提交拒忙兜底）。
       if (await botNativeBusy(bot, { withPluginOps: false })) {
-        if (!(wantSteer && await canSteerActivePrimary(bot))) {
+        if (!(wantSteer && canSteerWithAppliedSet && await canSteerActivePrimary(bot))) {
           await setPhase(bot, item.requestId, 'queued');
           return null;
         }
@@ -918,7 +943,7 @@ export function createTurnAdmission(deps) {
         type: 'input',
         content,
         requestId: item.requestId,
-        whenBusy: wantSteer ? 'steer' : 'reject',
+        whenBusy: wantSteer && canSteerWithAppliedSet ? 'steer' : 'reject',
         ...(skippedIdlePrep ? { whenIdle: 'reject' } : {}),
         entry,
       };
@@ -1871,7 +1896,7 @@ export function createTurnAdmission(deps) {
         // grant 写盘前再复核 gate：snapshot 读与 prepare/confirm 之间已隔多个
         // await，排队用户/其他原生工作可能刚好到达——发给工作的授权绝不插队。
         if (!(await canRunWork(bot.botId))) return null;
-        // 不传 knownSetId：appliedSetIds 本地缓存不证明权威就绪，且
+        // 不传 knownSetId：本地已应用集合不证明中心权威策略未变，且
         // prepare 快路的持久化 grant 会在忙碌等待期间钉住旧 set。
         const preparation = await centerRuntime.prepareTurn({
           botId: bot.botId,
@@ -1879,7 +1904,7 @@ export function createTurnAdmission(deps) {
           scopeKey,
           inputDigest,
         });
-        const needsSwitch = appliedSetIds.get(bot.botId) !== preparation.setId;
+        const needsSwitch = !isSetApplied(bot.botId, preparation.setId);
         if (needsSwitch ? await botNativeBusy(bot) : await nativeConversationBusy(executionNativeId)) {
           return null; // 本 Bot 有旧 set 的原生工作在跑：保持 pending，下轮 poll 再试。
         }
@@ -1903,7 +1928,7 @@ export function createTurnAdmission(deps) {
         }, context);
       } else {
         const preparation = await centerRuntime.restoreTurn({ botId: bot.botId, admissionId });
-        if (appliedSetIds.get(bot.botId) !== preparation.setId
+        if (!isSetApplied(bot.botId, preparation.setId)
             ? await botNativeBusy(bot)
             : await nativeConversationBusy(executionNativeId)) {
           return null;
@@ -1988,7 +2013,6 @@ export function createTurnAdmission(deps) {
     isRecoveryPending: () => recoveryPending,
     admitWorkDecision,
     canRunWork,
-    appliedSetIds,
     // 停止 gate：runtime.abort 先 beginStop（持久推进 TurnQueue.stopEpoch 并 arm
     // 本进程 gate）再统一取消，settleStop 结算；submit 捕获 stopEpoch 作废旧受理。
     stopEpoch,

@@ -25,6 +25,7 @@ import {
   MAX_NESTED_CALL_NAME_UNITS, MAX_TOOL_ARGS_PREVIEW_UNITS, MAX_TOOL_ERROR_UNITS,
   NESTED_CALL_STATUSES, TOOL_OUTCOMES, isToolDuration,
 } from './tool-call-summary.js';
+import { TURN_NOTICE_CODES, TURN_NOTICE_IMPACTS } from './turn-notices.js';
 
 const INVALID_ARGUMENT = 'INVALID_ARGUMENT';
 
@@ -58,6 +59,8 @@ export const LIVE_EXT_PRIMARY_DELTA = 'primary-delta-v1';
 // Host-scoped directory summaries & change hints (bounded preview, local watermark,
 // revision, tombstones) over authenticated Host/Relay routes; never broadcast globally.
 export const LIVE_EXT_SCOPE_DIRECTORY = 'scope-directory-v1';
+// Non-blocking per-turn notices attached to assistant history items.
+export const LIVE_EXT_TURN_NOTICES = 'turn-notices-v1';
 const TRUSTED_CENTER_FILE_PUBLISH_TOOL = 'center_file_upload_workspace';
 export const SUPPORTED_LIVE_EXTENSIONS = Object.freeze([
   LIVE_EXT_DURABLE_WAITS,
@@ -68,6 +71,7 @@ export const SUPPORTED_LIVE_EXTENSIONS = Object.freeze([
   LIVE_EXT_CENTER_FILES,
   LIVE_EXT_PRIMARY_DELTA,
   LIVE_EXT_SCOPE_DIRECTORY,
+  LIVE_EXT_TURN_NOTICES,
 ]);
 export const NO_LIVE_EXTENSIONS = Object.freeze({
   durableWaits: false,
@@ -82,6 +86,7 @@ export const ALL_LIVE_EXTENSIONS = Object.freeze({
   centerFiles: true,
   primaryDelta: true,
   scopeDirectory: true,
+  turnNotices: true,
 });
 
 const MAX_LIVE_EXTENSIONS_HEADER_BYTES = 512;
@@ -97,6 +102,7 @@ export function normalizeLiveExtensions(value) {
   const centerFiles = value.centerFiles === true;
   const primaryDelta = value.primaryDelta === true;
   const scopeDirectory = value.scopeDirectory === true;
+  const turnNotices = value.turnNotices === true;
   if (
     !durableWaits &&
     !hostSources &&
@@ -105,7 +111,8 @@ export function normalizeLiveExtensions(value) {
     !googleApproval &&
     !centerFiles &&
     !primaryDelta &&
-    !scopeDirectory
+    !scopeDirectory &&
+    !turnNotices
   ) {
     return NO_LIVE_EXTENSIONS;
   }
@@ -117,7 +124,8 @@ export function normalizeLiveExtensions(value) {
     googleApproval &&
     centerFiles &&
     primaryDelta &&
-    scopeDirectory
+    scopeDirectory &&
+    turnNotices
   ) {
     return ALL_LIVE_EXTENSIONS;
   }
@@ -130,6 +138,7 @@ export function normalizeLiveExtensions(value) {
     ...(centerFiles ? { centerFiles } : {}),
     ...(primaryDelta ? { primaryDelta } : {}),
     ...(scopeDirectory ? { scopeDirectory } : {}),
+    ...(turnNotices ? { turnNotices } : {}),
   });
 }
 
@@ -154,6 +163,7 @@ export function parseLiveExtensionsHeader(raw) {
   let centerFiles = false;
   let primaryDelta = false;
   let scopeDirectory = false;
+  let turnNotices = false;
   const parts = joined.split(',');
   if (parts.length > MAX_LIVE_EXTENSIONS_TOKENS) return NO_LIVE_EXTENSIONS;
   for (const part of parts) {
@@ -166,6 +176,7 @@ export function parseLiveExtensionsHeader(raw) {
     else if (token === LIVE_EXT_CENTER_FILES) centerFiles = true;
     else if (token === LIVE_EXT_PRIMARY_DELTA) primaryDelta = true;
     else if (token === LIVE_EXT_SCOPE_DIRECTORY) scopeDirectory = true;
+    else if (token === LIVE_EXT_TURN_NOTICES) turnNotices = true;
   }
   return normalizeLiveExtensions({
     durableWaits,
@@ -176,6 +187,7 @@ export function parseLiveExtensionsHeader(raw) {
     centerFiles,
     primaryDelta,
     scopeDirectory,
+    turnNotices,
   });
 }
 
@@ -190,6 +202,7 @@ export function formatLiveExtensionsHeader(extensions) {
   if (ext.centerFiles) tokens.push(LIVE_EXT_CENTER_FILES);
   if (ext.primaryDelta) tokens.push(LIVE_EXT_PRIMARY_DELTA);
   if (ext.scopeDirectory) tokens.push(LIVE_EXT_SCOPE_DIRECTORY);
+  if (ext.turnNotices) tokens.push(LIVE_EXT_TURN_NOTICES);
   return tokens.length > 0 ? tokens.join(',') : null;
 }
 
@@ -205,6 +218,7 @@ export function intersectLiveExtensions(local, remote) {
     centerFiles: a.centerFiles && b.centerFiles,
     primaryDelta: a.primaryDelta && b.primaryDelta,
     scopeDirectory: a.scopeDirectory && b.scopeDirectory,
+    turnNotices: a.turnNotices && b.turnNotices,
   });
 }
 
@@ -245,6 +259,25 @@ const LEGACY_STATE_KEYS = new Set([
 ]);
 const EXTENDED_STATE_KEYS = new Set([...LEGACY_STATE_KEYS, 'durableWaits']);
 const HISTORY_ITEM_KEYS = new Set(['id', 'kind', 'messages', 'attribution']);
+const EXTENDED_HISTORY_ITEM_KEYS = new Set([...HISTORY_ITEM_KEYS, 'turnNotices']);
+const TURN_NOTICE_KEYS = new Set(['capability', 'code', 'impact']);
+
+function normalizeLiveTurnNotices(value, label) {
+  if (!Array.isArray(value) || value.length > TURN_NOTICE_CODES.size) {
+    throw invalid(`${label} must be an array of at most ${TURN_NOTICE_CODES.size} notices`);
+  }
+  const seen = new Set();
+  return value.map((item) => {
+    if (!isPlainObject(item)) throw invalid(`${label} item must be a plain object`);
+    rejectUnknownFields(item, TURN_NOTICE_KEYS, `${label} item`);
+    if (item.capability !== 'hindsight' || !TURN_NOTICE_CODES.has(item.code) || !TURN_NOTICE_IMPACTS.has(item.impact)) {
+      throw invalid(`${label} item must have an allowed capability, code and impact`);
+    }
+    if (seen.has(item.code)) throw invalid(`${label} contains duplicate code`);
+    seen.add(item.code);
+    return { capability: 'hindsight', code: item.code, impact: item.impact };
+  });
+}
 // Live attribution is already a safe projection (Host-side whitelist + bounds in
 // runtime-live-projection); validate the exact shape here so a forged Host cannot
 // attach arbitrary metadata to history items.
@@ -894,9 +927,10 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
   const messageKeys = new Set(LEGACY_MESSAGE_KEYS);
   if (ext.durableWaits) messageKeys.add('durableWait');
   if (ext.centerFiles) messageKeys.add('bodyParts');
+  const historyItemKeys = ext.turnNotices ? EXTENDED_HISTORY_ITEM_KEYS : HISTORY_ITEM_KEYS;
   for (const item of state.history) {
     if (!isPlainObject(item)) throw invalid('state.history items must be plain objects');
-    rejectUnknownFields(item, HISTORY_ITEM_KEYS, 'history item');
+    rejectUnknownFields(item, historyItemKeys, 'history item');
     assertNonNegativeSafeInteger(item.id, 'history item id');
     assertText(item.kind, 'history item kind');
     if (item.attribution !== undefined && item.attribution !== null) {
@@ -974,6 +1008,12 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
         if (message.role !== 'assistant') throw invalid('blocks are allowed only on assistant messages');
         message.blocks = normalizeLiveBlocks(message.blocks, 'message blocks');
       }
+    }
+    if (item.turnNotices !== undefined) {
+      if (item.kind !== 'pi.assistant' && !item.messages.some((message) => message.role === 'assistant')) {
+        throw invalid('turnNotices are allowed only on assistant history items');
+      }
+      item.turnNotices = normalizeLiveTurnNotices(item.turnNotices, 'history item turnNotices');
     }
   }
   for (const key of ['historyTruncated', 'toolsTruncated', 'busy']) {
@@ -1113,7 +1153,7 @@ function omitPresentationForPeer(presentation, ext) {
  */
 export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
   const ext = normalizeLiveExtensions(peerExtensions);
-  if (ext.durableWaits && ext.hostSources && ext.googleApproval && ext.centerFiles) return snapshot;
+  if (ext.durableWaits && ext.hostSources && ext.googleApproval && ext.centerFiles && ext.turnNotices) return snapshot;
   if (!isPlainObject(snapshot) || !isPlainObject(snapshot.state)) return snapshot;
   const state = snapshot.state;
   let stateChanged = false;
@@ -1128,7 +1168,7 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
   if (!ext.durableWaits && Object.prototype.hasOwnProperty.call(state, 'durableWaits')) {
     delete cloneState().durableWaits;
   }
-  if ((!ext.durableWaits || !ext.hostSources || !ext.centerFiles || !ext.googleApproval) && Array.isArray(state.history) && state.history.length > 0) {
+  if ((!ext.durableWaits || !ext.hostSources || !ext.centerFiles || !ext.googleApproval || !ext.turnNotices) && Array.isArray(state.history) && state.history.length > 0) {
     let historyChanged = false;
     const nextHistory = state.history.map((item) => {
       if (!isPlainObject(item)) return item;
@@ -1140,6 +1180,10 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
           nextItem.attribution = nextAttr;
           changed = true;
         }
+      }
+      if (!ext.turnNotices && Object.prototype.hasOwnProperty.call(nextItem, 'turnNotices')) {
+        delete nextItem.turnNotices;
+        changed = true;
       }
       if ((!ext.durableWaits || !ext.centerFiles || !ext.googleApproval) && Array.isArray(item.messages)) {
         let msgsChanged = false;

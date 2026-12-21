@@ -5,6 +5,7 @@ import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
 import { applyBotModelOverridePatch } from '../../../center-contract/model-selection.js';
 import { LabelStack } from '../layout';
+import { BotAutoLearningControl } from '../learning/BotAutoLearningControl';
 import { LearningPolicyFields } from '../learning/LearningPolicyFields';
 import { useLearningPolicy } from '../learning/useLearningPolicy';
 import { BotMemorySection } from '../memory/BotMemorySection';
@@ -1248,20 +1249,7 @@ export function DevicesTab({
                 )}
                 {cfgLearning && (
                   <section className="ca-section">
-                    <div className="ca-section-head">
-                      <div>
-                        <h3 className="ca-section-title">{t('自动反思', 'Automatic reflection')}</h3>
-                        <div className="ca-muted">
-                          {t('Bot 空闲时自动复盘记忆并提炼技能', 'Review memories and extract skills when the Bot is idle')}
-                        </div>
-                      </div>
-                      <CaSwitch
-                        checked={cfgLearning.settings.review.enabled !== false}
-                        disabled={!!policy.busy || policy.conflict}
-                        label={t('自动反思', 'Automatic reflection')}
-                        onChange={next => void policy.toggleReview(next)}
-                      />
-                    </div>
+                    <BotAutoLearningControl policy={policy} variant="center" />
                     <div className="ca-section-body ca-form-stack">
                       <div className="ca-inline-row ca-wrap">
                         <button
@@ -1286,6 +1274,12 @@ export function DevicesTab({
                           </span>
                         )}
                       </div>
+
+                      {cfgLearning.lastJob?.error && (
+                        <CaNotice tone="danger">
+                          {cfgLearning.lastJob.error.message || cfgLearning.lastJob.error.code}
+                        </CaNotice>
+                      )}
 
                       {cfgLearning.activeJob && (
                         <div className="ca-cred-box ca-inline-between ca-wrap">

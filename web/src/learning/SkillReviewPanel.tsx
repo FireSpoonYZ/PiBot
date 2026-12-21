@@ -505,7 +505,7 @@ function LearnedSkillsSession({
             {filteredItems.length === 0 && items !== null ? (
               <p className="skill-review-muted">
                 {counts.all === 0
-                  ? t('该 Bot 尚未沉淀自学习技能。完成复杂任务并在空闲静置后会自动提炼。', 'No learned skills yet. Complex workflows will be distilled automatically during idle windows.')
+                  ? t('该 Bot 尚未沉淀自学习技能。开启自动学习或手动复盘后，复杂工作流会在此沉淀为技能。', 'No learned skills yet. Enable automatic learning or run a manual review to distill complex workflows into skills.')
                   : t('当前筛选下没有技能。', 'No skills match this filter.')}
               </p>
             ) : null}

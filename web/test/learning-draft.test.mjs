@@ -15,13 +15,21 @@ const settings = {
 
 test('local toggle advances the baseline without saving or losing pending edits', () => {
   const draft = editLearningDraft(settings, null, { memoryEvery: '27' });
-  const saved = { ...settings, revision: 5, review: { ...settings.review, skillEvery: 10000 } };
+  const saved = { ...settings, revision: 5, review: { ...settings.review, enabled: false } };
   const next = rebaseAfterToggle(draft, 4, saved);
   assert.deepEqual(next.base, saved);
   assert.equal(next.values.memoryEvery, '27');
-  assert.equal(next.values.skillEvery, '10000');
+  assert.equal(next.values.skillEvery, '10');
   assert.deepEqual(learningPatch(next), { review: { memoryEvery: 27 } });
   assert.equal(editLearningDraft(saved, next, { memoryEvery: '10' }), null);
+});
+
+test('10000 remains an ordinary valid numeric interval without special-case coercion', () => {
+  const withHighInterval = { ...settings, review: { ...settings.review, skillEvery: 10000 } };
+  assert.equal(learningValues(withHighInterval).skillEvery, '10000');
+  assert.equal(invalidLearningField(learningValues(withHighInterval)), null);
+  const draft = editLearningDraft(settings, null, { skillEvery: '10000' });
+  assert.deepEqual(learningPatch(draft), { review: { skillEvery: 10000 } });
 });
 
 test('background changes and mismatched toggle receipts cannot replace the original revision', () => {

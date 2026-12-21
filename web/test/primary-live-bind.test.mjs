@@ -616,6 +616,7 @@ test('admitWorkDecision: binds pending primary live watcher for unifiedExecution
     }],
   };
   const makeTurns = (liveDep) => {
+    const appliedSets = new Map();
     const instance = createTurnAdmission({
       host,
       getHarness: () => harness,
@@ -627,7 +628,12 @@ test('admitWorkDecision: binds pending primary live watcher for unifiedExecution
         restoreTurn: async () => ({ setId: 'set-1', snapshot }),
       },
       plugins: {
-        applyBot: async () => ({ capabilityErrors: [] }),
+        isActive: () => true,
+        appliedSetId: (botId) => appliedSets.get(botId) ?? null,
+        applyBot: async (current, _caps, options = {}) => {
+          if (options.setId != null) appliedSets.set(current.botId, options.setId);
+          return { capabilityErrors: [] };
+        },
         hasActiveExecutions: () => false,
       },
       models,

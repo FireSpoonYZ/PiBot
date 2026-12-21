@@ -62,6 +62,8 @@ const ALLOWED_OWNER_ROUTES = new Set([
   'POST /api/devices/:deviceId/bots/:botId/skill-reviews',
   'POST /api/devices/:deviceId/bots/:botId/learning',
   'POST /api/devices/:deviceId/bots/:botId/installations',
+  'GET /api/learning-policy',
+  'PUT /api/learning-policy',
 ]);
 
 const BOT_A = { kind: 'bot', deviceId: 'dev-1', botId: 'bot-a' };
@@ -840,6 +842,18 @@ test('covers skill CRUD/lifecycle/files, learning status/configure/cancel, updat
       files: body.files,
       skills: [{ dir: '.', name: 'alpha-skill', description: null, files: Object.keys(body.files) }],
     }));
+    fx.customResponses.set('GET /api/learning-policy', () => ({
+      enabled: false,
+      revision: 0,
+      enabledEpoch: 0,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    }));
+    fx.customResponses.set('PUT /api/learning-policy', ({ body }) => ({
+      enabled: body.enabled,
+      revision: body.expectedRevision + 1,
+      enabledEpoch: body.enabled ? 1 : 0,
+      updatedAt: '2026-12-01T00:01:00.000Z',
+    }));
     fx.customResponses.set('POST /api/devices/:deviceId/bots/:botId/learning', ({ body }) => {
       if (body.action === 'status') return { deviceId: 'dev-1', botId: 'bot-a', settings: { revision: 2 }, activeJob: null, lastJob: null };
       if (body.action === 'configure') return { settings: { ...body.config, revision: body.expectedRevision + 1 } };
@@ -891,14 +905,24 @@ test('covers skill CRUD/lifecycle/files, learning status/configure/cancel, updat
     );
     assert.match(sfWrite.files['SKILL.md'], /updated/);
 
-    // Learning status/configure/cancel.
+    // Global learning policy read/write & per-Bot status/configure/cancel (incl. null inherit restore).
+    const lpGet = await fx.handlers.capability_learning_policy_get({}, BOT_A);
+    assert.equal(lpGet.enabled, false);
+    const lpBotSet = await fx.handlers.capability_learning_policy_set({ expectedRevision: 0, enabled: true }, BOT_A);
+    assert.equal(lpBotSet.enabled, true);
+    assert.equal(lpBotSet.revision, 1);
+    const lpSet = await fx.handlers.capability_learning_policy_set({ expectedRevision: 0, enabled: true }, OAUTH_ADMIN);
+    assert.equal(lpSet.enabled, true);
+    assert.equal(lpSet.revision, 1);
+
     const lStatus = await fx.handlers.capability_learning_status({}, BOT_A);
     assert.equal(lStatus.settings.revision, 2);
     const lCfg = await fx.handlers.capability_learning_configure(
-      { expectedRevision: 2, config: { review: { memoryEvery: 5 }, curator: { consolidate: true } } },
+      { expectedRevision: 2, config: { review: { enabled: null, memoryEvery: 5 }, curator: { consolidate: true } } },
       BOT_A,
     );
     assert.equal(lCfg.settings.revision, 3);
+    assert.equal(lCfg.settings.review.enabled, null);
     const lCancel = await fx.handlers.capability_learning_cancel({ jobId: 'job-2' }, BOT_A);
     assert.equal(lCancel.status, 'cancelled');
 

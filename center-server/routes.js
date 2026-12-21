@@ -206,6 +206,15 @@ const putBotMemoryPolicySchema = {
   },
   additionalProperties: false,
 };
+const putLearningPolicySchema = {
+  type: 'object',
+  required: ['expectedRevision', 'enabled'],
+  properties: {
+    expectedRevision: revision,
+    enabled: { type: 'boolean' },
+  },
+  additionalProperties: false,
+};
 function validate(schema, value) { if (!checkSchema(schema, value)) fail('VALIDATION_FAILED', 'Invalid input'); return value; }
 /** Hosts report these; 'pending' is derived by the center and never accepted. */
 const runtimeStatuses = ['applying', 'waiting-idle', 'applied', 'failed'];
@@ -847,6 +856,15 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     await reconcileAffectedDevices(req, affectedDeviceIds);
     return view;
   }, true);
+  route('GET', '/api/learning-policy', () => {
+    if (typeof learning?.getPolicy !== 'function') fail('NOT_FOUND', 'Learning policy is unavailable');
+    return learning.getPolicy();
+  });
+  route('PUT', '/api/learning-policy', req => {
+    if (typeof learning?.putPolicy !== 'function') fail('NOT_FOUND', 'Learning policy is unavailable');
+    const body = validate(putLearningPolicySchema, object(req.body));
+    return changed(learning.putPolicy(body));
+  }, true);
   route('POST', '/api/installations/:id/tools/list', async req => {
     const body = object(req.body); const deviceId = text(body.deviceId, 'deviceId'); const botId = text(body.botId, 'botId');
     if (execution.hasBuiltin?.(req.params.id)) {
@@ -946,7 +964,9 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     // Only the target Host may drive learning jobs directly; the owner may inspect,
     // configure, cancel, or trigger a Host-driven curate/review via bridge above.
     if (!['status', 'configure', 'cancel'].includes(body.action)) fail('FORBIDDEN', 'Learning jobs are driven by the target Host');
-    return learning.execute(scope, body);
+    const result = await learning.execute(scope, body);
+    if (body.action === 'configure') notify(scope.deviceId);
+    return result;
   }, true);
   route('POST', '/api/devices/:deviceId/bots/:botId/installations', req => botManagement.execute(botScope(req), object(req.body), { allowShared: true, callAction: action }), true);
   const oauthInput = req => ({ installationId: req.params.id, deviceId: text(req.body?.deviceId, 'deviceId'), botId: text(req.body?.botId, 'botId') });
@@ -969,6 +989,9 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     const value = store.getDeviceSnapshot(deviceId, linkUrl);
     for (const id of Object.keys(value.credentials)) assertPublicCredentialId(id);
     if (connectors) value.connectorTools = connectorTools(connectors);
+    if (typeof learning?.getDeviceLearningPolicy === 'function') {
+      value.learningPolicy = learning.getDeviceLearningPolicy(deviceId);
+    }
     return value;
   }
   // Host 配置/部署条件读：标签是进程内随机密钥对 (域, 设备, 正文) 的 HMAC，不含也不可反推
@@ -1299,12 +1322,15 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     if (scope.deviceId !== req.centerDevice.deviceId) fail('FORBIDDEN', 'Device mismatch');
     return skills.reportUse(scope, object(req.body));
   });
-  host('POST', '/api/host/devices/:deviceId/bots/:botId/learning', req => {
+  host('POST', '/api/host/devices/:deviceId/bots/:botId/learning', async req => {
     const scope = botScope(req);
     // The learning job's agent.run callbacks are handed to the initiating
     // Host; a forged cross-device source must never drive another Host's jobs.
     if (scope.deviceId !== req.centerDevice.deviceId) fail('FORBIDDEN', 'Device mismatch');
-    return learning.execute(scope, object(req.body));
+    const body = object(req.body);
+    const result = await learning.execute(scope, body);
+    if (body.action === 'configure') notify(scope.deviceId);
+    return result;
   }, LEARNING_BODY_LIMIT);
   host('POST', '/api/host/devices/:deviceId/bots/:botId/installations', req => botManagement.execute(botScope(req), object(req.body), { callAction: action }));
   host('GET', '/api/host/snapshot', async (req, reply) => sendHostConfig(req, reply, 'snapshot', snapshot(req.centerDevice.deviceId), snapshotTagExtra()));

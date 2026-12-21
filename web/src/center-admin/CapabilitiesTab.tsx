@@ -12,6 +12,11 @@ import {
 } from 'lucide-react';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { LabelStack, ReservedSlot } from '../layout';
+import {
+  formatGlobalLearningScopeNote,
+  isLearningRevisionConflictError,
+  isUnsupportedLearningPolicyError,
+} from '../learning/learningPolicyHelpers';
 import { formatMemoryModeLabel, validateHindsightBaseUrl } from '../memory/memoryHelpers';
 import { MEMORY_PACKAGE_IDS, isMemoryPluginPackageId } from '../memory/types';
 import { useText } from '../ui';
@@ -50,6 +55,7 @@ import type {
   InstallationSkillFilesResponse,
   JsonObject,
   JsonSchema,
+  LearningPolicyView,
   McpOAuthStart,
   MemoryPolicyView,
   Operation,
@@ -65,6 +71,7 @@ interface CapabilitiesCacheData {
   bots: CenterBotRef[];
   enabledBotCounts?: Record<string, number>;
   memoryPolicy?: MemoryPolicyView | null;
+  learningPolicy?: LearningPolicyView | null;
 }
 
 type CapabilitySegment = 'all' | 'skills' | 'tools';
@@ -185,7 +192,18 @@ export function CapabilitiesTab({
   const [memoryPolicy, setMemoryPolicy] = useState<MemoryPolicyView | null>(() => initialCache?.memoryPolicy ?? null);
   const [memoryPolicyUnavailable, setMemoryPolicyUnavailable] = useState(false);
   const [memorySelected, setMemorySelected] = useState(false);
+  const [learningPolicy, setLearningPolicy] = useState<LearningPolicyView | null>(() => initialCache?.learningPolicy ?? null);
+  const [learningPolicyUnavailable, setLearningPolicyUnavailable] = useState(false);
+  const [learningPolicyBusy, setLearningPolicyBusy] = useState(false);
+  const [learningPolicyError, setLearningPolicyError] = useState('');
+  const learningToggleGenRef = useRef(0);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      learningToggleGenRef.current += 1;
+    };
+  }, [api, cacheKey]);
 
   // Mutually exclusive modal state (never stacked)
   const [modal, setModal] = useState<CapabilityModal>(null);
@@ -201,7 +219,22 @@ export function CapabilitiesTab({
         data => ({ ok: true as const, data }),
         err => ({ ok: false as const, err }),
       );
-      const [caps, sync, memRes] = await Promise.all([api.listCapabilities(), api.getBotSync(), memoryPolicyPromise]);
+      const learningPolicyPromise =
+        typeof api.getLearningPolicy === 'function'
+          ? api.getLearningPolicy().then(
+              data => ({ ok: true as const, data }),
+              err => ({ ok: false as const, err }),
+            )
+          : Promise.resolve({
+              ok: false as const,
+              err: new CenterApiError('NOT_IMPLEMENTED', 'Not implemented', 501),
+            });
+      const [caps, sync, memRes, learnRes] = await Promise.all([
+        api.listCapabilities(),
+        api.getBotSync(),
+        memoryPolicyPromise,
+        learningPolicyPromise,
+      ]);
       if (!current()) return;
       const nextBots = sync.bots ?? [];
       const activeBotList = nextBots.filter(b => !b.archivedAt);
@@ -215,6 +248,20 @@ export function CapabilitiesTab({
         warn(errorMessage(
           memRes.err,
           t('加载记忆策略失败，请检查中心连接后重试', 'Failed to load memory policy. Check center connectivity and retry.'),
+        ));
+      }
+      const learningPolicyNotSupported = !learnRes.ok && isUnsupportedLearningPolicyError(learnRes.err);
+      setLearningPolicyUnavailable(learningPolicyNotSupported);
+      if (learnRes.ok) {
+        setLearningPolicy(learnRes.data);
+        setLearningPolicyError('');
+      } else if (learningPolicyNotSupported) {
+        setLearningPolicy(null);
+        setLearningPolicyError('');
+      } else {
+        setLearningPolicyError(errorMessage(
+          learnRes.err,
+          t('加载自动学习策略失败，请检查中心连接后重试', 'Failed to load automatic learning policy. Check center connectivity and retry.'),
         ));
       }
       setInstallations(caps);
@@ -390,8 +437,60 @@ export function CapabilitiesTab({
       bots,
       enabledBotCounts,
       memoryPolicy,
+      learningPolicy,
     });
-  }, [bots, cacheKey, devices, enabledBotCounts, hasLoaded, installations, memoryPolicy]);
+  }, [bots, cacheKey, devices, enabledBotCounts, hasLoaded, installations, learningPolicy, memoryPolicy]);
+
+  const handleToggleGlobalLearning = async (nextEnabled: boolean) => {
+    if (!learningPolicy || learningPolicyBusy || typeof api.putLearningPolicy !== 'function') return;
+    const gen = ++learningToggleGenRef.current;
+    setLearningPolicyBusy(true);
+    setLearningPolicyError('');
+    try {
+      const updated = await api.putLearningPolicy({
+        expectedRevision: learningPolicy.revision,
+        enabled: nextEnabled,
+      });
+      if (learningToggleGenRef.current !== gen) return;
+      invalidate();
+      setLearningPolicy(updated);
+      setNotice(
+        updated.enabled
+          ? t('已开启全局自动学习（仅影响跟随全局的 Bot）', 'Global automatic learning enabled (applies to Bots following global)')
+          : t('已关闭全局自动学习（仅影响跟随全局的 Bot）', 'Global automatic learning disabled (applies to Bots following global)'),
+      );
+    } catch (err) {
+      if (learningToggleGenRef.current !== gen) return;
+      if (isLearningRevisionConflictError(err)) {
+        setLearningPolicyError(
+          t('全局自动学习设置已在别处更新，已重新读取最新状态，请核对后重试。', 'Global automatic learning changed elsewhere. Latest status reloaded—review and retry.'),
+        );
+        if (typeof api.getLearningPolicy === 'function') {
+          try {
+            const fresh = await api.getLearningPolicy();
+            if (learningToggleGenRef.current === gen) {
+              invalidate();
+              setLearningPolicy(fresh);
+            }
+          } catch {
+            // Keep the conflict notice visible so the user can retry explicitly.
+          }
+        }
+      } else if (isUnsupportedLearningPolicyError(err)) {
+        setLearningPolicyUnavailable(true);
+        setLearningPolicy(null);
+        setLearningPolicyError('');
+      } else {
+        setLearningPolicyError(
+          errorMessage(err, t('更新全局自动学习设置失败，请重试。', 'Failed to update global automatic learning policy. Please retry.')),
+        );
+      }
+    } finally {
+      if (learningToggleGenRef.current === gen) {
+        setLearningPolicyBusy(false);
+      }
+    }
+  };
 
   const activeBots = useMemo(() => bots.filter(b => !b.archivedAt), [bots]);
   const onlineBots = useMemo(
@@ -2079,6 +2178,47 @@ export function CapabilitiesTab({
               </button>
             </div>
           </div>
+
+          {!learningPolicyUnavailable && (learningPolicy || learningPolicyError) && (
+            <section className="ca-section" aria-labelledby={`${idPrefix}-learning-policy-heading`}>
+              <div className="ca-section-head">
+                <div className="ca-row-main">
+                  <div className="ca-row-title">
+                    <h2 id={`${idPrefix}-learning-policy-heading`} className="ca-section-title">{t('自动学习', 'Automatic learning')}</h2>
+                    {learningPolicy && (
+                      <span className={`ca-pill ${learningPolicy.enabled ? 'ca-pill-ok' : 'ca-pill-muted'}`}>
+                        {learningPolicy.enabled ? t('默认开启', 'Default on') : t('默认关闭', 'Default off')}
+                      </span>
+                    )}
+                  </div>
+                  <span className="ca-row-sub">
+                    {formatGlobalLearningScopeNote(learningPolicy?.enabled ?? false, t)}
+                  </span>
+                </div>
+                {learningPolicy && (
+                  <CaSwitch
+                    checked={learningPolicy.enabled}
+                    disabled={learningPolicyBusy}
+                    label={t('全局自动学习', 'Global automatic learning')}
+                    onChange={next => void handleToggleGlobalLearning(next)}
+                  />
+                )}
+              </div>
+              {learningPolicyError && (
+                <CaNotice
+                  tone="danger"
+                  action={
+                    <button type="button" className="ca-btn ca-btn-sm" disabled={learningPolicyBusy} onClick={() => void runLoad()}>
+                      <RefreshCw size={13} aria-hidden="true" />
+                      <span>{t('重试', 'Retry')}</span>
+                    </button>
+                  }
+                >
+                  {learningPolicyError}
+                </CaNotice>
+              )}
+            </section>
+          )}
 
           <section className="ca-section">
             <div className="ca-section-head">

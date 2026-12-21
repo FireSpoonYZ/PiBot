@@ -1,5 +1,6 @@
 // Host 配置快照与部署计划按变化下载：纯规则、center-client HTTP 条件读（含强弱 304 与不一致拒绝）、
-// Center 鉴权后按域 HMAC ETag、以及真实 openHostService 装配回归（撤权顺序/部署失败恢复/标签不一致恢复/稳定 304）。
+// Center 鉴权后按域 HMAC ETag、以及真实 openHostService 装配回归（撤权顺序/部署失败恢复/标签不一致恢复/稳定 304、
+// 普通能力部署隔离、冷启动交错收敛、同版本不同内容选包及强制升级取消恢复）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, scryptSync } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { openCenterStore } from '../../center-server/data/index.js';
 import { openHostBridge } from '../../center-server/host-bridge.js';
 import { registerAuth } from '../../center-server/auth.js';
@@ -19,12 +21,18 @@ import {
   normalizeConfigTag,
   sameConfigTag,
 } from '../../host-core/center-config-sync.js';
+import { createControlClient } from '../../host-core/control-client.js';
 import { openHost } from '../../host-core/host.js';
 import { openHostService } from '../../host-core/host-service.js';
+import { openManagedInstaller } from '../../host-core/managed-install/index.js';
+import { digest } from '../../host-core/managed-install/archive.js';
 import { openRelayRegistry } from '../../host-core/relay-registry.js';
 import { openRelayServer } from '../../host-core/relay-server.js';
+import { registerApiProvider } from '../../host-core/node_modules/@earendil-works/pi-ai/dist/compat.js';
+import { createAssistantMessageEventStream } from '../../host-core/node_modules/@earendil-works/pi-ai/dist/utils/event-stream.js';
 
 const Fastify = createRequire(new URL('../../center-server/package.json', import.meta.url))('fastify');
+const tar = createRequire(new URL('../../host-core/package.json', import.meta.url))('tar');
 const PASSWORD = 'owner-password-for-config-tags';
 const SNAPSHOT_TAG_RE = /^"snapshot-[A-Za-z0-9_-]{43}"$/;
 const DEPLOYMENTS_TAG_RE = /^"deployments-[A-Za-z0-9_-]{43}"$/;
@@ -42,7 +50,7 @@ function removeDirSafe(dir) {
 async function waitFor(predicate, { timeoutMs = 8000, intervalMs = 20, label = 'condition' } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const value = predicate();
+    const value = await predicate();
     if (value) return value;
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
@@ -478,7 +486,7 @@ test('center routes: snapshot/deployments return opaque per-domain ETags, no-sto
 // 4. 真实 openHostService 装配回归：撤权顺序、部署失败恢复、单域变化、304 标签不一致恢复
 // ---------------------------------------------------------------------------
 
-async function openHarness(makeSnapshot) {
+async function openHarness(makeSnapshot, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'el-host-config-sync-'));
   const dataRoot = path.join(root, 'host');
   const relayRoot = path.join(root, 'relay');
@@ -492,11 +500,22 @@ async function openHarness(makeSnapshot) {
     deploymentsTagOverride: null,
     onDeployments: null,
     nextBadSnapshot304: null,
+    artifacts: new Map(),
+    deploymentReceipts: [],
+    botsSyncPayloads: [],
+    bootstrapCount: 0,
+    onBotsSync: null,
+    onDeploymentReceipt: null,
     sseStreams: [],
     requests: [],
     receipts: [],
     webhookPolls: 0,
     taskPolls: 0,
+  };
+  const pushConfigChanged = () => {
+    for (const stream of state.sseStreams) {
+      if (!stream.destroyed && !stream.writableEnded) stream.write('event: config-changed\ndata: {}\n\n');
+    }
   };
   const closeAll = async ({ swallow = false } = {}) => {
     const errors = [];
@@ -530,6 +549,7 @@ async function openHarness(makeSnapshot) {
 
   let deviceId;
   let bot;
+  let hostCtx = {};
   const deviceToken = 'd'.repeat(40);
   const controlToken = 'c'.repeat(40);
   const currentSnapshotTag = () => tagOf('snapshot', state.snapshot);
@@ -542,32 +562,53 @@ async function openHarness(makeSnapshot) {
     const probe = openHost({ dataRoot });
     try {
       deviceId = probe.deviceId;
-      bot = probe.listBots()[0] ?? probe.createBot({ requestId: 'req-init-bot', role: 'Tester', cwd: dataRoot, makePrimary: true });
+      if (options.setupHost) {
+        hostCtx = options.setupHost({ host: probe, dataRoot }) ?? {};
+        bot = hostCtx.bot ?? probe.listBots()[0];
+      } else {
+        bot = probe.listBots()[0] ?? probe.createBot({ requestId: 'req-init-bot', role: 'Tester', cwd: dataRoot, makePrimary: true });
+      }
     } finally {
       probe.close();
     }
+    hostCtx.afterHostClose?.({ dataRoot });
 
     const registry = openRelayRegistry({ dataRoot: relayRoot });
     try { registry.register({ deviceId, token: deviceToken }); }
     finally { registry.close(); }
     relay = await openRelayServer({ dataRoot: relayRoot, port: 0 });
-    state.snapshot = makeSnapshot({ deviceId, bot, linkUrl: relay.url });
+    if (makeSnapshot) state.snapshot = makeSnapshot({ deviceId, bot, hostCtx, linkUrl: relay.url });
+    if (options.initState) {
+      await options.initState({
+        deviceId, bot, hostCtx, linkUrl: relay.url, root, state, pushConfigChanged, getService: () => service,
+      });
+    }
 
     server = http.createServer(async (req, res) => {
       try {
-        if (req.url === '/api/host/events') {
+        const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+        if (pathname === '/api/host/events') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
           res.write('event: heartbeat\ndata: {}\n\n');
           state.sseStreams.push(res);
           return;
         }
-        if (req.url === '/api/host/bootstrap') {
+        if (pathname === '/api/host/bootstrap') {
           await readJsonBody(req);
+          state.bootstrapCount += 1;
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify({ snapshot: state.snapshot, snapshotTag: currentSnapshotTag() }));
           return;
         }
-        if (req.url === '/api/host/snapshot') {
+        if (pathname === '/api/host/bots-sync') {
+          const body = await readJsonBody(req);
+          state.botsSyncPayloads.push(body);
+          if (state.onBotsSync) await state.onBotsSync(body);
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        if (pathname === '/api/host/snapshot') {
           const ifNoneMatch = req.headers['if-none-match'] ?? null;
           if (ifNoneMatch && state.nextBadSnapshot304 !== null) {
             const badTag = state.nextBadSnapshot304;
@@ -590,11 +631,11 @@ async function openHarness(makeSnapshot) {
           res.end(JSON.stringify(state.snapshot));
           return;
         }
-        if (req.url === '/api/host/deployments') {
+        if (pathname === '/api/host/deployments') {
           const ifNoneMatch = req.headers['if-none-match'] ?? null;
           if (state.onDeployments) {
-            await state.onDeployments(req, res, ifNoneMatch);
-            return;
+            const handled = await state.onDeployments(req, res, ifNoneMatch);
+            if (handled !== false || res.destroyed || res.writableEnded) return;
           }
           const tag = currentDeploymentsTag();
           if (ifNoneMatch?.replace(/^W\//, '') === tag) {
@@ -608,31 +649,79 @@ async function openHarness(makeSnapshot) {
           res.end(JSON.stringify(state.deployments));
           return;
         }
-        if (req.url === '/api/host/receipt') {
+        if (pathname === '/api/host/deployments/receipt') {
+          const body = await readJsonBody(req);
+          state.deploymentReceipts.push(body);
+          state.onDeploymentReceipt?.(body);
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        if (pathname.startsWith('/api/host/artifacts/')) {
+          const bytes = state.artifacts.get(decodeURIComponent(pathname.slice('/api/host/artifacts/'.length)));
+          if (!bytes) { res.writeHead(404); res.end(); return; }
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length });
+          res.end(bytes);
+          return;
+        }
+        if (pathname === '/api/host/receipt') {
           const body = await readJsonBody(req);
           state.receipts.push(body);
           res.writeHead(204);
           res.end();
           return;
         }
-        if (req.url?.startsWith('/api/host/capabilities/') && req.url.endsWith('/tools/list')) {
+        if (pathname.startsWith('/api/host/providers/') && pathname.endsWith('/auth')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ auth: { apiKey: 'fixture-key' }, source: 'center' }));
+          return;
+        }
+        if (pathname === '/api/host/turns/prepare' || pathname === '/api/host/turns/restore') {
+          const body = await readJsonBody(req);
+          const setId = `set-rev-${state.snapshot.revision}`;
+          const botCaps = new Set((state.snapshot?.bots?.find((b) => b.botId === body.botId)?.capabilities ?? []).map((c) => c.installationId));
+          const plans = state.deployments.filter((p) => p.action !== 'disable' && p.action !== 'uninstall' && botCaps.has(p.installationId));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            protocol: 1, botId: body.botId, setId, snapshot: state.snapshot, plans,
+            ...(pathname.endsWith('/restore') ? { admission: { admissionId: body.admissionId, setId, admittedAt: new Date().toISOString() } } : {}),
+          }));
+          return;
+        }
+        if (pathname === '/api/host/turns/confirm') {
+          const body = await readJsonBody(req);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ admissionId: `adm-${body.requestId}`, setId: body.setId, admittedAt: new Date().toISOString() }));
+          return;
+        }
+        if (pathname.startsWith('/api/host/capabilities/') && pathname.endsWith('/tools/list')) {
           await readJsonBody(req);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ tools: [] }));
           return;
         }
-        if (req.url === '/api/host/webhook-events/poll') {
+        if (pathname === '/api/host/webhook-events/poll') {
           await readJsonBody(req);
           state.webhookPolls += 1;
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ items: [], nextCursor: null }));
           return;
         }
-        if (req.url === '/api/host/task-dispatches/poll') {
+        if (pathname === '/api/host/task-dispatches/poll') {
           await readJsonBody(req);
           state.taskPolls += 1;
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ items: [], nextCursor: null }));
+          return;
+        }
+        if (pathname === '/api/host/bot-directory') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ epoch: 'e1', seq: 0, bots: [] }));
+          return;
+        }
+        if (pathname === '/api/host/google/status') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ accounts: [] }));
           return;
         }
         await readJsonBody(req);
@@ -660,19 +749,14 @@ async function openHarness(makeSnapshot) {
     throw err;
   }
 
+  const callAction = (installationId, action, botId, requestId) => postLocalJson(`${service.url}/v1/center/action`, controlToken, {
+    installationId, action, request: { requestId, deviceId, botId, input: {} },
+  });
+
   return {
-    deviceId, bot, controlToken, service, state, relay,
-    currentSnapshotTag, currentDeploymentsTag,
-    pushConfigChanged() {
-      for (const stream of state.sseStreams) {
-        if (!stream.destroyed && !stream.writableEnded) stream.write('event: config-changed\ndata: {}\n\n');
-      }
-    },
-    probeCapAction(installationId, requestId) {
-      return postLocalJson(`${service.url}/v1/center/action`, controlToken, {
-        installationId, action: 'probe', request: { requestId, deviceId, botId: bot.botId, input: {} },
-      });
-    },
+    deviceId, bot, hostCtx, controlToken, service, state, relay,
+    currentSnapshotTag, currentDeploymentsTag, pushConfigChanged, callAction,
+    probeCapAction: (installationId, requestId) => callAction(installationId, 'probe', bot.botId, requestId),
     close: () => closeAll(),
   };
 }
@@ -832,6 +916,459 @@ test('host-service assembly: deployments-only change re-reads snapshot without d
     assert.equal(h.service.getStatus().center.state, 'ready');
     assert.equal(h.service.getStatus().center.appliedRevision, 2);
     assert.equal(h.service.getStatus().center.error, null);
+  } finally {
+    await h.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 5. 普通能力部署隔离、冷启动交错收敛、同版本不同内容选包与强制升级取消恢复
+// ---------------------------------------------------------------------------
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
+async function makeSkillArchive(workDir, { name, body, tag }) {
+  const stage = path.join(workDir, `skill-${name}-${tag}`);
+  fs.mkdirSync(stage, { recursive: true });
+  fs.writeFileSync(path.join(stage, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name} ${tag}\n---\n${body}\n`);
+  const archive = path.join(workDir, `skill-${name}-${tag}.tgz`);
+  await tar.create({ cwd: stage, file: archive, gzip: true, portable: true }, fs.readdirSync(stage));
+  const bytes = fs.readFileSync(archive);
+  return { bytes, digest: digest(bytes), artifactRef: createHash('sha256').update(bytes).digest('hex'), manifest: { skills: ['.'] } };
+}
+
+async function makePluginArchive(workDir, { packageId, pkgName, version, variant, tag }) {
+  const stage = path.join(workDir, `plugin-${pkgName}-${version}-${tag}`);
+  fs.mkdirSync(stage, { recursive: true });
+  const manifest = {
+    manifestVersion: 1, id: packageId, version, kind: 'plugin', displayName: pkgName,
+    hostApi: '^1.0.0', durableApi: '1.4.0', components: { host: { entry: 'entry.js' } },
+    platforms: ['windows', 'linux', 'darwin', 'android'], configSchema: 'config.schema.json',
+    stateVersion: 1, contributions: ['context', 'actions'],
+    actions: [{ id: 'ping', title: 'Ping', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }],
+  };
+  fs.writeFileSync(path.join(stage, 'package.json'), JSON.stringify({ name: pkgName, version, type: 'module' }));
+  fs.writeFileSync(path.join(stage, 'capability.json'), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(stage, 'config.schema.json'), JSON.stringify({ type: 'object', properties: {}, additionalProperties: false }));
+  fs.writeFileSync(path.join(stage, 'entry.js'), [
+    'export async function createPlugin({ packageRoot, version }) {',
+    '  let bindingSeq = 0;',
+    '  return {',
+    '    async forBot() {',
+    '      const bindingNumber = ++bindingSeq;',
+    '      let active = false, closed = false, beforeRequestCount = 0;',
+    "      const assertLive = () => { if (!active || closed) throw Object.assign(new Error('plugin binding closed'), { code: 'EXTENSION_DISABLED' }); };",
+    '      return {',
+    '        durableContributions: {},',
+    '        requestContributions: { async beforeRequest() { assertLive(); beforeRequestCount += 1; return {}; } },',
+    '        actions: { ping: { inputSchema: { type: "object", properties: {}, additionalProperties: false },',
+    `          async execute() { assertLive(); return { ok: true, variant: ${JSON.stringify(variant)}, version, packageRoot, bindingNumber, beforeRequestCount }; } } },`,
+    '        async prepare() {},',
+    "        async activate() { if (closed) throw Object.assign(new Error('cannot reactivate closed binding'), { code: 'INVALID_STATE' }); active = true; },",
+    '        async quiesce() { active = false; closed = true; },',
+    '        async close() { active = false; closed = true; },',
+    '      };',
+    '    },',
+    '    async close() {},',
+    '  };',
+    '}',
+  ].join('\n'));
+  const archive = path.join(workDir, `plugin-${pkgName}-${version}-${tag}.tgz`);
+  await tar.create({ cwd: stage, file: archive, gzip: true, portable: true }, fs.readdirSync(stage));
+  const bytes = fs.readFileSync(archive);
+  return { bytes, digest: digest(bytes), artifactRef: createHash('sha256').update(bytes).digest('hex'), manifest };
+}
+
+function makePlan({ deviceId, installationId, packageId, kind, targetVersion, planId, desiredRevision, action = 'install', artifact = null, target = 'host' }) {
+  return {
+    protocol: 1, target, deviceId, operationId: `op-${planId}`, installationId, packageId, kind, targetVersion,
+    manifest: artifact?.manifest ?? {}, artifactRef: artifact?.artifactRef ?? null, digest: artifact?.digest ?? null,
+    resolved: null, integrity: null, lockfile: null, action, planId, desiredRevision,
+  };
+}
+
+function makeCap(installationId, { kind = 'plugin', target = 'host', version = '1.0.0', enabled = true, authorized = enabled, revision = 1 } = {}) {
+  return { installationId, kind, target, targetVersion: version, enabled, authorized, revision, effectiveConfig: {}, credentialRefs: [], credentialRevisions: {} };
+}
+
+function registerFixtureProvider(handler) {
+  const api = `deploy-iso-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const stream = (model, request, options) => {
+    const events = createAssistantMessageEventStream();
+    const usage = { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    let finished = false;
+    const finish = (content, reason, errorMessage) => {
+      if (finished) return;
+      finished = true;
+      const message = { role: 'assistant', content, api: model.api, provider: model.provider, model: model.id, usage, stopReason: reason, timestamp: Date.now(), ...(errorMessage ? { errorMessage } : {}) };
+      events.push(reason === 'error' || reason === 'aborted' ? { type: 'error', reason, error: message } : { type: 'done', reason, message });
+      events.end(message);
+    };
+    const abort = () => finish([], 'aborted', 'aborted');
+    queueMicrotask(async () => {
+      if (options?.signal?.aborted) { abort(); return; }
+      options?.signal?.addEventListener('abort', abort, { once: true });
+      try {
+        const content = await handler(request);
+        if (options?.signal?.aborted) abort();
+        else finish(content, 'stop');
+      } catch (err) {
+        finish([], 'error', err?.message ?? 'error');
+      } finally { options?.signal?.removeEventListener('abort', abort); }
+    });
+    return events;
+  };
+  registerApiProvider({ api, stream, streamSimple: stream }, api);
+  return api;
+}
+
+test('managed-install: host mode digest selection without waiting-idle vs center MCP withActivation pruning', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'el-mi-mode-'));
+  const workDir = path.join(root, 'archives');
+  fs.mkdirSync(workDir, { recursive: true });
+  const skillA = await makeSkillArchive(workDir, { name: 'demo-skill', body: 'VARIANT_A', tag: 'a' });
+  const skillB = await makeSkillArchive(workDir, { name: 'demo-skill', body: 'VARIANT_B', tag: 'b' });
+  assert.notEqual(skillA.digest, skillB.digest);
+
+  const hostReceipts = [];
+  const hostInstaller = openManagedInstaller({
+    dataRoot: path.join(root, 'host'), npmPath: null,
+    fetchArtifact: async (ref) => (ref === skillA.artifactRef ? skillA.bytes : skillB.bytes),
+    report: async (r) => { hostReceipts.push(r); },
+  });
+  let allowCenter = false;
+  const centerReceipts = [];
+  const centerInstaller = openManagedInstaller({
+    dataRoot: path.join(root, 'center'), npmPath: null,
+    fetchArtifact: async () => Buffer.alloc(0),
+    report: async (r) => { centerReceipts.push(r); },
+    withActivation: async (_id, publish) => { if (!allowCenter) return false; await publish(); return true; },
+  });
+
+  try {
+    // Host 模式（无 withActivation）：同版本不同 digest 精确选包、不进 waiting-idle、不删旧目录（保留给在途/恢复）
+    assert.equal((await hostInstaller.apply(makePlan({ deviceId: 'dev-1', installationId: 'inst-skill', packageId: 'pkg-skill', kind: 'skill', targetVersion: '1.0.0', planId: 'plan-a', desiredRevision: 1, artifact: skillA }))).phase, 'applied');
+    const dirA = (await hostInstaller.getInstalled('inst-skill')).packageRoot;
+    assert.equal((await hostInstaller.apply(makePlan({ deviceId: 'dev-1', installationId: 'inst-skill', packageId: 'pkg-skill', kind: 'skill', targetVersion: '1.0.0', planId: 'plan-b', desiredRevision: 2, action: 'update', artifact: skillB }))).phase, 'applied');
+    const dirB = (await hostInstaller.getInstalled('inst-skill')).packageRoot;
+    assert.notEqual(dirB, dirA);
+    assert.equal(fs.existsSync(dirA), true);
+    assert.equal((await hostInstaller.getInstalled('inst-skill', { version: '1.0.0' })).packageRoot, dirB);
+    assert.equal((await hostInstaller.getInstalled('inst-skill', { version: '1.0.0', digest: skillA.digest })).packageRoot, dirA);
+    assert.equal((await hostInstaller.getInstalled('inst-skill', { version: '1.0.0', digest: skillB.digest })).packageRoot, dirB);
+
+    const rUnusedDisable = await hostInstaller.apply(makePlan({ deviceId: 'dev-1', installationId: 'inst-unused', packageId: 'pkg-u', kind: 'skill', targetVersion: '1.0.0', planId: 'plan-u-dis', desiredRevision: 1, action: 'disable' }));
+    assert.equal(rUnusedDisable.phase, 'applied');
+    assert.equal(rUnusedDisable.health, 'disabled');
+    assert.equal((await hostInstaller.apply(makePlan({ deviceId: 'dev-1', installationId: 'inst-skill', packageId: 'pkg-skill', kind: 'skill', targetVersion: '1.0.0', planId: 'plan-un', desiredRevision: 3, action: 'uninstall' }))).phase, 'removed');
+    assert.equal(hostReceipts.some((r) => r.phase === 'waiting-idle'), false);
+    assert.equal(await hostInstaller.getInstalled('inst-skill'), null);
+    assert.equal((await hostInstaller.getInstalled('inst-skill', { version: '1.0.0', digest: skillA.digest }))?.packageRoot, dirA);
+
+    // Center 自托管 MCP 模式：保留 withActivation 互斥与发布内旧目录清理
+    const mcpV1 = makePlan({ deviceId: null, target: 'center', installationId: 'inst-mcp', packageId: 'mcp-demo', kind: 'mcp', targetVersion: '1.0.0', planId: 'plan-m1', desiredRevision: 1, artifact: { artifactRef: null, digest: digest(Buffer.from('v1')), manifest: { actions: [] } } });
+    assert.equal((await centerInstaller.apply(mcpV1)).phase, 'waiting-idle');
+    allowCenter = true;
+    assert.equal((await centerInstaller.apply(mcpV1)).phase, 'applied');
+    const mcpDir1 = (await centerInstaller.getInstalled('inst-mcp')).packageRoot;
+    assert.equal((await centerInstaller.apply(makePlan({ deviceId: null, target: 'center', installationId: 'inst-mcp', packageId: 'mcp-demo', kind: 'mcp', targetVersion: '2.0.0', planId: 'plan-m2', desiredRevision: 2, action: 'update', artifact: { artifactRef: null, digest: digest(Buffer.from('v2')), manifest: { actions: [] } } }))).phase, 'applied');
+    assert.equal(fs.existsSync(mcpDir1), false);
+    allowCenter = false;
+    assert.equal((await centerInstaller.apply(makePlan({ deviceId: null, target: 'center', installationId: 'inst-mcp', packageId: 'mcp-demo', kind: 'mcp', targetVersion: '2.0.0', planId: 'plan-m3', desiredRevision: 3, action: 'disable' }))).phase, 'waiting-idle');
+    assert.ok(centerReceipts.some((r) => r.phase === 'activating'));
+  } finally {
+    await hostInstaller.close();
+    await centerInstaller.close();
+    removeDirSafe(root);
+  }
+});
+
+test('host-service cold start: expired-bot sync coalesces SSE, converges unused-skill disable and revocation before ready, and fails cleanly on disconnect', async () => {
+  let snapshotHitsBeforeSyncDone = 0;
+  let botsSyncDone = false;
+  const statesDuringReceipts = [];
+  let getServiceRef = () => null;
+
+  const h = await openHarness(null, {
+    setupHost({ host, dataRoot }) {
+      const botB = host.listBots()[0] ?? host.createBot({ requestId: 'req-bot-b', role: 'BotB', cwd: dataRoot, makePrimary: true });
+      const expiredBot = host.createBot({ requestId: 'req-exp', role: 'Expired', cwd: dataRoot });
+      host.archiveBot({ botId: expiredBot.botId });
+      return {
+        bot: botB, expiredBot,
+        afterHostClose({ dataRoot: hostRoot }) {
+          const db = new DatabaseSync(path.join(hostRoot, 'host.sqlite'));
+          try { db.prepare('UPDATE bots SET archived_at = ? WHERE bot_id = ?').run('2020-01-01T00:00:00.000Z', expiredBot.botId); }
+          finally { db.close(); }
+        },
+      };
+    },
+    async initState({ deviceId, bot, linkUrl, root, state, pushConfigChanged, getService }) {
+      getServiceRef = getService;
+      const memPlugin = await makePluginArchive(root, { packageId: 'e-launcher.test-mem', pkgName: 'test-mem', version: '1.0.0', variant: 'MEM_V1', tag: 'v1' });
+      state.artifacts.set(memPlugin.artifactRef, memPlugin.bytes);
+      const memPlan = makePlan({ deviceId, installationId: 'cap-memory', packageId: 'e-launcher.test-mem', kind: 'plugin', targetVersion: '1.0.0', planId: 'plan-mem-1', desiredRevision: 1, artifact: memPlugin });
+      const memCap = makeCap('cap-memory');
+      state.deployments = [memPlan];
+      state.snapshot = {
+        protocol: 1, deviceId, revision: 1, linkUrl, providers: [], models: {},
+        bots: [{ botId: bot.botId, cwd: bot.cwd, model: {}, capabilities: [memCap, makeCap('cap-mcp-revoke', { kind: 'mcp', target: 'center', enabled: true })] }],
+        credentials: {},
+      };
+      // 冷启动过期 Bot 清理触发 onBotsSync 时，中心同时下发无关 Skill disable、撤销 cap-mcp-revoke 并推送 SSE。
+      state.onBotsSync = async () => {
+        state.deployments = [
+          memPlan,
+          makePlan({ deviceId, installationId: 'cap-unused-skill', packageId: 'skill-arch', kind: 'skill', targetVersion: '0.0.0-h1', planId: 'plan-unused-dis', desiredRevision: 1, action: 'disable' }),
+        ];
+        state.snapshot = {
+          ...state.snapshot, revision: 2,
+          bots: [{ botId: bot.botId, cwd: bot.cwd, model: {}, capabilities: [memCap, makeCap('cap-mcp-revoke', { kind: 'mcp', target: 'center', enabled: false, revision: 2 })] }],
+        };
+        pushConfigChanged();
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        snapshotHitsBeforeSyncDone = state.requests.filter((r) => r.url === '/api/host/snapshot').length;
+        botsSyncDone = true;
+      };
+      state.onDeploymentReceipt = () => { const svc = getServiceRef(); if (svc) statesDuringReceipts.push(svc.getStatus().center.state); };
+    },
+  });
+
+  try {
+    assert.equal(botsSyncDone, true);
+    assert.equal(snapshotHitsBeforeSyncDone, 0);
+    assert.ok(h.state.botsSyncPayloads.length >= 1);
+    assert.equal(h.state.botsSyncPayloads[0].bots.some((b) => b.botId === h.hostCtx.expiredBot.botId), false);
+    assert.equal(h.service.getStatus().center.state, 'ready');
+    assert.equal(h.service.getStatus().center.appliedRevision, 2);
+
+    const unusedReceipts = h.state.deploymentReceipts.filter((r) => r.installationId === 'cap-unused-skill');
+    assert.ok(unusedReceipts.some((r) => r.phase === 'applied' && r.health === 'disabled'));
+    assert.equal(unusedReceipts.some((r) => r.phase === 'waiting-idle'), false);
+
+    // 冷启动中途撤权已在放行前收敛；Bot B 插件保持活跃
+    const revoked = await h.probeCapAction('cap-mcp-revoke', 'req-boot-rev');
+    assert.equal(revoked.status, 409);
+    assert.equal(revoked.json.error.code, 'EXTENSION_DISABLED');
+    const ping1 = await h.callAction('cap-memory', 'ping', h.bot.botId, 'req-ping-1');
+    assert.equal(ping1.status, 200);
+    assert.equal(ping1.json.result.bindingNumber, 1);
+
+    // 运行态再停用另一个无关 Skill：不设离线、不 waiting-idle、不重建 Bot B 插件
+    statesDuringReceipts.length = 0;
+    h.state.deployments = [...h.state.deployments, makePlan({ deviceId: h.deviceId, installationId: 'cap-unused-2', packageId: 'skill-u2', kind: 'skill', targetVersion: '0.0.0-h2', planId: 'plan-u2-dis', desiredRevision: 1, action: 'disable' })];
+    h.pushConfigChanged();
+    await waitFor(() => h.state.deploymentReceipts.some((r) => r.installationId === 'cap-unused-2' && r.phase === 'applied' && r.health === 'disabled'), { label: 'second unused disable' });
+    assert.equal(h.state.deploymentReceipts.some((r) => r.installationId === 'cap-unused-2' && r.phase === 'waiting-idle'), false);
+    assert.ok(statesDuringReceipts.length >= 1 && statesDuringReceipts.every((s) => s === 'ready'));
+    assert.equal((await h.callAction('cap-memory', 'ping', h.bot.botId, 'req-ping-2')).json.result.bindingNumber, 1);
+  } finally {
+    await h.close();
+  }
+
+  // 冷启动中途断线：干净失败为 CENTER_OFFLINE 且不发起并发 snapshot 刷新
+  let snapshotHitsOnDisconnect = 0;
+  await assert.rejects(() => openHarness(({ deviceId, bot, linkUrl }) => ({
+    protocol: 1, deviceId, revision: 1, linkUrl, providers: [], models: {},
+    bots: [{ botId: bot.botId, cwd: bot.cwd, model: {}, capabilities: [] }], credentials: {},
+  }), {
+    initState({ state }) {
+      state.onDeployments = async () => {
+        for (const stream of state.sseStreams) { try { stream.destroy(); } catch {} }
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        snapshotHitsOnDisconnect = state.requests.filter((r) => r.url === '/api/host/snapshot').length;
+        return false;
+      };
+    },
+  }), (err) => err?.code === 'CENTER_OFFLINE');
+  assert.equal(snapshotHitsOnDisconnect, 0);
+});
+
+test('host-service isolation: Bot A skill deploy/disable keeps Bot B in-flight turn and plugin alive', async () => {
+  const turnStarted = deferred();
+  const releaseTurn = deferred();
+  const api = registerFixtureProvider(async () => {
+    turnStarted.resolve();
+    await releaseTurn.promise;
+    return [{ type: 'text', text: 'bot-b-reply-ok' }];
+  });
+
+  const h = await openHarness(null, {
+    setupHost({ host, dataRoot }) {
+      const botA = host.listBots()[0] ?? host.createBot({ requestId: 'req-a', role: 'BotA', cwd: dataRoot, makePrimary: true });
+      const botB = host.createBot({ requestId: 'req-b', role: 'BotB', cwd: dataRoot });
+      return { bot: botA, botA, botB };
+    },
+    async initState({ deviceId, hostCtx, linkUrl, root, state }) {
+      const memPlugin = await makePluginArchive(root, { packageId: 'e-launcher.test-iso', pkgName: 'test-iso', version: '1.0.0', variant: 'MEM_ISO', tag: 'iso' });
+      const skillA = await makeSkillArchive(root, { name: 'bot-a-skill', body: 'SKILL_A', tag: 'a' });
+      state.artifacts.set(memPlugin.artifactRef, memPlugin.bytes);
+      state.artifacts.set(skillA.artifactRef, skillA.bytes);
+      hostCtx.memPlan = makePlan({ deviceId, installationId: 'cap-mem-b', packageId: 'e-launcher.test-iso', kind: 'plugin', targetVersion: '1.0.0', planId: 'plan-mem-b', desiredRevision: 1, artifact: memPlugin });
+      hostCtx.skillA = skillA;
+      state.deployments = [hostCtx.memPlan];
+      state.snapshot = {
+        protocol: 1, deviceId, revision: 1, linkUrl,
+        providers: [{ id: 'fixture-provider', name: 'Fixture', api, baseUrl: 'http://127.0.0.1:9', enabled: true, credentialRef: null }],
+        models: { 'fixture-provider': [{ id: 'fixture-model', name: 'Fixture', api, contextWindow: 128000, maxTokens: 4096, input: ['text'], reasoning: false, enabled: true, revision: 1 }] },
+        bots: [
+          { botId: hostCtx.botA.botId, cwd: hostCtx.botA.cwd, model: { modelRef: 'fixture-provider/fixture-model', thinkingLevel: 'off' }, capabilities: [] },
+          { botId: hostCtx.botB.botId, cwd: hostCtx.botB.cwd, model: { modelRef: 'fixture-provider/fixture-model', thinkingLevel: 'off' }, capabilities: [makeCap('cap-mem-b')] },
+        ],
+        credentials: {},
+      };
+    },
+  });
+
+  const client = createControlClient({ url: h.service.url, token: h.controlToken });
+  try {
+    await client.submit(h.hostCtx.botB.botId, { requestId: 'req-turn-b-1', text: 'hello while A deploys' });
+    await turnStarted.promise;
+
+    // Bot B 在途期间给 Bot A 安装并启用 Skill，随后再停用：不阻塞、不设离线、不破坏 Bot B 插件
+    h.state.deployments = [h.hostCtx.memPlan, makePlan({ deviceId: h.deviceId, installationId: 'cap-skill-a', packageId: 'skill-a', kind: 'skill', targetVersion: '0.0.0-h3', planId: 'plan-sa-in', desiredRevision: 1, artifact: h.hostCtx.skillA })];
+    h.state.snapshot = { ...h.state.snapshot, revision: 2, bots: [{ ...h.state.snapshot.bots[0], capabilities: [makeCap('cap-skill-a', { kind: 'skill', version: '0.0.0-h3' })] }, h.state.snapshot.bots[1]] };
+    h.pushConfigChanged();
+    await waitFor(() => h.state.deploymentReceipts.some((r) => r.planId === 'plan-sa-in' && r.phase === 'applied'), { label: 'Bot A skill install while Bot B busy' });
+    assert.equal(h.state.deploymentReceipts.some((r) => r.installationId === 'cap-skill-a' && r.phase === 'waiting-idle'), false);
+    assert.equal(h.service.getStatus().center.state, 'ready');
+    const pingMid = await h.callAction('cap-mem-b', 'ping', h.hostCtx.botB.botId, 'req-ping-mid');
+    assert.equal(pingMid.status, 200);
+    assert.equal(pingMid.json.result.bindingNumber, 1);
+    assert.equal(pingMid.json.result.beforeRequestCount, 1);
+
+    h.state.deployments = [h.hostCtx.memPlan, makePlan({ deviceId: h.deviceId, installationId: 'cap-skill-a', packageId: 'skill-a', kind: 'skill', targetVersion: '0.0.0-h3', planId: 'plan-sa-dis', desiredRevision: 2, action: 'disable', artifact: h.hostCtx.skillA })];
+    h.state.snapshot = { ...h.state.snapshot, revision: 3, bots: [{ ...h.state.snapshot.bots[0], capabilities: [makeCap('cap-skill-a', { kind: 'skill', version: '0.0.0-h3', enabled: false, revision: 2 })] }, h.state.snapshot.bots[1]] };
+    h.pushConfigChanged();
+    await waitFor(() => h.state.deploymentReceipts.some((r) => r.planId === 'plan-sa-dis' && r.phase === 'applied'), { label: 'Bot A skill disable while Bot B busy' });
+    assert.equal(h.service.getStatus().center.state, 'ready');
+    assert.equal((await h.callAction('cap-mem-b', 'ping', h.hostCtx.botB.botId, 'req-ping-after')).json.result.bindingNumber, 1);
+
+    releaseTurn.resolve();
+    const done = await waitFor(async () => {
+      try {
+        const sub = await client.getSubmission(h.hostCtx.botB.botId, 'req-turn-b-1');
+        return sub.status === 'done' ? sub : null;
+      } catch (err) {
+        if (err?.code === 'SUBMISSION_NOT_FOUND') return null;
+        throw err;
+      }
+    }, { label: 'Bot B turn done' });
+    assert.equal(done.status, 'done');
+  } finally {
+    releaseTurn.resolve();
+    await h.close();
+  }
+});
+
+test('host-service lifecycle: same-version different-digest update and cancelUpdate after prepare(stopActive:true) enforce revocation and restore plugin', async () => {
+  const h = await openHarness(null, {
+    async initState({ deviceId, bot, hostCtx, linkUrl, root, state }) {
+      const variantA = await makePluginArchive(root, { packageId: 'e-launcher.samever', pkgName: 'samever', version: '1.0.0', variant: 'VARIANT_A', tag: 'a' });
+      const variantB = await makePluginArchive(root, { packageId: 'e-launcher.samever', pkgName: 'samever', version: '1.0.0', variant: 'VARIANT_B', tag: 'b' });
+      assert.notEqual(variantA.digest, variantB.digest);
+      state.artifacts.set(variantA.artifactRef, variantA.bytes);
+      state.artifacts.set(variantB.artifactRef, variantB.bytes);
+      hostCtx.variantB = variantB;
+      state.deployments = [makePlan({ deviceId, installationId: 'cap-samever', packageId: 'e-launcher.samever', kind: 'plugin', targetVersion: '1.0.0', planId: 'plan-sv-a', desiredRevision: 1, artifact: variantA })];
+      state.snapshot = {
+        protocol: 1, deviceId, revision: 1, linkUrl, providers: [], models: {},
+        bots: [{ botId: bot.botId, cwd: bot.cwd, model: {}, capabilities: [makeCap('cap-samever'), makeCap('cap-mcp-upd', { kind: 'mcp', target: 'center', enabled: true })] }],
+        credentials: {},
+      };
+    },
+  });
+
+  try {
+    const pingA = await h.callAction('cap-samever', 'ping', h.bot.botId, 'req-sv-a');
+    assert.equal(pingA.status, 200);
+    assert.equal(pingA.json.result.variant, 'VARIANT_A');
+    const rootA = pingA.json.result.packageRoot;
+    assert.equal((await h.probeCapAction('cap-mcp-upd', 'req-mcp-before')).json.error.code, 'NOT_FOUND');
+
+    // 同版本 1.0.0 不同 digest 更新：重绑到新目录并保留旧目录（防误删在途/恢复包）
+    h.state.deployments = [makePlan({ deviceId: h.deviceId, installationId: 'cap-samever', packageId: 'e-launcher.samever', kind: 'plugin', targetVersion: '1.0.0', planId: 'plan-sv-b', desiredRevision: 2, action: 'update', artifact: h.hostCtx.variantB })];
+    h.state.snapshot = { ...h.state.snapshot, revision: 2 };
+    h.pushConfigChanged();
+    const pingB = await waitFor(async () => {
+      if (h.service.getStatus().center.appliedRevision !== 2) return false;
+      const res = await h.callAction('cap-samever', 'ping', h.bot.botId, `req-sv-b-${Date.now()}`);
+      return res.status === 200 && res.json?.result?.variant === 'VARIANT_B' ? res : false;
+    }, { label: 'rebound to VARIANT_B' });
+    const rootB = pingB.json.result.packageRoot;
+    assert.notEqual(rootB, rootA);
+    assert.equal(fs.existsSync(rootA), true);
+    assert.equal(fs.existsSync(rootB), true);
+
+    // 强制升级维护（prepare stopActive:true）：退回 connecting 且维护期并发刷新绝不误报 ready 或提前拉部署；
+    // 取消维护后全靠 HostService 完整刷新收敛撤权并按最新 digest 恢复插件
+    const prep = await postLocalJson(`${h.service.url}/v1/service/update`, h.controlToken, { action: 'prepare', stopActive: true });
+    assert.equal(prep.status, 200);
+    assert.equal(prep.json.maintenance, true);
+    assert.equal(h.service.getStatus().center.state, 'connecting');
+    assert.equal(h.service.getStatus().center.appliedRevision, null);
+    h.state.requests.length = 0;
+    h.state.snapshot = {
+      ...h.state.snapshot, revision: 3,
+      bots: [{ botId: h.bot.botId, cwd: h.bot.cwd, model: {}, capabilities: [makeCap('cap-samever'), makeCap('cap-mcp-upd', { kind: 'mcp', target: 'center', enabled: false, revision: 2 })] }],
+    };
+    h.pushConfigChanged();
+    await waitFor(() => h.state.requests.some((r) => r.url === '/api/host/snapshot'), { label: 'concurrent refresh during maintenance' });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(h.service.getStatus().center.state, 'connecting');
+    assert.equal(h.service.getStatus().center.appliedRevision, null);
+    assert.equal(h.state.requests.some((r) => r.url === '/api/host/deployments'), false);
+
+    const cancel = await postLocalJson(`${h.service.url}/v1/service/update`, h.controlToken, { action: 'cancel' });
+    assert.equal(cancel.status, 200);
+    assert.equal(cancel.json.maintenance, false);
+
+    await waitFor(() => h.service.getStatus().center.state === 'ready' && h.service.getStatus().center.appliedRevision === 3, { label: 'full refresh after cancelUpdate' });
+    const pingRestored = await h.callAction('cap-samever', 'ping', h.bot.botId, 'req-sv-restored');
+    assert.equal(pingRestored.status, 200);
+    assert.equal(pingRestored.json.result.variant, 'VARIANT_B');
+    assert.equal(pingRestored.json.result.packageRoot, rootB);
+    const revokedAfterCancel = await h.probeCapAction('cap-mcp-upd', 'req-mcp-after');
+    assert.equal(revokedAfterCancel.status, 409);
+    assert.equal(revokedAfterCancel.json.error.code, 'EXTENSION_DISABLED');
+
+    // 维护期断线重连仍保持非 ready 直至 cancel；随后普通暂停 prepare(false)->cancel 不残留强停恢复态、保留既有绑定
+    const prep2 = await postLocalJson(`${h.service.url}/v1/service/update`, h.controlToken, { action: 'prepare', stopActive: true });
+    assert.equal(prep2.status, 200);
+    const bootBefore = h.state.bootstrapCount;
+    for (const stream of h.state.sseStreams) { try { stream.destroy(); } catch {} }
+    await waitFor(() => h.state.bootstrapCount > bootBefore, { label: 'reconnect during maintenance' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(h.service.getStatus().center.state, 'connecting');
+    assert.equal(h.service.getStatus().center.appliedRevision, null);
+    const cancel2 = await postLocalJson(`${h.service.url}/v1/service/update`, h.controlToken, { action: 'cancel' });
+    assert.equal(cancel2.status, 200);
+    await waitFor(() => h.service.getStatus().center.state === 'ready' && h.service.getStatus().center.appliedRevision === 3, { label: 'ready after cancel following reconnect' });
+    const bindingAfterReconn = (await h.callAction('cap-samever', 'ping', h.bot.botId, 'req-sv-reconn')).json.result.bindingNumber;
+
+    const softPrep = await postLocalJson(`${h.service.url}/v1/service/update`, h.controlToken, { action: 'prepare', stopActive: false });
+    assert.equal(softPrep.status, 200);
+    assert.equal(h.service.getStatus().center.state, 'ready');
+    h.state.snapshot = { ...h.state.snapshot, revision: 4 };
+    const softCancel = await postLocalJson(`${h.service.url}/v1/service/update`, h.controlToken, { action: 'cancel' });
+    assert.equal(softCancel.status, 200);
+    await waitFor(() => h.service.getStatus().center.state === 'ready' && h.service.getStatus().center.appliedRevision === 4, { label: 'ready after soft cancel' });
+    assert.equal((await h.callAction('cap-samever', 'ping', h.bot.botId, 'req-sv-soft')).json.result.bindingNumber, bindingAfterReconn);
+
+    // 非法 linkUrl 快照先于撤权与部署被拒绝，修复后正常收敛
+    const goodSnapshot = h.state.snapshot;
+    h.state.requests.length = 0;
+    h.state.snapshot = { ...goodSnapshot, revision: 5, linkUrl: 'not-a-valid-url' };
+    h.pushConfigChanged();
+    await waitFor(() => h.service.getStatus().center.error?.code === 'CENTER_APPLY_FAILED', { label: 'invalid linkUrl rejected' });
+    assert.equal(h.state.requests.some((r) => r.url === '/api/host/deployments'), false);
+    h.state.snapshot = { ...goodSnapshot, revision: 6 };
+    h.pushConfigChanged();
+    await waitFor(() => h.service.getStatus().center.state === 'ready' && h.service.getStatus().center.appliedRevision === 6 && h.service.getStatus().center.error === null, { label: 'recovered after valid linkUrl' });
   } finally {
     await h.close();
   }

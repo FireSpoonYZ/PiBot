@@ -353,8 +353,9 @@ export async function openControlServer(options) {
     // 内部即时撤销；不注册 HTTP 路由，不对外暴露。
     revokeCenterCapabilities: (snapshot) => runtime.revokeCenterCapabilities(snapshot),
     setCenterOnline: (online) => runtime.setCenterOnline(online),
-    withCapabilityActivation: (id, publish) => runtime.withCapabilityActivation(id, publish),
-    // 冷启动 pinned-turn 恢复；HostService 在 activation/resume 前调用一次。不注册 HTTP 路由。
+    // 内部更新维护态查询；不注册 HTTP 路由，供 HostService 避免维护期误报 ready。
+    getUpdateState: () => runtime.getUpdateState(),
+    // 冷启动/重连 pinned-turn 恢复；HostService 在 activation/resume 前调用。不注册 HTTP 路由。
     restoreTurns: () => runtime.restoreTurns(),
   };
 }
@@ -968,9 +969,10 @@ async function updateService(host, runtime, params, body, req, res, ctx) {
       || (body.stopActive !== undefined && typeof body.stopActive !== 'boolean')) {
     throw new ControlHttpError(400, 'INVALID_ARGUMENT', 'invalid update operation');
   }
+  const stopActive = body.action === 'prepare' && body.stopActive === true;
   if (body.action === 'prepare') {
     // 维护开始前即作废配置稳定基准，避免 prepareUpdate 排空期间并发核对走 304 快速路径。
-    try { ctx?.onUpdateStateChanged?.('prepare'); } catch { /* 通知失败不影响更新操作 */ }
+    try { ctx?.onUpdateStateChanged?.('prepare', { stopActive }); } catch { /* 通知失败不影响更新操作 */ }
   }
   try {
     writeControlJson(res, 200, await (body.action === 'prepare'
@@ -978,7 +980,7 @@ async function updateService(host, runtime, params, body, req, res, ctx) {
       : runtime.cancelUpdate()));
   } finally {
     // 维护状态可能已改变（即使操作中途失败）：只在进程内通知 HostService 作废配置稳定基准。
-    try { ctx?.onUpdateStateChanged?.(body.action); } catch { /* 通知失败不影响更新操作 */ }
+    try { ctx?.onUpdateStateChanged?.(body.action, { stopActive }); } catch { /* 通知失败不影响更新操作 */ }
   }
 }
 
