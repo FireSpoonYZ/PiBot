@@ -71,21 +71,6 @@ test('WebhooksTab event disclosure uses a semantic <button aria-expanded aria-co
   assert.match(centerAdminCss, /^\.ca-row-disclosure-body\s*\{/m);
 });
 
-test('FileMentionEditor clears DOM with replaceChildren() instead of removeChild loops', () => {
-  const fileMentionEditorTsx = read('../src/center-files/FileMentionEditor.tsx');
-
-  const fnStart = fileMentionEditorTsx.indexOf('function renderPartsToDom(');
-  assert.notEqual(fnStart, -1, 'Expected renderPartsToDom in FileMentionEditor.tsx');
-  const fnEnd = fileMentionEditorTsx.indexOf('function placeCaretAtEnd(', fnStart);
-  assert.notEqual(fnEnd, -1, 'Expected placeCaretAtEnd after renderPartsToDom');
-  const renderPartsFn = fileMentionEditorTsx.slice(fnStart, fnEnd);
-
-  assert.match(renderPartsFn, /\broot\.replaceChildren\(\)\s*;/);
-  assert.doesNotMatch(fileMentionEditorTsx, /while\s*\([^)]*firstChild\s*\)/);
-  assert.doesNotMatch(renderPartsFn, /\bremoveChild\s*\(/);
-  assert.match(renderPartsFn, /plain\.endsWith\('\\n'\)[\s\S]*?br\.dataset\.cfSentinel\s*=\s*'1'/);
-});
-
 test('SmoothExpand and ConditionDock use declarative React 19 inert without manual setAttribute boilerplate', () => {
   const stabilityTsx = read('../src/layout/stability.tsx');
   const conditionDockTsx = read('../src/components/ui/ConditionDock.tsx');

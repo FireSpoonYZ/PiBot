@@ -1607,20 +1607,25 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
 
   const handleEditorPaste = useCallback(
     (e: React.ClipboardEvent<HTMLDivElement>) => {
-      if (disabled || isEditingTurn || !onAddPastedText) return;
+      if (disabled) return;
       const dt = e.clipboardData;
-      if (!dt) return;
-      const hasImageItem =
-        Array.from(dt.files ?? []).some((f) => f.type.startsWith('image/')) ||
-        Array.from(dt.items ?? []).some((it) => it.kind === 'file' && it.type.startsWith('image/'));
-      if (hasImageItem) return;
+      const decision = decideImagePasteAction(dt, {
+        isDesktopLinux: isDesktopLinuxPlatform(),
+        hasNativeClipboard: hasNativeClipboardImage,
+      });
+      if (decision.useNativeClipboardFallback || decision.files.length) {
+        if (decision.preventDefault || decision.useNativeClipboardFallback) e.preventDefault();
+        onPickImage?.(decision.useNativeClipboardFallback ? 'clipboard' : decision.files);
+        return;
+      }
+      if (isEditingTurn || !onAddPastedText) return;
       const plain = dt.getData('text/plain');
       if (!plain || !shouldConvertPasteToTextPill(plain)) return;
       e.preventDefault();
       e.stopPropagation();
       onAddPastedText(plain);
     },
-    [disabled, isEditingTurn, onAddPastedText],
+    [disabled, hasNativeClipboardImage, isEditingTurn, onAddPastedText, onPickImage],
   );
 
   function onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
@@ -1942,19 +1947,7 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
             ))}
           </div>
         ) : null}
-        <div
-          className="composer-row"
-          onPaste={(e) => {
-            if (e.defaultPrevented) return;
-            const decision = decideImagePasteAction(e.clipboardData, {
-              isDesktopLinux: isDesktopLinuxPlatform(),
-              hasNativeClipboard: hasNativeClipboardImage,
-            });
-            if (decision.useNativeClipboardFallback) {
-              onPickImage?.('clipboard');
-            }
-          }}
-        >
+        <div className="composer-row">
           <PopoverMenu
             align="start"
             side="top"
@@ -1997,7 +1990,6 @@ function Composer({ editorRef, text, bodyParts, onChangeBodyParts, filesTranspor
             onPickUpload={filesTransport?.pickAndUpload && onPickCenterFiles ? onPickCenterFiles : undefined}
             onUploadFiles={filesTransport?.uploadFiles && onUploadCenterFiles ? onUploadCenterFiles : undefined}
             onClickFile={onClickEditorFile}
-            onPasteImages={onPickImage}
           />
           {isStopping ? (
             <button

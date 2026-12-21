@@ -26,6 +26,7 @@
   overflow-wrap: anywhere;
   caret-color: var(--signal-primary);
 }
+.cf-editor-input > p { margin: 0; }
 .cf-editor-input[contenteditable="true"] { -webkit-user-modify: read-write; }
 .cf-editor-input[aria-disabled="true"] { opacity: .55; cursor: not-allowed; pointer-events: none; }
 .cf-editor-input[data-empty="true"]::before {
