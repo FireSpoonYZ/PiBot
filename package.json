@@ -1,7 +1,7 @@
 {
   "name": "pibot",
   "private": true,
-  "version": "0.0.55-dev.6",
+  "version": "0.0.55-dev.7",
   "type": "module",
   "scripts": {
     "pretest": "node host-core/build-shower-qos.js",
