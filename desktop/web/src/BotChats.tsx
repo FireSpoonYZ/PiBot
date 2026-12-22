@@ -3386,21 +3386,6 @@ export function PrimaryChatPane({
     if (lastSendRecordId) setSendNotice(null);
   }
 
-  function onChangeText(v: string) {
-    if (activeEditing) {
-      setEditingTurn((cur) =>
-        cur && cur.sess === sess && cur.botId === bot.botId
-          ? { ...cur, text: v, bodyParts: v ? [{ type: 'text', text: v }] : [] }
-          : cur,
-      );
-      if (sendError) setSendError(null);
-      return;
-    }
-    composer.editText(v);
-    if (sendError) setSendError(null);
-    if (lastSendRecordId) setSendNotice(null);
-  }
-
   function addFile(ref: { name: string; path: string; size: number }) {
     if (activeEditing) return;
     composer.addFile(ref);
@@ -5319,7 +5304,6 @@ export function PrimaryChatPane({
     onOpenTask,
     inspectorTab,
   ]);
-  const example = t('帮我梳理今天的待办事项。', 'Help me organize today’s tasks.');
   const modelSummary = formatBotModelSummary(bot as DesktopBotDirectoryEntry, { connectedToCenter, t });
   const canCenterFilesUpload = Boolean(
     filesTransport &&
@@ -5536,7 +5520,6 @@ export function PrimaryChatPane({
         isUploading={isUploading}
         transientEvent={transientEvent}
         avatarKey={botAvatarKey(bot)}
-        devicePlatform={devicePlatform}
         search={chatSearch}
         findOpen={searchOpen}
         onSearchChange={setChatSearch}
@@ -5587,14 +5570,6 @@ export function PrimaryChatPane({
           !isArchived && onRunTaskAction
             ? (taskId, answer) => respondToTaskPrompt(taskId, { kind: 'answer_prompt', answer })
             : undefined
-        }
-        emptyActions={
-          !isArchived && online && !composer.text && <button
-            type="button"
-            className="secondary-button"
-            disabled={disabled || !composer.key}
-            onClick={() => { onChangeText(example); composerRef.current?.focus(); }}
-          >{example}</button>
         }
       />
 

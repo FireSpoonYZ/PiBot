@@ -53,7 +53,6 @@ import { isWebhookAttribution, MessageAttribution } from '../MessageAttribution'
 import { Markdown } from '../Markdown';
 import {
   GrokBotAvatar,
-  GrokBotEmptyHero,
   GrokBotFailureRow,
   GrokBotWorkingSlot,
   resolveBotAvatarPreset,
@@ -1334,11 +1333,10 @@ export function ChatScreen({
 
   const submissionPending = sendingReceipt || (submissionInCurrentEpoch &&
     (chatReceipt?.status === 'queued' || chatReceipt?.status === 'placed'));
-  const showHistoryStart = visible && visibleTurns.length === 0 && !displayGeneratingText &&
+  const showHistoryLoading = visible && chatHistoryLoading && visibleTurns.length === 0 && !displayGeneratingText &&
     activeChatScope && botPanelConnected && !chatLoadMessage &&
     !isBotBusy && !submissionPending && !isUploading && !isLocalVoiceActive &&
-    !awaitingResponse && !awaitingSecurityApproval && !slotFailure && !workingSlotNotice &&
-    (chatHistoryLoading || (!latestTurn && !chatSearchActive));
+    !awaitingResponse && !awaitingSecurityApproval && !slotFailure && !workingSlotNotice;
 
   const latestTurnToolCount = useMemo(
     () => countAssistantToolCalls(
@@ -1982,26 +1980,9 @@ export function ChatScreen({
         ref={chatScrollRef}
         onScroll={onMessagesScroll}
       >
-        {showHistoryStart ? (
+        {showHistoryLoading ? (
           <div className="bot-chat-empty-overlay">
-            <ChatHistoryStart key={activeChatScope} loading={chatHistoryLoading}>
-              <div className="bot-chat-empty">
-                <GrokBotEmptyHero
-                  botKey={activeBot.key}
-                  roleName={activeBot.role}
-                  preset={activeBotPreset}
-                  isPrimary={activeBot.isPrimary}
-                  starBadge={activeBot.isPrimary}
-                  platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
-                  size={76}
-                />
-                <h2>{activeBot.role}</h2>
-                <p>
-                  {activeBot.description ||
-                    t('点顶部名称查看资料和设置。', 'Tap the name above for profile and settings.')}
-                </p>
-              </div>
-            </ChatHistoryStart>
+            <ChatHistoryStart key={activeChatScope} loading={chatHistoryLoading} />
           </div>
         ) : showLoadFailure ? (
           <div className="bot-chat-empty-overlay">

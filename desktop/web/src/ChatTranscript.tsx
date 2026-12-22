@@ -71,7 +71,6 @@ import {
   useViewportInsetEffect,
 } from '../../../web/src/components/ui/Overlay';
 import {
-  GrokBotEmptyHero,
   GrokBotFailureRow,
   GrokBotWorkingSlot,
   resolveBotAvatarPreset,
@@ -135,8 +134,6 @@ export interface ChatTranscriptProps {
   /** 与 BotChats 持久化头像键一致（local:local:botId / remote:profileId:deviceId:botId）；
    *  缺省回退 deviceId:botId，仅供无持久化上下文的预览使用。 */
   avatarKey?: string;
-  /** 目录侧设备平台徽标；BotRecord 无此字段，由 BotChats 从 devices 目录传入。 */
-  devicePlatform?: string;
   /** 会话内搜索关键字；高亮匹配项并保留完整上下文。 */
   search: string;
   /** 是否打开上下文保留式会话内查找条。 */
@@ -172,7 +169,6 @@ export interface ChatTranscriptProps {
   onLoadMore?: () => void;
   onRetry?: () => void;
   onOpenLearnedSkills?: () => void;
-  emptyActions?: ReactNode;
   knownBots?: readonly KnownBotSummary[];
   /** 仅空闲且在线未归档时允许编辑历史消息；忙碌时严格禁止。 */
   canEditTurns?: boolean;
@@ -376,7 +372,6 @@ export function ChatTranscript({
   isUploading = false,
   transientEvent = null,
   avatarKey,
-  devicePlatform,
   search,
   findOpen = false,
   onSearchChange,
@@ -403,7 +398,6 @@ export function ChatTranscript({
   onLoadMore,
   onRetry,
   onOpenLearnedSkills,
-  emptyActions,
   knownBots,
   canEditTurns = false,
   editingEntryId = null,
@@ -973,7 +967,6 @@ export function ChatTranscript({
   }, [googleContext, bot.botId]);
 
   const avatarPreset = (webChat && bot.avatar) || resolveBotAvatarPreset(botKey, bot.role, bot.isPrimary);
-  const platformBadge = devicePlatform || 'host';
   const editingTargetIdx =
     typeof editingEntryId === 'number'
       ? visibleTurns.findIndex((item) => item.role === 'user' && item.entryId === editingEntryId)
@@ -1192,10 +1185,10 @@ export function ChatTranscript({
     );
   };
 
-  const showHistoryStart = visibleTurns.length === 0 && !displayGeneratingText &&
+  const showHistoryLoading = loading && visibleTurns.length === 0 && !displayGeneratingText &&
     !hasMore && !error && !disabled && !livePaused && !liveRecovering &&
     !slotBusy && !submissionPending && !isUploading && !awaitingAnswer && !effectiveAwaitingSecurityApproval &&
-    !slotFailure && !admissionError && (loading || (!latestTurn && !searchQuery));
+    !slotFailure && !admissionError;
 
   return (
     <>
@@ -1226,23 +1219,8 @@ export function ChatTranscript({
               </div>
             ) : null}
 
-            {showHistoryStart ? (
-              <ChatHistoryStart loading={loading}>
-                <div className="desktop-transcript-empty bot-chat-empty">
-                  <GrokBotEmptyHero
-                    botKey={botKey}
-                    preset={avatarPreset}
-                    roleName={bot.role}
-                    isPrimary={bot.isPrimary}
-                    starBadge={bot.isPrimary}
-                    platformBadge={platformBadge}
-                    size={84}
-                  />
-                  <h2>{bot.role}</h2>
-                  <p>{bot.description || t('开始一段新的对话。', 'Start a new conversation.')}</p>
-                  {emptyActions ? <div className="desktop-transcript-empty-actions">{emptyActions}</div> : null}
-                </div>
-              </ChatHistoryStart>
+            {showHistoryLoading ? (
+              <ChatHistoryStart loading={loading} />
             ) : (
               displayGroups.map((group) => {
                 if (group.kind === 'schedule-fold-group') {
