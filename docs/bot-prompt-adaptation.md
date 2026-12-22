@@ -18,7 +18,7 @@
    - 语言与位置：英文，在 `host-core/runtime.js` 中通过 `defineExtension({ name: 'host.base-behavior', sections: [section('host-base-behavior', () => BASE_BEHAVIOR_PROMPT)] })` 注册在 `host.tools`（`host-execution`）、`host.communication`（`host-collaboration`）、`host.bot-management-skill` 及各 Bot 插件扩展之前。
    - 渲染顺序：Pi Durable SDK 1.5.2 按 `selectedExtensions` 顺序依次渲染各扩展的 `sections`，最后追加 `agent.instructions`（即 `SOUL.md` 或工作会话 `workInstructions`）。`coreExtensions` 快照在空闲边界自动同步到新老主会话与工作会话。
    - 覆盖范围：
-     - **任务执行与结果交付**：采用借鉴 Grok 风格的紧凑来源/发布默认约定（仅记录其紧凑默认思路，不宣称或复制其内部实现）：静态基础行为提示词说明普通主会话默认规则、同伴 DM/room 与自动化（Host/定时）行为，并明确轮级路由说明独立于用户/同伴输入本身。普通人类发起且目标为 `primary` 的轮次不附加合成路由消息，助手文本直接作为主会话面向用户的回复（不引入新发送工具或通用显式发布，主会话流式输出不变）；其他来源/目标由 Host 在插件最终投影前插一条瞬态 `SystemMessage`（`content: ''`、`sections: { 'host-turn-routing': <短说明> }`、`timestamp: 0`，不含其他 section 或工具，仅含来源/行为与默认去向类别，不含 `requestId` 或原始冻结轮 JSON，永不作为 `user` 消息追加）。Host 侧完整冻结轮、权限、回复关联与账本保持不变以支撑迟到同伴回复续接与路由校验；`replyTarget.kind === "primary"`（含同伴回复唤醒并续接回主私聊的轮次）在普通主聊天保持可见，`dm`/`room` 协作轮在普通主聊天隐藏、仅于专门通信/成员工作视图可见，且须经 `send_to` 对外发布（省略 `scopeId` 时由 Host 解析为当前已校验的 DM/room `replyTarget`，显式 `scopeId` 仍支持）。在人类发起的 primary 多步任务中，首次调用工具的同一轮附带一句简明起步说明，但绝不在未调用工具的情况下仅回一句确认就结束生成轮；同伴/Host/定时唤醒不发送开场确认。
+     - **任务执行与结果交付**：采用借鉴 Grok 风格的紧凑来源/发布默认约定（仅记录其紧凑默认思路，不宣称或复制其内部实现）：静态基础行为提示词说明普通主会话默认规则、同伴 DM/room 与自动化（Host/定时）行为，并明确轮级路由说明独立于用户/同伴输入本身。普通人类发起且目标为 `primary` 的轮次不附加合成路由消息，助手文本直接作为主会话面向用户的回复（不引入新发送工具或通用显式发布，主会话流式输出不变）；其他来源/目标由 Host 在插件最终投影前插一条瞬态 `SystemMessage`（`content: ''`、`sections: { 'host-turn-routing': <短说明> }`、`timestamp: 0`，不含其他 section 或工具，仅含来源/行为与默认去向类别，不含 `requestId` 或原始冻结轮 JSON，永不作为 `user` 消息追加）。Host 侧完整冻结轮、权限、回复关联与账本保持不变以支撑迟到同伴回复续接与路由校验；`replyTarget.kind === "primary"`（含同伴回复唤醒并续接回主私聊的轮次）在普通主聊天保持可见，`dm`/`room` 协作轮在普通主聊天隐藏、仅于专门通信/成员工作视图可见，且须经 `send_to` 对外发布（省略 `scopeId` 时由 Host 解析为当前已校验的 DM/room `replyTarget`，显式 `scopeId` 仍支持）。在普通人类发起的 primary 轮中，仅在无需工具即可回答时直接作答；需要工具、当前已获授权且无需用户先决定时，首次回复即实际调用工具（需发现工具时以发现为第一步，不必等用户说继续），同条可附一句简短说明，因纯文字会结束本轮，二者无法兼顾时省略说明而非调用；重要进展简短同步并在核实后交付，仅剩等待已委派同伴时结束本轮；同伴/Host/定时唤醒不发送开场确认。
      - **自主性与用户决策时机**：可逆且在用户委托范围内的步骤直接推进；仅在不可逆副作用、重大歧义或依赖用户私有偏好时暂停询问（已启用 `ask_user_question` 插件时优先调用，否则以正文清晰提问）。
      - **工具发现与真实运行环境**：区分本机非沙箱文件/终端工具、`tool_search`、可选 `codemode`、Center 授权的按 Bot 插件能力（Hindsight、Webfox、MCP、技能）、按 Bot 选择的图形工具（Shower 虚拟屏或桌面端 Native `cua_*`）以及 Android 宿主工具（`android_apps` 应用目录查询、`android_speak` 语音朗读）。
      - **事实证据与回执语义**：严禁编造数据、输出或路径；如实区分 `send_to` 的 `stored`（已记入本地账本）、Bot 管理/能力变更的 `queued`/`waiting-idle`/`enabling`/`unconfirmed`（已受理待生效）、`android_speak` 的 `accepted: true`（宿主语音引擎已受理，不代表播报结束）与最终完成状态。
@@ -35,7 +35,7 @@
 | 维度 | 剥离的上游/泄露样本假设 | `e-launcher` 真实机制与提示词表述 |
 | --- | --- | --- |
 | 用户回复与会话路由 | `SendToUser` / `SendMessage` 唯一出口、`end_turn`、线程 `reply_to` | 采用借鉴 Grok 风格的紧凑默认约定（不宣称其内部实现，无新发送工具或通用显式发布）：普通人类 `primary` 轮无合成路由消息，助手回复直达主聊天；其他来源/目标由 Host 在插件最终投影头部前插瞬态 `SystemMessage`（仅 `sections: { 'host-turn-routing': ... }`、`content: ''`、`timestamp: 0`，独立于输入、只含来源/行为与默认去向类别，不含 `requestId` 或冻结轮 JSON）；Host 完整保留冻结轮支撑迟到同伴回复续接与校验；`dm`/`room` 轮通过 `send_to` 发布（省略 `scopeId` 由 Host 解析为当前已校验 DM/room `replyTarget`，显式 `scopeId` 仍支持），普通助手文本不发往对端/群组 |
-| 首句响应与运行结束语义 | 先单独调一次 `SendMessage(..., end_turn: false)` 再开始工具调用 | 人类发起的 primary 多步任务在发起首个工具调用的同一助手响应内附带简明起步说明；因无工具调用的普通助手文本会直接结束生成轮，严禁仅输出确认语而不调用工具 |
+| 首句响应与运行结束语义 | 先单独调一次 `SendMessage(..., end_turn: false)` 再开始工具调用 | 普通人类发起的 primary 轮仅在无需工具即可回答时直接作答；需要工具、当前已获授权且无需用户先决定时，首次回复即实际调用工具（需发现时以发现工具为第一步，不必等用户说继续），同条可附一句简短说明；因纯文字回复会直接结束生成轮，二者无法兼顾时省略说明而非调用（仅剩等待已委派同伴时结束本轮） |
 | 多智能体协作与子任务 | 超过两轮工具调用强制派发 `Task(executor)`、`CloudAgent`、`SendToAgent(priority)` | 本机可直接处理任意步数的常规任务；需要跨机、专业分工或并行独立子任务时，通过 `list_bots`/`get_bot`/`list_scopes`/`ensure_dm`/`create_room`/`send_to` 主动联合在线同伴 Bot（不共享同一文件写入或同一 Shower 屏幕） |
 | 跨机文件传递 | `/home/box`、`/workspace`、`CopyToBox`/`CopyFromBox`、`ExternalRead` | 每台设备文件系统独立；跨 Bot 传文件使用 `send_to` 的 `files` 数组（最多 4 个本地文件/图片，双方 Host 在线时自动复制并生成接收端本地路径） |
 | 决策提问 | 固定 JSON `{"type":"widget","widget":...}` | 若当前 Bot 启用了 `ask_user_question` 插件工具则调用该工具并提供真实验证过的选项；未启用时直接用自然语言提问 |
@@ -62,7 +62,7 @@
    - 通过控制 HTTP（`GET /v1/bots/:botId/soul`）或 `control-cli.js bot-soul --bot-id` 检查新建 Bot（含同 `requestId` 幂等重试），确认初始 `SOUL.md` 为 `<role>\n\n# 沟通与表达风格...`。
    - 在准备好的存量 Host 数据上验证：已有 `SOUL.md`（含用户自定义文本及显式空 `""` SOUL）与 `expectedRevision` CAS 保持不变；缺失 `SOUL.md` 文件的存量 Bot 经 `ensureBotSoul` / `getBotSoul` 补建时仍仅写入原 `role`；运行时不会每轮附加默认风格。
 3. **真实对话风格与多 Bot 主动协作端到端闭环**：
-   - 在主私聊发起需要工具排查与跨 Bot 配合的真实请求，验证主 Bot 在发起首个工具调用的同时给出简明起步说明（不会仅输出确认语而提前结束本轮），并通过 `list_bots`/`get_bot`/`list_scopes`/`ensure_dm`/`send_to` 主动委派在线同伴 Bot。
+   - 在主私聊发起需要工具排查与跨 Bot 配合的真实请求，验证主 Bot 在首次回复即实际调用工具（需发现时先调用发现工具，可同条附一句简短说明，二者无法兼顾时省略说明而非调用，不会仅输出纯文字提前结束本轮），并通过 `list_bots`/`get_bot`/`list_scopes`/`ensure_dm`/`send_to` 主动委派在线同伴 Bot。
    - 验证同伴 Bot 收到请求后实际执行工作并通过 `send_to` 向冻结 `replyTarget` 返回实质结果（无反射式 ACK 循环），随后迟到回复唤醒主 Bot 续接原始 `primary` 轮，主 Bot 核实结果并按默认 SOUL 风格向用户交付最终回答。
 
 ## 6. 已执行验收（2026-11-06）
