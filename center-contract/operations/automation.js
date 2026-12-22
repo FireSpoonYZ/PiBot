@@ -8,21 +8,78 @@ const DATE_PATTERN = '^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}$';
 const SKILL_NAME_PATTERN = '^[a-z0-9][a-z0-9-]{0,63}$';
 const WEBHOOK_ID_PATTERN = '^[A-Za-z0-9_-]{1,128}$';
 
-const SCHEDULE_REPEATS = [
+export const SCHEDULE_REPEATS = Object.freeze([
   'once',
   'daily',
   'weekly',
   'monthly',
   'statutoryWorkday',
   'statutoryHoliday',
-];
+  'cron',
+  'interval',
+]);
+
+export const SCHEDULE_MULTI_TIME_REPEATS = Object.freeze([
+  'daily',
+  'weekly',
+  'monthly',
+  'statutoryWorkday',
+  'statutoryHoliday',
+]);
+
+export const SCHEDULE_CALENDAR_FILTERS = Object.freeze([
+  'all',
+  'statutoryWorkday',
+  'statutoryHoliday',
+]);
+
+export const SCHEDULE_DELIVERIES = Object.freeze([
+  'always',
+  'onChange',
+  'silent',
+]);
+
+export const SCHEDULE_MISSED_POLICIES = Object.freeze([
+  'skip',
+  'once',
+]);
+
+export const SCHEDULE_ALARM_MODES = Object.freeze([
+  'exact',
+  'alarmClock',
+]);
+
+export const SCHEDULE_INTERVAL_MIN = 1;
+export const SCHEDULE_INTERVAL_MAX = 525600;
+export const SCHEDULE_TIMES_MAX = 24;
+export const SCHEDULE_CRON_MAX_LEN = 256;
+
+export const SCHEDULE_MUTABLE_KEYS = Object.freeze([
+  'title',
+  'prompt',
+  'skills',
+  'repeat',
+  'time',
+  'times',
+  'date',
+  'weekday',
+  'weekdays',
+  'monthDay',
+  'cron',
+  'calendarFilter',
+  'intervalMinutes',
+  'delivery',
+  'missedPolicy',
+  'alarmMode',
+  'vibrate',
+]);
 
 const TASK_STATUSES = ['triaging', 'working', 'waiting', 'done', 'cancelled'];
 const TASK_LIST_STATUSES = ['all', 'active', 'triaging', 'working', 'waiting', 'done', 'cancelled'];
 const TASK_STEP_STATUSES = ['unassigned', 'todo', 'working', 'waiting', 'blocked', 'done', 'cancelled'];
 const TASK_ADOPTION_PHASES = ['recorded', 'adjusting', 'needs_scope', 'adopted'];
 
-const SCHEDULE_TARGET_PROPERTIES = {
+export const SCHEDULE_TARGET_PROPERTIES = Object.freeze({
   deviceId: {
     type: 'string',
     minLength: 1,
@@ -35,9 +92,17 @@ const SCHEDULE_TARGET_PROPERTIES = {
     maxLength: 128,
     description: 'Target Bot ID. Optional for bot actor targeting its own device (defaults to caller bot); required for OAuth callers or cross-device calls.',
   },
-};
+});
 
-const SCHEDULE_MUTABLE_PROPERTIES = {
+export const SCHEDULE_UPDATE_DATE_PROPERTY = Object.freeze({
+  anyOf: [
+    { type: 'string', pattern: DATE_PATTERN },
+    { type: 'null' },
+  ],
+  description: 'Optional YYYY-MM-DD local date in the target Host time zone for repeat="once" tasks, or null on update to clear the specified date.',
+});
+
+export const SCHEDULE_MUTABLE_PROPERTIES = Object.freeze({
   title: {
     type: 'string',
     minLength: 1,
@@ -60,12 +125,20 @@ const SCHEDULE_MUTABLE_PROPERTIES = {
   repeat: {
     type: 'string',
     enum: SCHEDULE_REPEATS,
-    description: 'A one-shot schedule is removed as soon as its occurrence is dispatched or skipped, regardless of the run outcome.',
+    description: 'Recurrence mode: once (removed once triggered or skipped), daily/weekly/monthly/statutoryWorkday/statutoryHoliday (time or times), cron (5-field cron, optional calendarFilter), or interval (intervalMinutes).',
   },
   time: {
     type: 'string',
     pattern: TIME_PATTERN,
-    description: 'Wall-clock trigger time in 24-hour HH:mm format.',
+    description: 'Single wall-clock trigger time in 24-hour HH:mm format. Required for once; accepted (mutually exclusive with times) for daily/weekly/monthly/statutoryWorkday/statutoryHoliday; forbidden for cron/interval.',
+  },
+  times: {
+    type: 'array',
+    items: { type: 'string', pattern: TIME_PATTERN },
+    minItems: 1,
+    maxItems: SCHEDULE_TIMES_MAX,
+    uniqueItems: true,
+    description: '1..24 unique 24-hour HH:mm wall-clock trigger times. Accepted (mutually exclusive with time) for daily/weekly/monthly/statutoryWorkday/statutoryHoliday; forbidden for once/cron/interval.',
   },
   date: {
     type: 'string',
@@ -81,6 +154,7 @@ const SCHEDULE_MUTABLE_PROPERTIES = {
   weekdays: {
     type: 'array',
     items: { type: 'integer', minimum: 1, maximum: 7 },
+    minItems: 1,
     uniqueItems: true,
     maxItems: 7,
     description: 'Multiple ISO weekdays (1..7) for weekly recurrence.',
@@ -91,16 +165,90 @@ const SCHEDULE_MUTABLE_PROPERTIES = {
     maximum: 31,
     description: 'Day of month (1..31) for monthly recurrence.',
   },
+  cron: {
+    type: 'string',
+    minLength: 1,
+    maxLength: SCHEDULE_CRON_MAX_LEN,
+    description: 'Strict standard 5-field cron expression (digits, * , - / and three-letter month/weekday names, e.g. "0 8-20/4 * * *"). Required and only allowed when repeat="cron" (do not pass time/times). Cron matches wall-clock calendar fields, not arbitrary elapsed durations; use repeat="interval" for fixed elapsed intervals.',
+  },
+  calendarFilter: {
+    type: 'string',
+    enum: SCHEDULE_CALENDAR_FILTERS,
+    description: 'Optional statutory calendar filter ("all", "statutoryWorkday", or "statutoryHoliday"); only allowed when repeat="cron".',
+  },
+  intervalMinutes: {
+    type: 'integer',
+    minimum: SCHEDULE_INTERVAL_MIN,
+    maximum: SCHEDULE_INTERVAL_MAX,
+    description: 'Fixed elapsed interval in minutes (1..525600), anchored from task creation or interval change. Required and only allowed when repeat="interval" (do not pass time/times).',
+  },
+  delivery: {
+    type: 'string',
+    enum: SCHEDULE_DELIVERIES,
+    description: 'Optional delivery behavior: "always" (default), "onChange" (reply exact "(pass)" when nothing needs attention), or "silent" (hide successful background runs while still surfacing failures or pending confirmations).',
+  },
+  missedPolicy: {
+    type: 'string',
+    enum: SCHEDULE_MISSED_POLICIES,
+    description: 'Optional offline missed-run policy: "skip" (default) or "once" (replay one catch-up run when the Host comes back online if missed while offline; disabled tasks never replay).',
+  },
   alarmMode: {
     type: 'string',
-    enum: ['exact', 'alarmClock'],
-    description: 'Android alarm delivery mode (default alarmClock).',
+    enum: SCHEDULE_ALARM_MODES,
+    description: 'Independent Android alarm delivery mode ("alarmClock" default or "exact").',
   },
   vibrate: {
     type: 'boolean',
-    description: 'Whether to vibrate when the schedule triggers on mobile devices.',
+    description: 'Vibrate on Android after a completed run, only with delivery="always". Independent of alarmMode.',
   },
-};
+});
+
+const SCHEDULE_ID_PROPERTY = Object.freeze({
+  type: 'string',
+  pattern: UUID_PATTERN,
+  description: 'Canonical UUID of the scheduled task.',
+});
+
+const SCHEDULE_REVISION_PROPERTY = Object.freeze({
+  type: 'integer',
+  minimum: 1,
+  description: 'Expected positive integer revision for strict CAS.',
+});
+
+const SCHEDULE_ENABLED_PROPERTY = Object.freeze({
+  type: 'boolean',
+  description: 'Enabled state (filter for list; target state for setEnabled).',
+});
+
+const SCHEDULE_CURSOR_PROPERTY = Object.freeze({
+  anyOf: [
+    { type: 'string', pattern: UUID_PATTERN },
+    { type: 'null' },
+  ],
+  description: 'Optional pagination cursor (scheduled task UUID) from the previous response.',
+});
+
+const SCHEDULE_LIMIT_PROPERTY = Object.freeze({
+  type: 'integer',
+  minimum: 1,
+  maximum: 50,
+  description: 'Maximum number of scheduled tasks to return (1..50).',
+});
+
+export const SCHEDULE_TOOL_PROPERTIES = Object.freeze({
+  action: {
+    type: 'string',
+    enum: ['list', 'get', 'create', 'update', 'delete', 'setEnabled'],
+  },
+  ...SCHEDULE_TARGET_PROPERTIES,
+  ...SCHEDULE_MUTABLE_PROPERTIES,
+  date: SCHEDULE_UPDATE_DATE_PROPERTY,
+  id: SCHEDULE_ID_PROPERTY,
+  revision: SCHEDULE_REVISION_PROPERTY,
+  enabled: SCHEDULE_ENABLED_PROPERTY,
+  cursor: SCHEDULE_CURSOR_PROPERTY,
+  limit: SCHEDULE_LIMIT_PROPERTY,
+});
 
 const NULLABLE_ID_SCHEMA = {
   anyOf: [
@@ -197,30 +345,18 @@ export const operations = [
         type: 'boolean',
         description: 'Optional filter by enabled state (true for active schedules only, false for paused schedules only).',
       },
-      cursor: {
-        anyOf: [
-          { type: 'string', pattern: UUID_PATTERN },
-          { type: 'null' },
-        ],
-        description: 'Optional pagination cursor (scheduled task UUID) from the previous response.',
-      },
-      limit: {
-        type: 'integer',
-        minimum: 1,
-        maximum: 50,
-        description: 'Maximum number of scheduled tasks to return (1..50).',
-      },
+      cursor: SCHEDULE_CURSOR_PROPERTY,
+      limit: SCHEDULE_LIMIT_PROPERTY,
     },
   }),
 
   readOperation({
     name: 'automation_schedule_get',
-    description: 'Get full details (including full prompt, skills, and alarm settings) of a single scheduled task by UUID for a target Bot on an online Host device via fixed scheduleTask RPC.',
+    description: 'Get full details (including full prompt, skills, schedule rule, delivery/missedPolicy, alarm settings, nextRunAt, and nextRuns preview array) of a single scheduled task by UUID for a target Bot on an online Host device via fixed scheduleTask RPC.',
     properties: {
       ...SCHEDULE_TARGET_PROPERTIES,
       id: {
-        type: 'string',
-        pattern: UUID_PATTERN,
+        ...SCHEDULE_ID_PROPERTY,
         description: 'Canonical UUID of the scheduled task to inspect.',
       },
     },
@@ -229,56 +365,37 @@ export const operations = [
 
   writeOperation({
     name: 'automation_schedule_create',
-    description: 'Create a new scheduled task for a target Bot on an online Host device via fixed scheduleTask RPC. The Host allocates task id and revision. For a dated one-shot task, set repeat="once", date="YYYY-MM-DD", and time (evaluated in the target Host time zone; past timestamps are rejected; omit date to schedule the next matching wall-clock time). Receipt task.nextRunAt is the scheduled Unix ms timestamp.',
+    description: 'Create a new scheduled task for a target Bot on an online Host device via fixed scheduleTask RPC. The Host allocates task id and revision. Modes: once (time + optional date YYYY-MM-DD in target Host time zone; past timestamps rejected), daily/weekly/monthly/statutoryWorkday/statutoryHoliday (mutually exclusive time or times 1..24 unique HH:mm), cron (strict 5-field cron e.g. "0 8-20/4 * * *" + optional calendarFilter, no time/times; cron matches calendar fields, not arbitrary elapsed durations), interval (intervalMinutes 1..525600 from creation or interval change, no time/times). Optional delivery (always|onChange|silent), missedPolicy (skip|once; disabled tasks never replay), and independent alarmMode/vibrate. Receipt includes task.nextRunAt and task.nextRuns (up to 5 upcoming runs; 1 for once; empty when disabled).',
     properties: {
       ...SCHEDULE_TARGET_PROPERTIES,
       ...SCHEDULE_MUTABLE_PROPERTIES,
     },
-    required: ['title', 'prompt', 'repeat', 'time'],
+    required: ['title', 'prompt', 'repeat'],
   }),
 
   writeOperation({
     name: 'automation_schedule_update',
-    description: 'Update fields of an existing scheduled task on a Host device with strict revision CAS (fetch latest id and revision via automation_schedule_list first). Dated one-shot updates use repeat="once" with date="YYYY-MM-DD" in the target Host time zone, or pass date=null to clear the specified date.',
+    description: 'Update fields of an existing scheduled task on a Host device with strict revision CAS (fetch latest id and revision via automation_schedule_list first). Validates provided field formats immediately and performs final merged validation on the Host. Supports date=null to clear a one-shot task date; receipt includes updated task.nextRunAt and task.nextRuns.',
     properties: {
       ...SCHEDULE_TARGET_PROPERTIES,
       id: {
-        type: 'string',
-        pattern: UUID_PATTERN,
+        ...SCHEDULE_ID_PROPERTY,
         description: 'Canonical UUID of the scheduled task to update.',
       },
-      revision: {
-        type: 'integer',
-        minimum: 1,
-        description: 'Expected positive integer revision for strict CAS.',
-      },
+      revision: SCHEDULE_REVISION_PROPERTY,
       ...SCHEDULE_MUTABLE_PROPERTIES,
-      date: {
-        anyOf: [
-          { type: 'string', pattern: DATE_PATTERN },
-          { type: 'null' },
-        ],
-        description: 'Optional YYYY-MM-DD local date in the target Host time zone for repeat="once" tasks, or null to clear the specified date.',
-      },
+      date: SCHEDULE_UPDATE_DATE_PROPERTY,
     },
     required: ['id', 'revision'],
   }),
 
   writeOperation({
     name: 'automation_schedule_set_enabled',
-    description: 'Enable or disable an existing scheduled task on a Host device with strict revision CAS.',
+    description: 'Enable or disable an existing scheduled task on a Host device with strict revision CAS. Receipt includes updated task.nextRunAt and task.nextRuns (empty when disabled); disabled tasks never replay missed runs.',
     properties: {
       ...SCHEDULE_TARGET_PROPERTIES,
-      id: {
-        type: 'string',
-        pattern: UUID_PATTERN,
-        description: 'Canonical UUID of the scheduled task.',
-      },
-      revision: {
-        type: 'integer',
-        minimum: 1,
-        description: 'Expected positive integer revision for strict CAS.',
-      },
+      id: SCHEDULE_ID_PROPERTY,
+      revision: SCHEDULE_REVISION_PROPERTY,
       enabled: {
         type: 'boolean',
         description: 'Target enabled state.',
@@ -293,15 +410,10 @@ export const operations = [
     properties: {
       ...SCHEDULE_TARGET_PROPERTIES,
       id: {
-        type: 'string',
-        pattern: UUID_PATTERN,
+        ...SCHEDULE_ID_PROPERTY,
         description: 'Canonical UUID of the scheduled task to delete.',
       },
-      revision: {
-        type: 'integer',
-        minimum: 1,
-        description: 'Expected positive integer revision for strict CAS.',
-      },
+      revision: SCHEDULE_REVISION_PROPERTY,
     },
     required: ['id', 'revision'],
   }),

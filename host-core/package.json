@@ -29,6 +29,7 @@
     "@earendil-works/pi-mcp": "1.5.2",
     "@earendil-works/pi-telemetry": "1.5.2",
     "ajv": "8.18.0",
+    "croner": "11.2.0",
     "npm": "11.21.3",
     "picomatch": "4.0.7",
     "protobufjs": "7.6.6",

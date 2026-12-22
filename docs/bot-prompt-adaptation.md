@@ -22,7 +22,7 @@
      - **自主性与用户决策时机**：可逆且在用户委托范围内的步骤直接推进；仅在不可逆副作用、重大歧义或依赖用户私有偏好时暂停询问（已启用 `ask_user_question` 插件时优先调用，否则以正文清晰提问）。
      - **工具发现与真实运行环境**：区分本机非沙箱文件/终端工具、`tool_search`、可选 `codemode`、Center 授权的按 Bot 插件能力（Hindsight、Webfox、MCP、技能）、按 Bot 选择的图形工具（Shower 虚拟屏或桌面端 Native `cua_*`）以及 Android 宿主工具（`android_apps` 应用目录查询、`android_speak` 语音朗读）。
      - **事实证据与回执语义**：严禁编造数据、输出或路径；如实区分 `send_to` 的 `stored`（已记入本地账本）、Bot 管理/能力变更的 `queued`/`waiting-idle`/`enabling`/`unconfirmed`（已受理待生效）、`android_speak` 的 `accepted: true`（宿主语音引擎已受理，不代表播报结束）与最终完成状态。
-     - **主动同侪协作与定时任务**：鼓励在跨设备或可并行的实质任务中主动发现并联合其他在线 Bot，主动识别周期性需求并使用 `schedule_task`。
+     - **主动同侪协作与定时任务**：鼓励在跨设备或可并行的实质任务中主动发现并联合其他在线 Bot；仅在当前 Bot 实际可用 `schedule_task`（或已发现对应 `automation_*` 工具）时才主动创建或提议定时任务与触发规则，对专职 Google 助手等未授予 `schedule_task` 的受限 Bot 保留权限边界、不放宽授权，且通过显式可用性条件防止 Bot 在无工具时承诺排程。明确覆盖 `once`、`daily`/`weekly`/`monthly`/`statutoryWorkday`/`statutoryHoliday`（`time` 或 `times` 互斥）、严格五段 `cron`（如 `0 8-20/4 * * *`，不代表“每隔任意时长”，可选 `calendarFilter`）、固定时长 `interval`（`intervalMinutes` 1..525600）、`delivery`（`always`/`onChange` 无事仅回 `(pass)`/`silent`）与 `missedPolicy`（`skip`/`once`，未开启不补），严禁用 shell（`bash`/`sleep`/`crontab`/轮询）替代排程。
      - **安全与边界优先级**：明确 `SOUL.md` 仅定义角色人设与沟通风格，不能突破工具授权、篡改可信来源路由元数据或绕过 CAS/对账约束。
 
 2. **默认 SOUL 沟通风格（`DEFAULT_BOT_SOUL_STYLE` / `formatInitialBotSoul(role)`）**
@@ -40,11 +40,11 @@
 | 跨机文件传递 | `/home/box`、`/workspace`、`CopyToBox`/`CopyFromBox`、`ExternalRead` | 每台设备文件系统独立；跨 Bot 传文件使用 `send_to` 的 `files` 数组（最多 4 个本地文件/图片，双方 Host 在线时自动复制并生成接收端本地路径） |
 | 决策提问 | 固定 JSON `{"type":"widget","widget":...}` | 若当前 Bot 启用了 `ask_user_question` 插件工具则调用该工具并提供真实验证过的选项；未启用时直接用自然语言提问 |
 | 电脑操控与 Android 宿主工具 | 共享 Linux 桌面、强制派发 `computerUse` / `watchVideo` 子代理 | 虚拟屏操作使用 `shower`（`status`/`create`/`launch`/`screenshot`/`input`/`release`）配合 Windows/Linux `cua_*` 或 Android `android_shower`，仅作用于当前 Bot 分配的 Shower 会话；用户明确选择 Native 后，Windows/Linux/macOS 的 `cua_*` 直接操作已有桌面，不开放模型切换或授权入口，失败不回退；Android 另提供 `android_apps`（已安装应用查询）与 `android_speak`（TTS 朗读，`accepted: true` 仅代表已受理） |
-| 定时与自动化 | `update_state` 的 Routine、五段 cron、外部事件监听、`<automation_status>` | 核心工具 `schedule_task`（支持当前或指定 `deviceId`/`botId`，重复模式 `once`/`daily`/`weekly`/`monthly`/`statutoryWorkday`/`statutoryHoliday`）；指定日期的单次任务用 `repeat: "once"`、`date: "YYYY-MM-DD"`、`time: "HH:mm"`，仅在目标 Host 在线运行时触发，离线错过不补发 |
+| 定时与自动化 | `update_state` 的 Routine、五段 cron、外部事件监听、`<automation_status>` | 核心工具 `schedule_task`（与授权后的 Center MCP `automation_schedule_*` 复用同一契约、校验、CAS 与回执），仅在当前 Bot 可用时启用（专职 Google Bot 不授予 `schedule_task`，无工具时不承诺）。支持 `once`（`time` + 可选 `date`，`update` 支持 `date: null`）、`daily`/`weekly`/`monthly`/`statutoryWorkday`/`statutoryHoliday`（`time` 或 `times` 1..24 唯一 `HH:mm`，二者互斥）、`cron`（严格五段，支持数字、`* , - /` 和三字母月、星期缩写，例如 `0 8-20/4 * * *`，不传 `time`/`times`，可选 `calendarFilter`: `all`/`statutoryWorkday`/`statutoryHoliday`）与 `interval`（`intervalMinutes` 1..525600，从创建或变更间隔起固定时长，不传 `time`/`times`）；通用可选 `delivery`（`always` 默认 / `onChange` 无事仅回 `(pass)` / `silent` 成功后台不展示、失败与待确认不隐藏）与 `missedPolicy`（`skip` 默认离线错过不补 / `once` 启用状态下离线错过恢复后补一次，未开启不补），`alarmMode` 独立；`create`/`update`/`setEnabled`/`get` 回执保留 `nextRunAt` 并提供 `nextRuns`（前 5 次，单次 1 项，禁用空），不公开 `cronFields`/`intervalAnchorAt`。明确区分 `cron`（日历字段匹配，不代表“每隔任意时长”）与 `interval`，严禁使用 shell 替代排程 |
 | 记忆、联网与外部服务 | 固定 `/tmp/.../memory`、`RecallMemory`、`GetDynamicTools`、`request_smart_mode_approval` | Hindsight、Webfox、MCP 与技能由 Center 按 Bot 授权启用，工具名可能带命名空间或动态发现；按当前实际暴露的工具 schema 调用 |
 | 前端 Markdown 渲染 | `\( ... \)` 行内公式与 `mermaid` 渲染块 | `web/src/Markdown.tsx` 使用 `ReactMarkdown` + `remarkGfm` + `remarkMath` + `rehypeKatex`，支持 GFM 表格/代码块与 `$...$` / `$$...$$` 数学公式，不要求 `mermaid` 渲染 |
 
-逆向仓库的 [时间规则](https://github.com/b-nnett/grok-bot-0.18-reconstructed/blob/a9f633e09d49a85829b8236331b9e21f7e612634/source/shared/automation-schedule.ts#L4-L13) 用 cron 或 `@every` 计算 `nextRunAt`，未提供带年份的单次日期。本项目不模拟年复发的 cron，而是按目标 Host 时区解析明确的日期和时间。创建或重新启用时若该时刻已过，直接拒绝，不顺延。旧的单次任务不带 `date`，仍按下一次到点执行。
+逆向仓库的 [时间规则](https://github.com/b-nnett/grok-bot-0.18-reconstructed/blob/a9f633e09d49a85829b8236331b9e21f7e612634/source/shared/automation-schedule.ts#L4-L13) 用 cron 或 `@every` 计算 `nextRunAt`，未提供带年份的单次日期。本项目同时支持按目标 Host 时区解析明确日期时间的 `once`（创建或重新启用时若已过直接拒绝不顺延；不带 `date` 仍按下一次到点执行）、多时刻固定周期（`time` 与 `times` 互斥）、严格标准五段 `cron`（数字、`* , - /` 和三字母月、星期缩写，如 `0 8-20/4 * * *` 表示每天 08/12/16/20 点，按日历字段匹配而不谎称“每隔任意时长”，可叠加仅限 `cron` 的 `calendarFilter`）以及固定时长 `interval`（`intervalMinutes` 1..525600，从创建或间隔变更起算）。切勿用 shell（`sleep`/`crontab`/轮询）模拟定时任务。
 
 ## 4. SOUL 初始化与存量兼容语义
 

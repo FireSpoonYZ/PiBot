@@ -5,7 +5,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ChevronsUpDown,
   Clock,
   Cpu,
   Globe,
@@ -51,6 +50,7 @@ import {
   SOUL_SNIPPETS,
   formatArchivedRemainingDays,
   formatScheduleNextRun,
+  normalizePlatformKind,
   type BotScheduleDraft,
   type BotScheduleState,
   type BotScheduleTask,
@@ -58,7 +58,21 @@ import {
 } from '../hub/shared';
 import { Button, ConfirmDialog, InlineBanner, PopoverMenu, Skeleton as UiSkeleton, Switch } from '../components/ui';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
-import { createScheduleDeleteTarget, type ScheduleDeleteTarget } from '../scheduleEditing.ts';
+import {
+  SCHEDULE_REPEAT_PRESETS,
+  applyRepeatPresetToDraft,
+  createScheduleDeleteTarget,
+  formatScheduleListSummary,
+  repeatPresetValue,
+  type ScheduleDeleteTarget,
+  type ScheduleDraftValidationIssue,
+} from '../scheduleEditing.ts';
+import {
+  ScheduleExecutionOptions,
+  ScheduleRuleFields,
+  focusScheduleValidationField,
+  useSchedulePreviewNow,
+} from '../ScheduleEditorSections';
 import type { ActionController, MobileBotItem } from './types';
 import { BotIdentityFields, PresetCategorySelect } from './HubParts';
 
@@ -1302,6 +1316,8 @@ export interface BotSchedulesScreenProps {
   scheduleOpeningId?: string | null;
   scheduleDetailError?: string;
   onDismissScheduleDetailError?: () => void;
+  scheduleValidationIssue?: ScheduleDraftValidationIssue | null;
+  onClearScheduleValidation?: () => void;
   action: ActionController;
   onBack(): void;
   onOpenCreate(): void;
@@ -1337,6 +1353,8 @@ export function BotSchedulesScreen({
   scheduleOpeningId = null,
   scheduleDetailError = '',
   onDismissScheduleDetailError,
+  scheduleValidationIssue = null,
+  onClearScheduleValidation,
   action,
   onBack,
   onOpenCreate,
@@ -1347,14 +1365,43 @@ export function BotSchedulesScreen({
   onRequestExactAlarm,
 }: BotSchedulesScreenProps) {
   const t = useText();
+  const scheduleTitleId = useId();
+  const scheduleTitleErrId = useId();
   const schedulePromptId = useId();
+  const schedulePromptErrId = useId();
   const scheduleRepeatId = useId();
+  const editorScrollRef = useRef<HTMLDivElement>(null);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [titleTouched, setTitleTouched] = useState(false);
+  const [promptTouched, setPromptTouched] = useState(false);
   const hasLoadedBotSchedules = botScheduleState.botKey === activeBot.key;
   const initialSchedulesLoading = schedulesLoading && !hasLoadedBotSchedules;
   const initialSchedulesFailed = Boolean(schedulesLoadError) && !hasLoadedBotSchedules && !schedulesLoading;
   const editDeleteTarget =
     scheduleEditing === 'edit' ? createScheduleDeleteTarget(scheduleDraftBaseline, scheduleDraft) : null;
+  const isAndroidTarget =
+    activeBot.hostKind === 'local' || normalizePlatformKind(activeBot.platform) === 'android';
+  const targetNow = useSchedulePreviewNow(
+    Boolean(scheduleEditing && hasLoadedBotSchedules && !scheduleOffline),
+    hasLoadedBotSchedules ? botScheduleState : null,
+  );
+  const editorSessionKey = `${scheduleEditing ?? 'list'}:${scheduleDraft.id ?? 'new'}:${scheduleDraftBaseline?.revision ?? 0}`;
+
+  useEffect(() => {
+    setSubmitAttempted(false);
+    setTitleTouched(false);
+    setPromptTouched(false);
+  }, [editorSessionKey]);
+
+  const scheduleDraftRef = useRef(scheduleDraft);
+  scheduleDraftRef.current = scheduleDraft;
+
+  useEffect(() => {
+    if (!scheduleValidationIssue) return;
+    setSubmitAttempted(true);
+    focusScheduleValidationField(editorScrollRef.current, scheduleValidationIssue, scheduleDraftRef.current);
+  }, [scheduleValidationIssue]);
 
   useEffect(() => {
     if (!scheduleEditing || !scheduleDirty) setDiscardConfirmOpen(false);
@@ -1382,12 +1429,24 @@ export function BotSchedulesScreen({
     return registerOverlayBackHandler(() => handleBackRef.current());
   }, [interceptBack]);
 
+  const showTitleError = (titleTouched || submitAttempted) && !scheduleDraft.title.trim();
+  const showPromptError = (promptTouched || submitAttempted) && !scheduleDraft.prompt.trim();
+
+  const handleSaveClick = () => {
+    setSubmitAttempted(true);
+    if (scheduleValidationIssue) {
+      focusScheduleValidationField(editorScrollRef.current, scheduleValidationIssue, scheduleDraft);
+    }
+    onSaveSchedule();
+  };
+
   return (
     <main className="grok-subpage grok-page-enter">
       <header className="grok-subpage-topbar">
         <button
           type="button"
           className="grok-floating-circle-btn"
+          data-sched-field={scheduleEditing ? 'cancel' : undefined}
           aria-label={t('返回', 'Back')}
           disabled={Boolean(scheduleEditing && action.busy)}
           onClick={handleRequestBack}
@@ -1405,8 +1464,8 @@ export function BotSchedulesScreen({
           <button
             type="button"
             className="grok-done-pill-btn"
-            disabled={action.busy || scheduleOffline || !scheduleDraft.prompt.trim()}
-            onClick={onSaveSchedule}
+            disabled={action.busy || scheduleOffline}
+            onClick={handleSaveClick}
           >
             <LabelStack
               active={action.busy ? t('保存中…', 'Saving…') : t('保存', 'Save')}
@@ -1493,16 +1552,16 @@ export function BotSchedulesScreen({
             />
           ) : null}
 
-          {hasLoadedBotSchedules && !botScheduleState.exactAlarmGranted && (
+          {isAndroidTarget && hasLoadedBotSchedules && !botScheduleState.exactAlarmGranted && (
             <InlineBanner
               tone="attention"
               title={t('精确闹钟权限未开启', 'Exact alarm permission needed')}
-              detail={t('用于锁屏或后台运行时按时唤醒 Bot。', 'Allows on-time wake-ups in the background or while locked.')}
-              actions={
+              detail={t('请在目标设备上允许精确闹钟，以便锁屏或后台时按时唤醒 Bot。', 'Allow exact alarms on the target device to wake the Bot on time, even while locked.')}
+              actions={activeBot.hostKind === 'local' ? (
                 <Button variant="primary" size="sm" onClick={onRequestExactAlarm}>
                   {t('去授权', 'Grant')}
                 </Button>
-              }
+              ) : undefined}
             />
           )}
 
@@ -1562,7 +1621,7 @@ export function BotSchedulesScreen({
                       <button
                         type="button"
                         className="grok-schedule-entry"
-                        disabled={action.busy}
+                        disabled={action.busy || scheduleOffline}
                         aria-busy={scheduleOpeningId === task.id || undefined}
                         onClick={() => onOpenEdit(task)}
                       >
@@ -1574,6 +1633,9 @@ export function BotSchedulesScreen({
                               ? t('下次执行 · ', 'Next run · ') + formatScheduleNextRun(task.nextRunAt, botScheduleState.timeZone, t, Boolean(task.date))
                               : t('已暂停', 'Paused')}
                         </span>
+                        {scheduleOpeningId !== task.id && (
+                          <span className="grok-schedule-summary">{formatScheduleListSummary(task, t)}</span>
+                        )}
                         {scheduleOpeningId !== task.id && runNotice && <span className="grok-schedule-run-notice">{runNotice}</span>}
                       </button>
                       <div className="grok-schedule-toggle">
@@ -1593,7 +1655,7 @@ export function BotSchedulesScreen({
 
         </div>
       ) : (
-        <div className="grok-subpage-scroll">
+        <div className="grok-subpage-scroll" ref={editorScrollRef}>
           {scheduleOffline && (
             <p className="grok-card-footnote" role="status">{t('目标设备离线，连接后可修改定时任务。', 'The target device is offline. Reconnect to change schedules.')}</p>
           )}
@@ -1604,209 +1666,107 @@ export function BotSchedulesScreen({
               <PlatformLogoIcon platform={activeBot.platform} size={16} />
               {[activeBot.hostLabel, hasLoadedBotSchedules && botScheduleState.timeZone].filter(Boolean).join(' · ')}
             </p>
-            <section className="grok-card-group">
-              <label className="grok-card-row grok-input-row">
-                <span className="grok-input-label">{t('触发时间', 'Time')}</span>
-                <input
-                  type="time"
-                  className="grok-inline-input grok-time-input"
-                  value={scheduleDraft.time}
-                  onChange={e => setScheduleDraft(prev => ({ ...prev, time: e.target.value || '09:00' }))}
-                />
-              </label>
-
-              <div className="grok-card-row grok-input-row">
-                <label className="grok-row-label" htmlFor={scheduleRepeatId}>{t('重复周期', 'Repeat')}</label>
-                <span className="grok-select-wrap">
-                  <select
-                    id={scheduleRepeatId}
-                    aria-label={t('重复周期', 'Repeat')}
-                    value={
-                      scheduleDraft.repeat === 'weekly' && !scheduleCustomWeekdays
-                        ? scheduleDraft.weekdays.length === 5 &&
-                          [1, 2, 3, 4, 5].every(d => scheduleDraft.weekdays.includes(d))
-                          ? 'weekdays-mon-fri'
-                          : scheduleDraft.weekdays.length === 2 &&
-                              [6, 7].every(d => scheduleDraft.weekdays.includes(d))
-                            ? 'weekends-sat-sun'
-                            : 'weekly'
-                        : scheduleDraft.repeat
-                    }
-                    onChange={e => {
-                      const val = e.target.value;
-                      if (val === 'weekdays-mon-fri') {
-                        setScheduleCustomWeekdays(false);
-                        setScheduleDraft(prev => ({
-                          ...prev,
-                          repeat: 'weekly',
-                          weekdays: [1, 2, 3, 4, 5],
-                        }));
-                      } else if (val === 'weekends-sat-sun') {
-                        setScheduleCustomWeekdays(false);
-                        setScheduleDraft(prev => ({
-                          ...prev,
-                          repeat: 'weekly',
-                          weekdays: [6, 7],
-                        }));
-                      } else if (val === 'weekly') {
-                        setScheduleCustomWeekdays(true);
-                        setScheduleDraft(prev => ({
-                          ...prev,
-                          repeat: 'weekly',
-                          weekdays: prev.weekdays.length > 0 ? prev.weekdays : [1],
-                        }));
-                      } else {
-                        setScheduleCustomWeekdays(false);
-                        setScheduleDraft(prev => ({ ...prev, repeat: val as BotScheduleDraft['repeat'] }));
-                      }
-                    }}
-                  >
-                    <option value="daily">{t('每天', 'Daily')}</option>
-                    <option value="statutoryWorkday">{t('法定工作日', 'Statutory Workdays')}</option>
-                    <option value="statutoryHoliday">{t('法定节假日', 'Statutory Holidays')}</option>
-                    <option value="weekdays-mon-fri">{t('每周一至周五', 'Mon–Fri')}</option>
-                    <option value="weekends-sat-sun">{t('周末', 'Weekends')}</option>
-                    <option value="weekly">{t('自定义每周几…', 'Custom Weekdays…')}</option>
-                    <option value="monthly">{t('每月固定日期', 'Monthly')}</option>
-                    <option value="once">{t('仅一次', 'Once')}</option>
-                  </select>
-                  <ChevronsUpDown size={15} aria-hidden="true" />
-                </span>
-              </div>
-
-              {scheduleDraft.repeat === 'once' && (
-                <label className="grok-card-row grok-input-row">
-                  <span className="grok-input-label">{t('执行日期（可选）', 'Date (optional)')}</span>
-                  <input
-                    type="date"
-                    className="grok-inline-input grok-time-input"
-                    max="9999-12-31"
-                    value={scheduleDraft.date ?? ''}
-                    disabled={action.busy || scheduleOffline}
-                    onChange={e => setScheduleDraft(prev => ({ ...prev, date: e.target.value }))}
-                  />
-                </label>
-              )}
-
-              {scheduleDraft.repeat === 'weekly' && scheduleCustomWeekdays && (
-                <div className="grok-card-row grok-weekday-row">
-                  {[
-                    { day: 1, zh: '一', en: 'M', fullZh: '星期一', fullEn: 'Monday' }, // i18n-ok
-                    { day: 2, zh: '二', en: 'T', fullZh: '星期二', fullEn: 'Tuesday' }, // i18n-ok
-                    { day: 3, zh: '三', en: 'W', fullZh: '星期三', fullEn: 'Wednesday' }, // i18n-ok
-                    { day: 4, zh: '四', en: 'T', fullZh: '星期四', fullEn: 'Thursday' }, // i18n-ok
-                    { day: 5, zh: '五', en: 'F', fullZh: '星期五', fullEn: 'Friday' }, // i18n-ok
-                    { day: 6, zh: '六', en: 'S', fullZh: '星期六', fullEn: 'Saturday' }, // i18n-ok
-                    { day: 7, zh: '日', en: 'S', fullZh: '星期日', fullEn: 'Sunday' }, // i18n-ok
-                  ].map(item => {
-                    const active = scheduleDraft.weekdays.includes(item.day);
-                    return (
-                      <button
-                        key={item.day}
-                        type="button"
-                        className={`grok-weekday-chip${active ? ' active' : ''}`}
-                        aria-pressed={active}
-                        aria-label={t(item.fullZh, item.fullEn)}
-                        onClick={() => {
-                          setScheduleDraft(prev => {
-                            const exists = prev.weekdays.includes(item.day);
-                            const next = exists
-                              ? prev.weekdays.filter(d => d !== item.day)
-                              : [...prev.weekdays, item.day].sort((a, b) => a - b);
-                            return { ...prev, weekdays: next.length > 0 ? next : [item.day] };
-                          });
-                        }}
-                      >
-                        {t(item.zh, item.en)}
-                      </button>
-                    );
-                  })}
+            <ScheduleRuleFields
+              key={editorSessionKey}
+              variant="mobile"
+              mode={scheduleEditing}
+              draft={scheduleDraft}
+              baseline={scheduleEditing === 'edit' ? scheduleDraftBaseline : null}
+              customWeekdays={scheduleCustomWeekdays}
+              disabled={action.busy || scheduleOffline}
+              timeZone={hasLoadedBotSchedules ? botScheduleState.timeZone : ''}
+              targetNow={targetNow}
+              submitAttempted={submitAttempted}
+              validationIssue={scheduleValidationIssue}
+              onChangeDraft={setScheduleDraft}
+              onClearValidation={() => onClearScheduleValidation?.()}
+              repeatControl={
+                <div className="sched-row">
+                  <label className="sched-row-label" htmlFor={scheduleRepeatId}>{t('重复周期', 'Repeat')}</label>
+                  <div className="sched-control-pair">
+                    <select
+                      id={scheduleRepeatId}
+                      className="sched-select"
+                      aria-label={t('重复周期', 'Repeat')}
+                      value={repeatPresetValue(scheduleDraft, scheduleCustomWeekdays)}
+                      disabled={action.busy || scheduleOffline}
+                      onChange={e => {
+                        onClearScheduleValidation?.();
+                        const applied = applyRepeatPresetToDraft(scheduleDraft, e.target.value);
+                        setScheduleCustomWeekdays(applied.customWeekdays);
+                        setScheduleDraft(applied.draft);
+                      }}
+                    >
+                      {SCHEDULE_REPEAT_PRESETS.map(option => (
+                        <option key={option.value} value={option.value}>{t(option.zh, option.en)}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-              )}
-
-              {scheduleDraft.repeat === 'monthly' && (
-                <label className="grok-card-row grok-input-row">
-                  <span className="grok-input-label">{t('每月几号', 'Day of Month')}</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={31}
-                    className="grok-inline-input"
-                    value={scheduleDraft.monthDay}
-                    onChange={e => {
-                      const d = Math.max(1, Math.min(31, Number(e.target.value) || 1));
-                      setScheduleDraft(prev => ({ ...prev, monthDay: d }));
-                    }}
-                  />
-                </label>
-              )}
-            </section>
-            {scheduleDraft.repeat === 'once' && (
-              <p className="grok-card-footnote">
-                {t('按目标设备时区计算；不选日期则在下一次到点时执行。',
-                  'Uses the target device’s time zone. With no date, runs at the next matching time.')}
-              </p>
-            )}
+              }
+            />
           </div>
 
           {/* Task Content Section */}
-          <label className="grok-field-section">
-            <span className="grok-section-label">{t('任务名称', 'Title')}</span>
+          <div className="grok-field-section">
+            <label htmlFor={scheduleTitleId} className="grok-section-label">{t('任务名称', 'Title')}</label>
             <input
+              id={scheduleTitleId}
+              data-sched-field="title"
               className="grok-card-input"
+              maxLength={80}
               aria-required="true"
+              aria-invalid={showTitleError || undefined}
+              aria-describedby={showTitleError ? scheduleTitleErrId : undefined}
               value={scheduleDraft.title}
-              onChange={e => setScheduleDraft(prev => ({ ...prev, title: e.target.value }))}
+              disabled={action.busy || scheduleOffline}
+              onBlur={() => setTitleTouched(true)}
+              onChange={e => {
+                onClearScheduleValidation?.();
+                setScheduleDraft(prev => ({ ...prev, title: e.target.value }));
+              }}
               placeholder={t('例如：每日简报', 'e.g. Daily briefing')}
             />
-          </label>
+            {showTitleError && (
+              <p id={scheduleTitleErrId} className="sched-error" role="alert">{t('请填写任务名称', 'Please enter a title')}</p>
+            )}
+          </div>
           <div className="grok-field-section">
             <label htmlFor={schedulePromptId} className="grok-section-label">{t('执行指令', 'Prompt')}</label>
             <textarea
               id={schedulePromptId}
+              data-sched-field="prompt"
               className="grok-card-input"
               rows={4}
               aria-required="true"
+              aria-invalid={showPromptError || undefined}
+              aria-describedby={showPromptError ? schedulePromptErrId : undefined}
               value={scheduleDraft.prompt}
-              onChange={e => setScheduleDraft(prev => ({ ...prev, prompt: e.target.value }))}
+              disabled={action.busy || scheduleOffline}
+              onBlur={() => setPromptTouched(true)}
+              onChange={e => {
+                onClearScheduleValidation?.();
+                setScheduleDraft(prev => ({ ...prev, prompt: e.target.value }));
+              }}
               placeholder={t('例如：汇总今天的日程与待办事项。', 'e.g. Summarize my agenda and tasks for today.')}
             />
-            <ReservedSlot minHeight={20} align="start">
-              {(!scheduleDraft.title.trim() || !scheduleDraft.prompt.trim()) && (
-                <div className="grok-card-footnote">{t('请填写任务名称和执行指令。', 'Enter a title and a prompt.')}</div>
-              )}
-            </ReservedSlot>
+            {showPromptError && (
+              <p id={schedulePromptErrId} className="sched-error" role="alert">{t('请填写执行指令', 'Please enter instructions')}</p>
+            )}
           </div>
 
-          {/* Reminder Section */}
+          {/* Execution & Reminder Options Section */}
           <div className="grok-field-section">
             <h3 className="grok-section-label">{t('执行选项', 'Run options')}</h3>
-            <section className="grok-card-group">
-              <div className="grok-card-row no-active">
-                <span className="grok-row-label">{t('强提醒模式（响铃与弹窗）', 'Alarm Mode (Ring & Alert)')}</span>
-                <Switch
-                  checked={scheduleDraft.alarmMode === 'alarmClock'}
-                  onCheckedChange={checked =>
-                    setScheduleDraft(prev => ({
-                      ...prev,
-                      alarmMode: checked ? 'alarmClock' : 'exact',
-                    }))
-                  }
-                  aria-label={t('强提醒模式（响铃与弹窗）', 'Alarm Mode (Ring & Alert)')}
-                />
-              </div>
-
-              {scheduleDraft.alarmMode === 'alarmClock' && (
-                <div className="grok-card-row no-active">
-                  <span className="grok-row-label">{t('震动提醒', 'Vibrate')}</span>
-                  <Switch
-                    checked={scheduleDraft.vibrate}
-                    onCheckedChange={checked => setScheduleDraft(prev => ({ ...prev, vibrate: checked }))}
-                    aria-label={t('震动提醒', 'Vibrate')}
-                  />
-                </div>
-              )}
-            </section>
+            <ScheduleExecutionOptions
+              variant="mobile"
+              draft={scheduleDraft}
+              disabled={action.busy || scheduleOffline}
+              showAndroidAlarm={isAndroidTarget}
+              exactAlarmGranted={hasLoadedBotSchedules ? botScheduleState.exactAlarmGranted : null}
+              onChangeDraft={setScheduleDraft}
+              onClearValidation={() => onClearScheduleValidation?.()}
+            />
           </div>
 
           {editDeleteTarget && (

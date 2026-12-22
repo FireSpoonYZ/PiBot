@@ -316,6 +316,38 @@ test('schedule recovery: offline or maintenance pauses handoff until notifyOnlin
   assert.equal(f.readRun().handoff.stopEpoch, 7);
 });
 
+test('Center disconnect coalesces missed slots without restarting the Host or replaying a refresh', async t => {
+  const start = Date.parse('2026-04-20T00:00:00Z');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  const task = { id: TASK_ID, revision: 1, owner: OWNER, title: 'skip', prompt: 'Check',
+    enabled: true, repeat: 'interval', intervalMinutes: 1, intervalAnchorAt: start, nextRunAt: start + 60_000 };
+  const f = fixture(t, [], { tasks: [task, { ...task, id: 'catch-up', title: 'catch-up', missedPolicy: 'once' }] });
+  const sent = [];
+  let online = true;
+  const manager = f.open(fencedRuntime({
+    getScheduleFence() { return { ...OWNER, stopEpoch: 7 }; },
+    submitScheduled(_, input) {
+      sent.push(input.title);
+      return receipt('done', { requestId: input.requestId });
+    },
+  }), { isOnline: () => online });
+  online = false;
+  manager.notifyOffline();
+  for (let i = 0; i < 3; i++) t.mock.timers.tick(60_000);
+  assert.deepEqual(f.readState().runs, []);
+  online = true;
+  manager.notifyOnline();
+  await until(() => f.readState().runs.some(run => run.status === 'done'), 'catch-up did not settle');
+  manager.notifyOnline();
+  assert.deepEqual(sent, ['catch-up']);
+  const state = f.readState();
+  assert.deepEqual(state.runs.map(run => run.status), ['skipped_offline', 'done']);
+  assert.ok(state.tasks.every(task => task.nextRunAt === start + 240_000));
+  t.mock.timers.tick(60_000);
+  await until(() => sent.length === 3, 'regular runs did not resume');
+  assert.deepEqual(sent.slice(1).sort(), ['catch-up', 'skip']);
+});
+
 test('one-shots leave the list before admission and recover without a definition after restart', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const task = { id: TASK_ID, revision: 1, owner: OWNER, title: 'One-shot', prompt: 'Check the report',

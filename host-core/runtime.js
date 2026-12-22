@@ -50,8 +50,9 @@ import {
   clearBotBoardResult,
   applyGlobalTasksToBotBoardItem,
   GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW,
-  isSilentAssistantReply,
+  scheduleRunNeedsAttention,
 } from './runtime-bot-board.js';
+import { entryScheduleDelivery, isAllowedScheduleDelivery, isSilentAssistantReply, shouldSuppressScheduleReply } from './turn-delivery.js';
 import { readScopeHistory, readScopeMessage, readScopeMessageDelivery } from './runtime-scope-queries.js';
 import { createWorkContextRuntime } from './runtime-work-contexts.js';
 import { WorkIndex, WorkContextState, workInstructions } from './work-context-docs.js';
@@ -64,8 +65,10 @@ import { createBotSessionRuntime, applySessionResetState } from './runtime-bot-s
 import {
   BotSessionState,
   GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
+  SCHEDULE_SOURCE_TYPE,
   USER_MESSAGE_KIND,
   WORK_TRIGGER_KIND,
+  combineScheduleDeliveries,
   deriveEntryAttribution,
   isAllowedHostSourceType,
 } from './bot-session-context.js';
@@ -345,9 +348,11 @@ export function computeCompletedLastPreview({
   isProactiveAssistantTurn = false,
   isDedicatedAssistantBot = false,
   isGoogleWorkspaceTainted = false,
+  scheduleDelivery = null,
   answerText = '',
 } = {}) {
   if (isProactiveAssistantTurn && isSilentAssistantReply(answerText)) return { skip: true, lastPreview: null };
+  if (shouldSuppressScheduleReply(scheduleDelivery, answerText)) return { skip: true, lastPreview: null };
   if (isGoogleWorkspaceTainted) return { skip: false, lastPreview: GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW };
   if (isProactiveAssistantTurn || isDedicatedAssistantBot) {
     return { skip: false, lastPreview: GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW };
@@ -908,6 +913,7 @@ export async function openRuntime(options) {
     hooks: [hook(GenerationTask, botBoardResultHooks(() => harness, {
       dataPrivacy,
       isProactiveAssistantTurn: sessions.isProactiveAssistantTurn,
+      getScheduleDelivery: sessions.getScheduleDelivery,
       isDedicatedAssistantBot: async (conversationId, context) => {
         if (!harness || conversationId === undefined || conversationId === null) return false;
         try {
@@ -1943,6 +1949,16 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     const isProactiveAssistantTurn = [input?.data?.turn?.sender, input?.data?.attribution].some(
       (sender) => sender?.kind === 'host' && sender.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
     );
+    let scheduleDelivery = isProactiveAssistantTurn ? null : entryScheduleDelivery(input);
+    if (shouldSuppressScheduleReply(scheduleDelivery, formatted.answerText ?? '')) {
+      const answer = await harness.commit(tx => tx.entry(record.answer), CTX);
+      const frozenDelivery = await sessions.getScheduleDelivery(record.conversationId, answer?.byTaskId, CTX);
+      scheduleDelivery = combineScheduleDeliveries([scheduleDelivery, frozenDelivery]);
+      if (scheduleDelivery !== null) {
+        const conversation = await harness.conversation(record.conversationId, CTX);
+        if (await scheduleRunNeedsAttention(conversation, record.entry, answer, CTX)) scheduleDelivery = null;
+      }
+    }
     // The privacy scan already finds the real pi.reset through this answer, including on legacy sessions.
     const privacy = await dataPrivacy.inspectConversationPrivacy(record.conversationId, {
       throughEntryId: record.answer,
@@ -1956,6 +1972,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       isProactiveAssistantTurn,
       isDedicatedAssistantBot,
       isGoogleWorkspaceTainted,
+      scheduleDelivery,
       answerText: formatted.answerText || '',
     });
     if (previewDecision.skip) return;
@@ -2533,14 +2550,21 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     const trustedContinuationTurn = meta.continuationTurn ?? null;
     const trustedWaitId = meta.continuationWaitId ?? null;
     const trustedSourceType = typeof meta.trustedSourceType === 'string' ? meta.trustedSourceType : null;
+    const trustedScheduleDelivery = isAllowedScheduleDelivery(meta.trustedScheduleDelivery)
+      ? meta.trustedScheduleDelivery
+      : null;
     const trustedDataBoundary = isTrustedDataBoundary(meta.trustedDataBoundary) ? meta.trustedDataBoundary : null;
     const kind = input?.origin?.sender?.kind === 'host' ? 'host' : 'user';
     const safeInput = isPlainObject(input) ? { ...input } : {};
     delete safeInput.dispatchContext;
     delete safeInput.continuationTurn;
     delete safeInput.continuationWaitId;
+    delete safeInput.scheduleDelivery;
     const sourceType = kind === 'host' && trustedSourceType !== null && isAllowedHostSourceType(trustedSourceType)
       ? trustedSourceType
+      : null;
+    const scheduleDelivery = kind === 'host' && sourceType === SCHEDULE_SOURCE_TYPE && trustedScheduleDelivery !== null
+      ? trustedScheduleDelivery
       : null;
     const dataBoundary = kind === 'host' && trustedDataBoundary !== null
       ? trustedDataBoundary
@@ -2555,6 +2579,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
           kind,
           name: typeof safeInput?.origin?.sender?.name === 'string' ? safeInput.origin.sender.name : null,
           ...(sourceType !== null ? { sourceType } : {}),
+          ...(scheduleDelivery !== null ? { scheduleDelivery } : {}),
         },
         ...(dataBoundary !== null ? { dataBoundary } : {}),
         replyTo: typeof safeInput?.origin?.replyTo === 'string' ? safeInput.origin.replyTo : null,
@@ -2959,6 +2984,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       botAdmissions.suspend();
       plugins.suspend();
       plugins.abortActions();
+      schedules.notifyOffline();
       learning.notifyOffline();
       return serial(async () => {
         await abortConversations();
@@ -3507,6 +3533,9 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       if (isPlainObject(input) && (input.continuationTurn !== undefined || input.continuationWaitId !== undefined)) {
         throw errWithCode('wait continuation metadata is not allowed on public submit', 'INVALID_ARGUMENT');
       }
+      if (isPlainObject(input) && input.scheduleDelivery !== undefined) {
+        throw errWithCode('scheduleDelivery is not allowed on public submit', 'INVALID_ARGUMENT');
+      }
       // 停止代次必须在任何 await/排队前捕获：受理晚于停止的在飞 submit 以旧代次
       // 持久化并在同事务内作废为 cancelled 回执；停止后受理的新代次输入允许新运行。
       return submitPrimary(botId, input, turns.stopEpoch(botId));
@@ -3528,8 +3557,9 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
 
     submitScheduled(botId, input) {
       assertNonBlank(botId, 'botId');
-      if (!isPlainObject(input) || Object.keys(input).some((key) => !['requestId', 'text', 'stopEpoch', 'title'].includes(key)) ||
+      if (!isPlainObject(input) || Object.keys(input).some((key) => !['requestId', 'text', 'stopEpoch', 'title', 'delivery'].includes(key)) ||
           (input.title !== undefined && typeof input.title !== 'string') ||
+          (input.delivery !== undefined && !isAllowedScheduleDelivery(input.delivery)) ||
           !Number.isSafeInteger(input.stopEpoch) || input.stopEpoch < 0 || input.stopEpoch > turns.stopEpoch(botId)) {
         throw errWithCode('invalid schedule handoff', 'INVALID_ARGUMENT');
       }
@@ -3545,7 +3575,10 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         requestId: input.requestId,
         text: input.text,
         origin: { sender: { kind: 'host', name: scheduleName }, replyTo: null },
-      }, input.stopEpoch, { trustedSourceType: 'schedule' });
+      }, input.stopEpoch, {
+        trustedSourceType: 'schedule',
+        ...(input.delivery !== undefined ? { trustedScheduleDelivery: input.delivery } : {}),
+      });
     },
 
     submitTaskDispatch: async (botId, input, capturedStopEpoch = turns.stopEpoch(botId)) => {

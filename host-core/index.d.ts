@@ -1915,6 +1915,8 @@ export interface HostServiceOptions {
   expectedDeviceId?: string;
   /** Optional trusted JS native bridge for Android tools; never persisted as a settings field. */
   nativeBridge?: NativeBridge;
+  /** Private Android scheduler lifecycle, not a control operation. */
+  onScheduleConnection?: (connected: boolean) => void;
 }
 
 export interface HostServiceStatus {

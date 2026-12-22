@@ -834,7 +834,7 @@ test('host-schedules & runtime: newly armed runs pass trimmed task.title while l
     );
     assert.ok(submitScheduledMatch, 'host-core/runtime.js must define submitScheduled(botId, input)');
     const submitScheduledBody = submitScheduledMatch[0];
-    assert.match(submitScheduledBody, /\['requestId',\s*'text',\s*'stopEpoch',\s*'title'\]/);
+    assert.match(submitScheduledBody, /\['requestId',\s*'text',\s*'stopEpoch',\s*'title',\s*'delivery'\]/);
     assert.match(submitScheduledBody, /input\.title\s*!==\s*undefined\s*&&\s*typeof\s+input\.title\s*!==\s*'string'/);
     assert.match(submitScheduledBody, /input\.title\.trim\(\)\.slice\(\s*0\s*,\s*200\s*\)/);
     assert.match(submitScheduledBody, /:\s*'定时任务'/);

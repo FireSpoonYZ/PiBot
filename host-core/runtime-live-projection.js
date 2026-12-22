@@ -18,13 +18,19 @@
 import { projectToolPresentation, toolPresentationBytes } from './tool-presentation.js';
 import { projectCodemodeCalls, projectNestedToolFields } from './tool-call-summary.js';
 import { MAX_LIVE_JSON_BYTES, projectGoogleApprovalHistoryEntry } from './remote-live-protocol.js';
-import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../center-contract/google-workspace.js';
 import {
   deriveEntryAttribution,
   GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
   questionnaireWaitKey,
 } from './bot-session-context.js';
-import { isSilentAssistantReply } from './runtime-bot-board.js';
+import {
+  entryScheduleDelivery,
+  isPendingInteraction,
+  isSilentAssistantReply,
+  shouldSuppressScheduleReply,
+  trustedSenderScheduleDelivery,
+} from './turn-delivery.js';
+import { assistantFailed, toolResultNeedsAttention } from './runtime-bot-board.js';
 import { readTaskTurnNotices } from './generation-failure.js';
 import {
   normalizeBodyParts,
@@ -554,16 +560,6 @@ function entryTextUnits(entry) {
   return units;
 }
 
-function isPendingInteraction(presentation) {
-  if (presentation?.kind === GOOGLE_APPROVAL_PRESENTATION_KIND) {
-    return presentation.status === 'pending' || presentation.status === 'submitting';
-  }
-  if (presentation?.kind === 'google-browser-takeover') {
-    return presentation.phase !== 'bot';
-  }
-  return presentation?.status === 'pending' &&
-    (presentation.kind === 'questionnaire' || presentation.kind === 'vault-unlock' || presentation.kind === 'google-account-select');
-}
 
 /** 投影工具槽、白名单 presentation 与嵌套摘要，不带原始参数/details/诊断。 */
 function projectTool(slot, budget, waitPresentations) {
@@ -744,6 +740,10 @@ function isGoogleAssistantTriggerEntry(entry) {
   return false;
 }
 
+function triggerSuppressionModeOf(entry) {
+  return isGoogleAssistantTriggerEntry(entry) ? 'proactive-google' : entryScheduleDelivery(entry);
+}
+
 function triggerRequestIdOf(entry) {
   const data = entry?.data;
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
@@ -751,24 +751,17 @@ function triggerRequestIdOf(entry) {
   return typeof candidate === 'string' && candidate !== '' ? candidate : null;
 }
 
-function extractRawAssistantText(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  const parts = [];
-  for (const block of content) {
-    if (block && block.type === 'text' && typeof block.text === 'string') {
-      parts.push(block.text);
-    }
-  }
-  return parts.join('\n');
-}
 
 /**
- * 识别已完结且最终答复为静默（空串或 `(pass)`）的 `google-workspace-assistant` 后台巡检轮，
- * 将其触发条目与过程/答复条目一并从实时可见历史中隐藏（不改动底层 Durable 审计记录）。
- * 正在运行中的轮、含错误或挂起交互卡的轮一律保留可见。
+ * 识别已完结且无错误无待交互的静默后台轮：
+ * - `google-workspace-assistant`：最终答复为静默（空串或 `(pass)`）
+ * - 受信定时 `schedule` + `onChange`：最终答复为静默（空串或 `(pass)`）
+ * - 受信定时 `schedule` + `silent`：正常结束无论是否有文字均静默
+ * 将其触发条目与过程/答复条目一并从实时可见历史中隐藏（不改动底层 Durable 审计记录，
+ * 也不在 live wire 增加新字段或破坏旧客户端）。正在运行、出错/中止、含挂起交互卡、
+ * 混入人类/非静默输入、普通定时或人类消息的轮次一律保留可见。
  */
-function collectSilentProactiveAssistantEntryIds(entries, sessionState, live, effectiveResetId, waitPresentations) {
+function collectSuppressedTurnEntryIds(entries, sessionState, live, effectiveResetId, waitPresentations) {
   const suppressed = new Set();
   if (!Array.isArray(entries) || entries.length === 0) return suppressed;
   const activeTaskId = live?.run?.taskId !== undefined && live?.run?.taskId !== null
@@ -780,22 +773,28 @@ function collectSilentProactiveAssistantEntryIds(entries, sessionState, live, ef
 
   const groupsByKey = new Map();
   let currentSequentialKey = null;
-  let lastGroupKey = null;
+  let lastTriggerWasGroupKey = null;
+  let hasPendingNonSuppressibleInput = false;
+  let latestSeenResetId = effectiveResetId;
 
-  const ensureGroup = (key) => {
+  const ensureGroup = (key, mode = null) => {
     let group = groupsByKey.get(key);
     if (!group) {
       group = {
         key,
+        mode,
         requestId: null,
         entryIds: [],
         taskIds: new Set(),
-        assistantCount: 0,
-        textParts: [],
-        hasError: false,
-        hasPendingInteraction: false,
+        hasFinalAssistant: false,
+        finalText: '',
+        needsAttention: false,
+        nonSuppressible: false,
+        mixedWhenUnverified: false,
       };
       groupsByKey.set(key, group);
+    } else if (group.mode === null && mode !== null) {
+      group.mode = mode;
     }
     return group;
   };
@@ -804,20 +803,24 @@ function collectSilentProactiveAssistantEntryIds(entries, sessionState, live, ef
     if (!entry || !Number.isSafeInteger(entry.id)) continue;
     if (effectiveResetId > 0 && entry.id <= effectiveResetId) continue;
     if (entry.kind === 'pi.reset') {
+      if (entry.id > latestSeenResetId) latestSeenResetId = entry.id;
       groupsByKey.clear();
       currentSequentialKey = null;
-      lastGroupKey = null;
+      lastTriggerWasGroupKey = null;
+      hasPendingNonSuppressibleInput = false;
       continue;
     }
     if (entry.kind === 'pi.compaction') continue;
-    if (isGoogleAssistantTriggerEntry(entry)) {
+    const triggerMode = triggerSuppressionModeOf(entry);
+    if (triggerMode !== null) {
       const reqId = triggerRequestIdOf(entry);
       const key = reqId !== null ? `req:${reqId}` : `entry:${entry.id}`;
-      const group = ensureGroup(key);
+      const group = ensureGroup(key, triggerMode);
       if (reqId !== null) group.requestId = reqId;
+      if (hasPendingNonSuppressibleInput) group.mixedWhenUnverified = true;
       group.entryIds.push(entry.id);
       currentSequentialKey = key;
-      lastGroupKey = key;
+      lastTriggerWasGroupKey = key;
       continue;
     }
     if (
@@ -826,19 +829,33 @@ function collectSilentProactiveAssistantEntryIds(entries, sessionState, live, ef
       entry.kind === 'pi.user' ||
       entry.kind === 'host.scope-message'
     ) {
+      for (const openGroup of groupsByKey.values()) {
+        if (!openGroup.hasFinalAssistant) openGroup.mixedWhenUnverified = true;
+      }
+      hasPendingNonSuppressibleInput = true;
       currentSequentialKey = null;
+      lastTriggerWasGroupKey = null;
       continue;
     }
     let targetKey = null;
+    let resolvedTurnMode = null;
     const taskKey = entry.byTaskId !== undefined && entry.byTaskId !== null ? String(entry.byTaskId) : null;
     if (taskKey !== null && sessionState) {
       const mappedReq = sessionState.turnByTask?.[taskKey];
       if (typeof mappedReq === 'string' && mappedReq !== '') {
         const turn = sessionState.completedTurns?.[mappedReq]
           ?? (sessionState.activeTurn?.requestId === mappedReq ? sessionState.activeTurn : null);
-        if (turn?.sender?.kind === 'host' && turn?.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE) {
+        const delivery = trustedSenderScheduleDelivery(turn?.sender);
+        if (turn?.sender?.kind === 'host' && turn.sender.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE) {
           targetKey = `req:${mappedReq}`;
+          resolvedTurnMode = 'proactive-google';
+        } else if (delivery !== null) {
+          targetKey = `req:${mappedReq}`;
+          resolvedTurnMode = delivery;
         } else if (turn) {
+          const existing = groupsByKey.get(`req:${mappedReq}`);
+          if (existing) existing.nonSuppressible = true;
+          hasPendingNonSuppressibleInput = false;
           currentSequentialKey = null;
           continue;
         }
@@ -846,14 +863,25 @@ function collectSilentProactiveAssistantEntryIds(entries, sessionState, live, ef
     }
     if (targetKey === null) {
       const attrReplyTo = entry.data?.attribution?.replyTo;
-      if (typeof attrReplyTo === 'string' && groupsByKey.has(`req:${attrReplyTo}`)) {
-        targetKey = `req:${attrReplyTo}`;
+      if (typeof attrReplyTo === 'string' && attrReplyTo !== '') {
+        if (groupsByKey.has(`req:${attrReplyTo}`)) {
+          targetKey = `req:${attrReplyTo}`;
+        } else {
+          hasPendingNonSuppressibleInput = false;
+          currentSequentialKey = null;
+          continue;
+        }
       } else if (currentSequentialKey !== null) {
         targetKey = currentSequentialKey;
       }
     }
-    if (targetKey === null) continue;
-    const group = ensureGroup(targetKey);
+    if (targetKey === null) {
+      if (Array.isArray(entry.model) && entry.model.some((m) => m?.role === 'assistant')) {
+        hasPendingNonSuppressibleInput = false;
+      }
+      continue;
+    }
+    const group = ensureGroup(targetKey, resolvedTurnMode);
     if (targetKey.startsWith('req:') && group.requestId === null) {
       group.requestId = targetKey.slice(4);
     }
@@ -862,33 +890,72 @@ function collectSilentProactiveAssistantEntryIds(entries, sessionState, live, ef
     for (const message of entry.model ?? []) {
       if (!message || typeof message !== 'object') continue;
       if (message.role === 'assistant') {
-        group.assistantCount += 1;
-        if (
-          message.stopReason === 'error' ||
-          (typeof message.errorMessage === 'string' && message.errorMessage.trim() !== '')
-        ) {
-          group.hasError = true;
+        if (assistantFailed(message)) group.needsAttention = true;
+        group.hasFinalAssistant = message.stopReason !== 'toolUse' && toolCallsFromBlocks(message.content).length === 0;
+        // A progress update before a tool call is not the final onChange report.
+        const text = textFromBlocks(message.content, MAX_MESSAGE_UNITS);
+        if (text.truncated && group.hasFinalAssistant && group.mode !== 'silent') group.needsAttention = true;
+        if (group.mode === 'proactive-google') {
+          if (!isSilentAssistantReply(text.text)) group.needsAttention = true;
+        } else if (group.hasFinalAssistant) {
+          group.finalText = text.text;
         }
-        const txt = extractRawAssistantText(message.content).trim();
-        if (txt) group.textParts.push(txt);
       } else if (message.role === 'toolResult') {
+        group.hasFinalAssistant = false;
         const waitKey = questionnaireWaitKey(message.details, entry.byTaskId);
         const wait = waitKey === null ? null : waitPresentations?.get(waitKey);
-        const pres = projectToolPresentation(wait?.details ?? message.details);
-        if (isPendingInteraction(pres)) group.hasPendingInteraction = true;
+        if (toolResultNeedsAttention(message, wait?.details)) group.needsAttention = true;
       }
     }
   }
 
+  const runFailure =
+    latestSeenResetId > 0 &&
+    live?.runFailure?.first != null &&
+    live.runFailure.first <= latestSeenResetId
+      ? null
+      : (live?.runFailure ?? null);
+
   for (const group of groupsByKey.values()) {
-    if (group.assistantCount === 0 || group.hasError || group.hasPendingInteraction) continue;
+    if (group.nonSuppressible || group.mode === null) continue;
+    let mode = group.mode;
+    let verifiedBySession = false;
+    if (group.requestId !== null && sessionState) {
+      const frozenTurn = sessionState.completedTurns?.[group.requestId]
+        ?? (sessionState.activeTurn?.requestId === group.requestId ? sessionState.activeTurn : null);
+      if (frozenTurn) {
+        if (mode === 'proactive-google') {
+          if (
+            frozenTurn.sender?.kind !== 'host' ||
+            frozenTurn.sender?.sourceType !== GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE
+          ) {
+            continue;
+          }
+          verifiedBySession = true;
+        } else {
+          mode = trustedSenderScheduleDelivery(frozenTurn.sender);
+          if (mode === null) continue;
+          verifiedBySession = true;
+        }
+      }
+    }
+    if (!verifiedBySession && group.mixedWhenUnverified) continue;
+    if (!group.hasFinalAssistant || group.needsAttention) continue;
+    if (runFailure !== null) {
+      const failureFirst = runFailure.first;
+      if (
+        (Number.isSafeInteger(failureFirst) && group.entryIds.includes(failureFirst)) ||
+        group.key === lastTriggerWasGroupKey
+      ) {
+        continue;
+      }
+    }
     if (activeTaskId !== null) {
       if (group.taskIds.has(activeTaskId)) continue;
       if (activeRequestId !== null && group.requestId === activeRequestId) continue;
-      if (activeRequestId === null && group.key === lastGroupKey) continue;
+      if (activeRequestId === null && group.key === lastTriggerWasGroupKey) continue;
     }
-    const joinedText = group.textParts.join('\n').trim();
-    if (isSilentAssistantReply(joinedText)) {
+    if (mode === 'proactive-google' || shouldSuppressScheduleReply(mode, group.finalText)) {
       for (const id of group.entryIds) suppressed.add(id);
     }
   }
@@ -958,7 +1025,7 @@ export function projectLiveState(view, sessionState = null, extras = null) {
       ? extras.resetEntryId
       : 0;
   let effectiveResetId = Math.max(sessionResetId, fallbackResetId);
-  const suppressedProactiveEntryIds = collectSilentProactiveAssistantEntryIds(
+  const suppressedTurnEntryIds = collectSuppressedTurnEntryIds(
     entries,
     sessionState,
     live,
@@ -977,7 +1044,7 @@ export function projectLiveState(view, sessionState = null, extras = null) {
     if (effectiveResetId > 0 && Number.isSafeInteger(entry?.id) && entry.id <= effectiveResetId) {
       break;
     }
-    if (Number.isSafeInteger(entry?.id) && suppressedProactiveEntryIds.has(entry.id)) {
+    if (Number.isSafeInteger(entry?.id) && suppressedTurnEntryIds.has(entry.id)) {
       continue;
     }
     const projected = projectEntry(entry, sessionState, budget, extras?.waitPresentations, extras?.turnNoticesDoc);

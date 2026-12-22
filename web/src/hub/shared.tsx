@@ -218,7 +218,13 @@ export type BotScheduleRepeat =
   | 'weekly'
   | 'monthly'
   | 'statutoryWorkday'
-  | 'statutoryHoliday';
+  | 'statutoryHoliday'
+  | 'cron'
+  | 'interval';
+
+export type BotScheduleCalendarFilter = 'all' | 'statutoryWorkday' | 'statutoryHoliday';
+export type BotScheduleDelivery = 'always' | 'onChange' | 'silent';
+export type BotScheduleMissedPolicy = 'skip' | 'once';
 
 export interface BotScheduleLatestRun {
   status: string;
@@ -236,11 +242,21 @@ export interface BotScheduleTask {
   title: string;
   prompt?: string;
   repeat: BotScheduleRepeat;
-  time: string;
+  /** Single HH:mm trigger time; absent on cron/interval and multi-time tasks. */
+  time?: string;
+  /** Multiple unique HH:mm trigger times (1..24); mutually exclusive with `time`. */
+  times?: string[];
   date?: string;
   weekday?: number;
   weekdays?: number[];
   monthDay?: number;
+  cron?: string;
+  calendarFilter?: BotScheduleCalendarFilter;
+  intervalMinutes?: number;
+  /** Read-only Host anchor timestamp (ms) for fixed-interval preview alignment; never write back. */
+  readonly intervalAnchorAt?: number;
+  delivery?: BotScheduleDelivery;
+  missedPolicy?: BotScheduleMissedPolicy;
   alarmMode?: 'alarmClock' | 'exact';
   vibrate?: boolean;
   nextRunAt: number;
@@ -259,13 +275,22 @@ export interface BotScheduleState {
 export interface BotScheduleDraft {
   id?: string;
   revision?: number;
+  enabled?: boolean;
   title: string;
   prompt: string;
   repeat: BotScheduleRepeat;
   time: string;
+  times: string[];
   date?: string;
   weekdays: number[];
   monthDay: number;
+  cron: string;
+  calendarFilter: BotScheduleCalendarFilter;
+  intervalMinutes: number;
+  /** Read-only anchor from Host detail for preview alignment only; never emitted to Host. */
+  intervalAnchorAt?: number;
+  delivery: BotScheduleDelivery;
+  missedPolicy: BotScheduleMissedPolicy;
   alarmMode: 'alarmClock' | 'exact';
   vibrate: boolean;
 }
@@ -285,7 +310,7 @@ export function formatScheduleNextRun(
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-      hour12: false,
+      hourCycle: 'h23',
     }).format(nextRunAt);
   } catch {
     return new Date(nextRunAt).toLocaleString();

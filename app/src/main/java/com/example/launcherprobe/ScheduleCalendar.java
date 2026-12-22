@@ -92,7 +92,7 @@ final class ScheduleCalendar {
     /** Notices describe every year searched, not just the year of the selected occurrence. */
     void describe(JSONObject result, ScheduleRule rule, long after, long next, ZoneId zone) throws Exception {
         if (!rule.isStatutory()) return;
-        String fallback = "statutoryWorkday".equals(rule.repeat) ? "周一至周五" : "周六日";
+        String fallback = rule.isStatutoryWorkday() ? "周一至周五" : "周六日";
         result.put("calendarFallback", "暂按" + fallback + "执行");
         if (!CHINA_ZONES.contains(zone.getId())) {
             result.put("calendarNotice", UNSUPPORTED);

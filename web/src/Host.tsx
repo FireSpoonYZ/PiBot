@@ -4,11 +4,14 @@ import { sameBrokerSession, sameBrokerTarget } from './connection/identity.ts';
 import { confirmFoundCreateBot } from './connection/pendingRecords.ts';
 import {
   buildScheduleSaveAction,
+  createDefaultScheduleDraft,
   hasScheduleDraftChanges,
   loadScheduleEditDetail,
+  sampleScheduleHostNow,
   scheduleOnceRefresh,
   scheduleValidationMessage,
   type ScheduleDeleteTarget,
+  type ScheduleDraftValidationIssue,
 } from './scheduleEditing.ts';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission, matchesSubmissionOwner } from './connection/composerReceipt.ts';
@@ -221,6 +224,7 @@ import {
   BotScheduleTask,
   BotScheduleState,
   BotScheduleDraft,
+  normalizePlatformKind,
   TurnAdmissionCarrier,
   appendTextToBodyParts,
   chatPendingOwnerKey,
@@ -997,17 +1001,9 @@ export function HostPage({
   const [scheduleEditing, setScheduleEditing] = useState<'new' | 'edit' | null>(null);
   const [scheduleDeleteTarget, setScheduleDeleteTarget] = useState<ScheduleDeleteTarget | null>(null);
   const [scheduleCustomWeekdays, setScheduleCustomWeekdays] = useState(false);
-  const [scheduleDraft, setScheduleDraft] = useState<BotScheduleDraft>({
-    title: '',
-    prompt: '',
-    repeat: 'daily',
-    time: '08:00',
-    weekdays: [1, 2, 3, 4, 5],
-    monthDay: 1,
-    alarmMode: 'alarmClock',
-    vibrate: true,
-  });
+  const [scheduleDraft, setScheduleDraft] = useState<BotScheduleDraft>(() => createDefaultScheduleDraft({ androidDefaults: true }));
   const [scheduleDraftBaseline, setScheduleDraftBaseline] = useState<BotScheduleDraft | null>(null);
+  const [scheduleValidationIssue, setScheduleValidationIssue] = useState<ScheduleDraftValidationIssue | null>(null);
   const [scheduleDetail, setScheduleDetail] = useState<{
     session: number;
     current: () => boolean;
@@ -2403,6 +2399,7 @@ export function HostPage({
     setScheduleEditing(null);
     setScheduleDraftBaseline(null);
     setScheduleDeleteTarget(null);
+    setScheduleValidationIssue(null);
   }, [scheduleOwner, screen === 'bot-schedules']);
 
   const scopeAccountRef = useRef({ key: scopeAccountKey, confirmedCenter, confirmedLocalId, accessEpoch });
@@ -3005,7 +3002,7 @@ export function HostPage({
               ? raw.timeZone
               : Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
           sampledAt: Date.now(),
-          now: typeof raw.now === 'number' ? raw.now : Date.now(),
+          now: typeof raw.now === 'number' && Number.isFinite(raw.now) && raw.now > 0 ? raw.now : Date.now(),
         };
         setBotScheduleState({ ...nextState, botKey: bot.key });
         setBotSchedulesLoadError('');
@@ -5235,18 +5232,12 @@ export function HostPage({
     if (action.busy) return;
     scheduleEditSessionRef.current += 1;
     setScheduleDetail(null);
+    setScheduleValidationIssue(null);
     action.setError('');
     setScheduleCustomWeekdays(false);
-    const initialDraft: BotScheduleDraft = {
-      title: '',
-      prompt: '',
-      repeat: 'daily',
-      time: '08:00',
-      weekdays: [1, 2, 3, 4, 5],
-      monthDay: 1,
-      alarmMode: 'alarmClock',
-      vibrate: true,
-    };
+    const androidDefaults =
+      !activeBot || activeBot.hostKind === 'local' || normalizePlatformKind(activeBot.platform) === 'android';
+    const initialDraft = createDefaultScheduleDraft({ androidDefaults });
     setScheduleDraft(initialDraft);
     setScheduleDraftBaseline(initialDraft);
     setScheduleEditing('new');
@@ -5311,6 +5302,7 @@ export function HostPage({
       setScheduleCustomWeekdays(result.edit.customWeekdays);
       setScheduleDraft(result.edit.draft);
       setScheduleDraftBaseline(result.edit.baseline);
+      setScheduleValidationIssue(null);
       setScheduleEditing('edit');
     } catch (err) {
       if (current()) {
@@ -5342,6 +5334,7 @@ export function HostPage({
     setScheduleEditing(null);
     setScheduleDraftBaseline(null);
     setScheduleDeleteTarget(null);
+    setScheduleValidationIssue(null);
   };
 
   const handleDeleteSchedule = (task: ScheduleDeleteTarget) =>
@@ -5352,8 +5345,18 @@ export function HostPage({
 
   const handleSaveSchedule = () => {
     if (!scheduleEditing) return;
-    const saved = buildScheduleSaveAction(scheduleEditing, scheduleDraft, scheduleDraftBaseline);
-    if (!saved.ok) { action.setError(scheduleValidationMessage(saved.issue, t)); return; }
+    const sampledNow =
+      !scheduleOffline && botScheduleState.botKey === activeBot?.key && botScheduleState.timeZone
+        ? sampleScheduleHostNow(botScheduleState, Date.now())
+        : null;
+    const previewClock = sampledNow !== null ? { now: sampledNow, timeZone: botScheduleState.timeZone } : undefined;
+    const saved = buildScheduleSaveAction(scheduleEditing, scheduleDraft, scheduleDraftBaseline, previewClock);
+    if (!saved.ok) {
+      setScheduleValidationIssue(saved.issue);
+      action.setError(saved.issue === 'missing_edit_baseline' ? scheduleValidationMessage(saved.issue, t) : '');
+      return;
+    }
+    setScheduleValidationIssue(null);
     if (saved.input) return writeSchedule(saved.input, closeScheduleEditor);
     closeScheduleEditor();
   };
@@ -8033,6 +8036,11 @@ export function HostPage({
           scheduleOpeningId={scheduleOpeningId}
           scheduleDetailError={scheduleDetailError}
           onDismissScheduleDetailError={() => setScheduleDetail(prev => (prev?.error ? null : prev))}
+          scheduleValidationIssue={scheduleValidationIssue}
+          onClearScheduleValidation={() => {
+            setScheduleValidationIssue(null);
+            if (action.error) action.setError('');
+          }}
           action={action}
           onBack={() => {
             if (!popScreen()) nav.resetTo({ screen: 'hub' });

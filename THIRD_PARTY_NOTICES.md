@@ -7,6 +7,12 @@ by Anthony Fu, based on the [QR Code generator by Project Nayuki](https://github
 Its [MIT license and copyright notices](assets/licenses/uqr-0.1.3-MIT.txt) ship as
 `licenses/uqr-0.1.3-MIT.txt` in the Android, desktop and standalone Center web assets.
 
+## Croner (schedule expressions)
+
+The Host and shared schedule editor use [Croner 11.2.0](https://github.com/Hexagon/croner),
+Copyright (c) 2015–2026 Hexagon. The [MIT license](assets/licenses/croner-11.2.0-MIT.txt)
+ships in the Android, desktop and standalone Center web assets.
+
 ## Bitwarden Password Manager CLI
 
 The center image bundles the unmodified official npm OSS build of

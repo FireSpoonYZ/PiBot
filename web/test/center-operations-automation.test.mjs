@@ -12,6 +12,8 @@ import { registerTaskRoutes } from '../../center-server/tasks.js';
 import { registerWebhookRoutes } from '../../center-server/webhooks.js';
 import { openHost } from '../../host-core/host.js';
 import { createScheduleManager } from '../../host-core/host-schedules.js';
+import { createScheduleTools } from '../../host-core/schedule-tools.js';
+import { PrimaryIndex } from '../../host-core/runtime-docs.js';
 import { zonedWallTimeToEpochMs } from '../../host-core/schedule-calendar.js';
 
 const BOT_COORD = { kind: 'bot', deviceId: 'dev-1', botId: 'bot-coord' };
@@ -386,6 +388,457 @@ test('openOperations exposes dated one-shot schedule create/update with schema, 
     assert.deepEqual((await list(botActor)).tasks, []);
     await assert.rejects(ops.call(reader, 'automation_schedule_get', { ...target, id: created.task.id }),
       { code: 'NOT_FOUND' });
+  } finally {
+    await schedules.close();
+    host.close();
+    fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    env.close();
+  }
+});
+
+test('automation_schedule_* validates times/cron/interval/delivery/missedPolicy, immediate update formats, and strips internal fields', async () => {
+  const env = createAutomationHarness();
+  try {
+    // Valid multi-time, cron + calendarFilter, and interval creates forward normalized payloads.
+    const multiTime = await env.handlers.automation_schedule_create({
+      deviceId: 'dev-1',
+      botId: 'bot-coord',
+      title: 'Twice Daily',
+      prompt: 'Check inbox summary',
+      repeat: 'daily',
+      times: ['08:00', '20:00'],
+      delivery: 'onChange',
+      missedPolicy: 'once',
+    }, OAUTH_CLIENT);
+    assert.deepEqual(multiTime.input.times, ['08:00', '20:00']);
+    assert.equal(Object.hasOwn(multiTime.input, 'time'), false);
+    assert.equal(multiTime.input.delivery, 'onChange');
+    assert.equal(multiTime.input.missedPolicy, 'once');
+
+    const cronCreated = await env.handlers.automation_schedule_create({
+      title: 'Four Slots',
+      prompt: 'Check metrics',
+      repeat: 'cron',
+      cron: '0 8-20/4 * * *',
+      calendarFilter: 'statutoryWorkday',
+      delivery: 'silent',
+    }, BOT_COORD);
+    assert.equal(cronCreated.input.cron, '0 8-20/4 * * *');
+    assert.equal(cronCreated.input.calendarFilter, 'statutoryWorkday');
+    assert.equal(cronCreated.input.delivery, 'silent');
+    assert.equal(Object.hasOwn(cronCreated.input, 'time'), false);
+    assert.equal(Object.hasOwn(cronCreated.input, 'times'), false);
+
+    const intervalCreated = await env.handlers.automation_schedule_create({
+      title: 'Interval Check',
+      prompt: 'Check queue depth',
+      repeat: 'interval',
+      intervalMinutes: 90,
+      missedPolicy: 'once',
+    }, BOT_COORD);
+    assert.equal(intervalCreated.input.intervalMinutes, 90);
+    assert.equal(intervalCreated.input.missedPolicy, 'once');
+
+    // Valid partial update patches pass format checks and defer final merge validation to Host.
+    for (const patch of [
+      { times: ['09:00', '18:00'] },
+      { cron: '0 8-20/4 * * *', calendarFilter: 'statutoryHoliday' },
+      { cron: '0 8 * JAN-MAR MON-FRI' },
+      { intervalMinutes: 120 },
+      { delivery: 'silent', missedPolicy: 'once' },
+      { date: null },
+    ]) {
+      const res = await env.handlers.automation_schedule_update({
+        id: SAMPLE_UUID,
+        revision: 1,
+        ...patch,
+      }, BOT_COORD);
+      assert.equal(res.action, 'update');
+    }
+
+    const callsBeforeRejects = env.bridgeCalls.length;
+    const tooManyTimes = Array.from({ length: 25 }, (_, idx) => `${String(idx % 24).padStart(2, '0')}:${idx < 24 ? '00' : '30'}`);
+
+    // Invalid creates must fail before invoking Host RPC.
+    for (const badCreate of [
+      { title: 'T', prompt: 'P', repeat: 'daily', time: '08:00', times: ['08:00'] },
+      { title: 'T', prompt: 'P', repeat: 'once', times: ['08:00'] },
+      { title: 'T', prompt: 'P', repeat: 'daily', times: [] },
+      { title: 'T', prompt: 'P', repeat: 'daily', times: ['08:00', '08:00'] },
+      { title: 'T', prompt: 'P', repeat: 'daily', times: tooManyTimes },
+      { title: 'T', prompt: 'P', repeat: 'daily', calendarFilter: 'statutoryWorkday' },
+      { title: 'T', prompt: 'P', repeat: 'cron', cron: '0 8-20/4 * * *', time: '08:00' },
+      { title: 'T', prompt: 'P', repeat: 'cron', cron: '0 8-20/4 * * *', times: ['08:00'] },
+      { title: 'T', prompt: 'P', repeat: 'cron', cron: '0 0 8 * * *' },
+      { title: 'T', prompt: 'P', repeat: 'cron', cron: '@hourly' },
+      { title: 'T', prompt: 'P', repeat: 'cron', cron: '0 8 * * MONDAY' },
+      { title: 'T', prompt: 'P', repeat: 'cron', cron: '0 '.repeat(130).trim() },
+      { title: 'T', prompt: 'P', repeat: 'interval', intervalMinutes: 0 },
+      { title: 'T', prompt: 'P', repeat: 'interval', intervalMinutes: 525601 },
+      { title: 'T', prompt: 'P', repeat: 'interval', intervalMinutes: 1.5 },
+      { title: 'T', prompt: 'P', repeat: 'interval', intervalMinutes: 60, time: '08:00' },
+      { title: 'T', prompt: 'P', repeat: 'interval', intervalMinutes: 60, calendarFilter: 'all' },
+      { title: 'T', prompt: 'P', repeat: 'daily', time: '08:00', delivery: 'quiet' },
+      { title: 'T', prompt: 'P', repeat: 'daily', time: '08:00', missedPolicy: 'all' },
+      { title: 'T', prompt: 'P', repeat: 'cron', cron: '0 8-20/4 * * *', cronFields: {} },
+      { title: 'T', prompt: 'P', repeat: 'interval', intervalMinutes: 30, intervalAnchorAt: 1000 },
+    ]) {
+      await assert.rejects(
+        () => env.handlers.automation_schedule_create(badCreate, BOT_COORD),
+        (err) => err?.code === 'INVALID_ARGUMENT',
+      );
+    }
+
+    // Update must immediately validate newly supplied field formats and intra-patch conflicts before RPC.
+    for (const badPatch of [
+      { time: '08:00', times: ['08:00'] },
+      { times: [] },
+      { times: ['08:00', '08:00'] },
+      { times: tooManyTimes },
+      { cron: 'not-a-cron' },
+      { cron: '0 8-20/4 * * *', time: '08:00' },
+      { cron: '0 8-20/4 * * *', intervalMinutes: 30 },
+      { calendarFilter: 'weekend' },
+      { intervalMinutes: 0 },
+      { intervalMinutes: 525601 },
+      { intervalMinutes: 2.5 },
+      { delivery: 'quiet' },
+      { missedPolicy: 'all' },
+      { date: '2027-02-29' },
+      { repeat: 'cron', time: '09:00' },
+      { repeat: 'interval', cron: '0 8-20/4 * * *' },
+      { repeat: 'once', times: ['08:00'] },
+      { repeat: 'daily', date: '2028-02-29' },
+      { cronFields: {} },
+      { intervalAnchorAt: 1234 },
+    ]) {
+      await assert.rejects(
+        () => env.handlers.automation_schedule_update({
+          id: SAMPLE_UUID,
+          revision: 1,
+          ...badPatch,
+        }, BOT_COORD),
+        (err) => err?.code === 'INVALID_ARGUMENT',
+      );
+    }
+    assert.equal(env.bridgeCalls.length, callsBeforeRejects);
+
+    // Internal fields cronFields/intervalAnchorAt are never exposed in receipts.
+    const leakyHandlers = createHandlers({
+      bridge: {
+        async call(_deviceId, method, params) {
+          assert.equal(method, 'scheduleTask');
+          if (params.input.action === 'list') {
+            return {
+              now: 1000,
+              timeZone: 'UTC',
+              tasks: [{
+                id: SAMPLE_UUID,
+                repeat: 'cron',
+                cron: '0 8-20/4 * * *',
+                nextRunAt: 2000,
+                cronFields: { leaked: true },
+                intervalAnchorAt: 1000,
+              }],
+              nextCursor: null,
+            };
+          }
+          return {
+            timeZone: 'UTC',
+            task: {
+              id: SAMPLE_UUID,
+              repeat: 'interval',
+              intervalMinutes: 30,
+              nextRunAt: 2000,
+              nextRuns: [2000, 3800],
+              cronFields: { leaked: true },
+              intervalAnchorAt: 1000,
+            },
+          };
+        },
+      },
+    });
+    const sanitizedGet = await leakyHandlers.automation_schedule_get({ id: SAMPLE_UUID }, BOT_COORD);
+    assert.equal(Object.hasOwn(sanitizedGet.task, 'cronFields'), false);
+    assert.equal(Object.hasOwn(sanitizedGet.task, 'intervalAnchorAt'), false);
+    assert.deepEqual(sanitizedGet.task.nextRuns, [2000, 3800]);
+    const sanitizedList = await leakyHandlers.automation_schedule_list({}, BOT_COORD);
+    assert.equal(Object.hasOwn(sanitizedList.tasks[0], 'cronFields'), false);
+    assert.equal(Object.hasOwn(sanitizedList.tasks[0], 'intervalAnchorAt'), false);
+  } finally {
+    env.close();
+  }
+});
+
+test('Bot schedule_task and authorized MCP automation_schedule_* share validation, CAS, nextRuns receipts, and auth boundaries', async (t) => {
+  const fixedNow = Date.parse('2026-04-20T00:00:00Z');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: fixedNow });
+
+  const env = createAutomationHarness();
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-center-schedule-parity-'));
+  const host = openHost({ dataRoot });
+  const bot = host.createBot({ requestId: 'test-schedule-parity', role: 'Scheduler', cwd: dataRoot, makePrimary: true });
+  const schedules = createScheduleManager({ host, getRuntime: () => null, isOnline: () => true });
+  schedules.start();
+  const fakeHarness = {
+    async snapshot(doc) {
+      if (doc === PrimaryIndex) {
+        return { byPrimary: { [bot.primaryConversationId]: 100 } };
+      }
+      return null;
+    },
+  };
+  const [scheduleTool] = createScheduleTools({
+    host,
+    getHarness: () => fakeHarness,
+    schedules,
+  });
+  const callTool = async (args) => {
+    const res = await scheduleTool.execute(args, { conversationId: 100, taskId: 1 }, {});
+    return { isError: Boolean(res.isError), data: JSON.parse(res.output[0].text) };
+  };
+
+  try {
+    const target = { deviceId: host.deviceId, botId: bot.botId };
+    let bridgeCallCount = 0;
+    const ops = openOperations({
+      store: env.store,
+      owner: env.owner,
+      bridge: {
+        async call(deviceId, method, params) {
+          bridgeCallCount += 1;
+          assert.equal(deviceId, host.deviceId);
+          assert.equal(method, 'scheduleTask');
+          assert.equal(params.botId, target.botId);
+          return schedules.execute(bot, params.input);
+        },
+      },
+    });
+
+    const reader = { kind: 'oauth', clientId: 'mcp-reader', scopes: ['pibot:automation:read'] };
+    const writer = { kind: 'oauth', clientId: 'mcp-writer', scopes: ['pibot:automation:write'] };
+    const unrelated = { kind: 'oauth', clientId: 'mcp-msg', scopes: ['pibot:messages:read', 'pibot:messages:write'] };
+    const noScope = { kind: 'oauth', clientId: 'mcp-empty', scopes: [] };
+
+    // Unauthorized callers are rejected before touching Host RPC.
+    for (const [actor, opName, args] of [
+      [reader, 'automation_schedule_create', { ...target, title: 'Denied', prompt: 'Denied', repeat: 'cron', cron: '0 8-20/4 * * *' }],
+      [reader, 'automation_schedule_update', { ...target, id: SAMPLE_UUID, revision: 1, title: 'Denied' }],
+      [reader, 'automation_schedule_set_enabled', { ...target, id: SAMPLE_UUID, revision: 1, enabled: false }],
+      [reader, 'automation_schedule_delete', { ...target, id: SAMPLE_UUID, revision: 1 }],
+      [writer, 'automation_schedule_list', target],
+      [writer, 'automation_schedule_get', { ...target, id: SAMPLE_UUID }],
+      [unrelated, 'automation_schedule_list', target],
+      [unrelated, 'automation_schedule_create', { ...target, title: 'Denied', prompt: 'Denied', repeat: 'interval', intervalMinutes: 30 }],
+      [noScope, 'automation_schedule_list', target],
+      [null, 'automation_schedule_list', target],
+    ]) {
+      await assert.rejects(ops.call(actor, opName, args), { code: 'FORBIDDEN' });
+    }
+    assert.equal(bridgeCallCount, 0);
+
+    // 1. Bot creates cron + calendarFilter + delivery=onChange + missedPolicy=once via schedule_task.
+    const botCron = await callTool({
+      action: 'create',
+      title: '工作日四时段巡检',
+      prompt: '检查关键指标，无异常则仅回复 (pass)',
+      repeat: 'cron',
+      cron: '0 8-20/4 * * *',
+      calendarFilter: 'statutoryWorkday',
+      delivery: 'onChange',
+      missedPolicy: 'once',
+      alarmMode: 'exact',
+    });
+    assert.equal(botCron.isError, false);
+    const cronTask = botCron.data.task;
+    assert.equal(cronTask.repeat, 'cron');
+    assert.equal(typeof cronTask.nextRunAt, 'number');
+    assert.ok(cronTask.nextRunAt > fixedNow);
+    assert.ok(Array.isArray(cronTask.nextRuns));
+    assert.equal(cronTask.nextRuns.length, 5);
+    assert.equal(cronTask.nextRuns[0], cronTask.nextRunAt);
+    for (let i = 1; i < cronTask.nextRuns.length; i += 1) {
+      assert.ok(cronTask.nextRuns[i] > cronTask.nextRuns[i - 1]);
+    }
+    assert.equal(Object.hasOwn(cronTask, 'cronFields'), false);
+    assert.equal(Object.hasOwn(cronTask, 'intervalAnchorAt'), false);
+    assert.equal(Object.hasOwn(cronTask, 'prompt'), false);
+
+    // 2. Authorized MCP reader inspects the exact same task via automation_schedule_get and list.
+    const mcpDetail = await ops.call(reader, 'automation_schedule_get', { ...target, id: cronTask.id });
+    assert.equal(mcpDetail.task.id, cronTask.id);
+    assert.equal(mcpDetail.task.cron, '0 8-20/4 * * *');
+    assert.equal(mcpDetail.task.calendarFilter, 'statutoryWorkday');
+    assert.equal(mcpDetail.task.delivery, 'onChange');
+    assert.equal(mcpDetail.task.missedPolicy, 'once');
+    assert.equal(mcpDetail.task.alarmMode, 'exact');
+    assert.equal(mcpDetail.task.nextRunAt, cronTask.nextRunAt);
+    assert.deepEqual(mcpDetail.task.nextRuns, cronTask.nextRuns);
+    assert.equal(Object.hasOwn(mcpDetail.task, 'cronFields'), false);
+    assert.equal(Object.hasOwn(mcpDetail.task, 'intervalAnchorAt'), false);
+
+    // 3. Authorized MCP writer creates multi-time, interval, and dated once tasks.
+    const mcpTimes = await ops.call(writer, 'automation_schedule_create', {
+      ...target,
+      title: '早晚摘要',
+      prompt: '生成摘要',
+      repeat: 'daily',
+      times: ['08:00', '20:00'],
+      delivery: 'silent',
+    });
+    assert.equal(mcpTimes.task.nextRuns.length, 5);
+    assert.equal(mcpTimes.task.nextRuns[0], mcpTimes.task.nextRunAt);
+    assert.equal(Object.hasOwn(mcpTimes.task, 'cronFields'), false);
+    assert.equal(Object.hasOwn(mcpTimes.task, 'intervalAnchorAt'), false);
+
+    const mcpInterval = await ops.call(writer, 'automation_schedule_create', {
+      ...target,
+      title: '90 分钟巡检',
+      prompt: '检查队列',
+      repeat: 'interval',
+      intervalMinutes: 90,
+      missedPolicy: 'once',
+    });
+    assert.equal(mcpInterval.task.nextRuns.length, 5);
+    assert.equal(mcpInterval.task.nextRuns[0], mcpInterval.task.nextRunAt);
+    for (let i = 1; i < mcpInterval.task.nextRuns.length; i += 1) {
+      assert.equal(mcpInterval.task.nextRuns[i] - mcpInterval.task.nextRuns[i - 1], 90 * 60_000);
+    }
+    assert.equal(Object.hasOwn(mcpInterval.task, 'intervalAnchorAt'), false);
+
+    const mcpOnce = await ops.call(writer, 'automation_schedule_create', {
+      ...target,
+      title: '单次闰日提醒',
+      prompt: '提醒复盘',
+      repeat: 'once',
+      time: '20:00',
+      date: '2028-02-29',
+    });
+    assert.equal(mcpOnce.task.nextRuns.length, 1);
+    assert.equal(mcpOnce.task.nextRuns[0], mcpOnce.task.nextRunAt);
+
+    // 4. Cross-surface CAS and setEnabled nextRuns semantics (disabled -> [], enabled -> 5).
+    const mcpUpdated = await ops.call(writer, 'automation_schedule_update', {
+      ...target,
+      id: cronTask.id,
+      revision: cronTask.revision,
+      cron: '30 9-17/4 * * *',
+    });
+    assert.equal(mcpUpdated.task.revision, 2);
+    assert.equal(mcpUpdated.task.nextRuns.length, 5);
+    assert.equal(Object.hasOwn(mcpUpdated.task, 'cronFields'), false);
+
+    const staleBotUpdate = await callTool({
+      action: 'update',
+      id: cronTask.id,
+      revision: 1,
+      title: '过期版本更新',
+    });
+    assert.equal(staleBotUpdate.isError, true);
+    assert.equal(staleBotUpdate.data.code, 'REQUEST_CONFLICT');
+
+    const botDisabled = await callTool({
+      action: 'setEnabled',
+      id: cronTask.id,
+      revision: 2,
+      enabled: false,
+    });
+    assert.equal(botDisabled.isError, false);
+    assert.equal(botDisabled.data.task.revision, 3);
+    assert.equal(botDisabled.data.task.enabled, false);
+    assert.equal(botDisabled.data.task.nextRunAt, 0);
+    assert.deepEqual(botDisabled.data.task.nextRuns, []);
+
+    const disabledDetail = await ops.call(reader, 'automation_schedule_get', { ...target, id: cronTask.id });
+    assert.equal(disabledDetail.task.nextRunAt, 0);
+    assert.deepEqual(disabledDetail.task.nextRuns, []);
+
+    const mcpReenabled = await ops.call(writer, 'automation_schedule_set_enabled', {
+      ...target,
+      id: cronTask.id,
+      revision: 3,
+      enabled: true,
+    });
+    assert.equal(mcpReenabled.task.revision, 4);
+    assert.equal(mcpReenabled.task.enabled, true);
+    assert.equal(mcpReenabled.task.nextRuns.length, 5);
+    assert.equal(mcpReenabled.task.nextRuns[0], mcpReenabled.task.nextRunAt);
+
+    // 5. Host merged validation on update catches cross-mode mismatches, while valid transitions succeed.
+    await assert.rejects(
+      ops.call(writer, 'automation_schedule_update', {
+        ...target,
+        id: mcpTimes.task.id,
+        revision: mcpTimes.task.revision,
+        calendarFilter: 'statutoryWorkday',
+      }),
+      { code: 'INVALID_ARGUMENT' },
+    );
+    const botBadMerge = await callTool({
+      action: 'update',
+      id: mcpOnce.task.id,
+      revision: mcpOnce.task.revision,
+      times: ['09:00', '18:00'],
+    });
+    assert.equal(botBadMerge.isError, true);
+    assert.equal(botBadMerge.data.code, 'INVALID_ARGUMENT');
+
+    for (const missingFieldPatch of [{ repeat: 'cron' }, { repeat: 'interval' }]) {
+      await assert.rejects(
+        ops.call(writer, 'automation_schedule_update', {
+          ...target,
+          id: mcpTimes.task.id,
+          revision: mcpTimes.task.revision,
+          ...missingFieldPatch,
+        }),
+        { code: 'INVALID_ARGUMENT' },
+      );
+    }
+
+    const transitioned = await ops.call(writer, 'automation_schedule_update', {
+      ...target,
+      id: mcpTimes.task.id,
+      revision: mcpTimes.task.revision,
+      repeat: 'interval',
+      intervalMinutes: 45,
+    });
+    assert.equal(transitioned.task.repeat, 'interval');
+    assert.equal(transitioned.task.nextRuns.length, 5);
+    assert.equal(transitioned.task.nextRuns[1] - transitioned.task.nextRuns[0], 45 * 60_000);
+    assert.equal(Object.hasOwn(transitioned.task, 'intervalAnchorAt'), false);
+
+    // 6. Both MCP and schedule_task reject internal fields on input and never expose them in list.
+    for (const badExtra of [{ cronFields: {} }, { intervalAnchorAt: fixedNow }]) {
+      await assert.rejects(
+        ops.call(writer, 'automation_schedule_create', {
+          ...target,
+          title: 'Bad Internal',
+          prompt: 'No internal fields',
+          repeat: 'interval',
+          intervalMinutes: 30,
+          ...badExtra,
+        }),
+        { code: 'INVALID_ARGUMENT' },
+      );
+      const botBadExtra = await callTool({
+        action: 'create',
+        title: 'Bad Internal',
+        prompt: 'No internal fields',
+        repeat: 'interval',
+        intervalMinutes: 30,
+        ...badExtra,
+      });
+      assert.equal(botBadExtra.isError, true);
+      assert.equal(botBadExtra.data.code, 'INVALID_ARGUMENT');
+    }
+
+    const listed = await ops.call(reader, 'automation_schedule_list', target);
+    assert.equal(listed.tasks.length, 4);
+    for (const summary of listed.tasks) {
+      assert.equal(Object.hasOwn(summary, 'cronFields'), false);
+      assert.equal(Object.hasOwn(summary, 'intervalAnchorAt'), false);
+      assert.equal(Object.hasOwn(summary, 'prompt'), false);
+    }
   } finally {
     await schedules.close();
     host.close();

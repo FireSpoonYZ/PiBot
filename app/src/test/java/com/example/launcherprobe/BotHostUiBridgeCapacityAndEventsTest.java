@@ -479,13 +479,23 @@ public class BotHostUiBridgeCapacityAndEventsTest {
                     .put("nodeVersion", "v24.18.0")
                     .put("platform", "android")
                     .put("arch", "arm64");
+            List<Boolean> scheduleConnections = new ArrayList<>();
             BotHostProcess hostProcess = BotHostProcess.createForTest(app, hostInit, new BotHostProcess.Listener() {
+                @Override public void onScheduleConnection(BotHostProcess p, boolean online) {
+                    scheduleConnections.add(online);
+                }
                 @Override public void onReady(BotHostProcess p, JSONObject ready) { }
                 @Override public void onNativeFrame(BotHostProcess p, JSONObject frame) { }
                 @Override public void onCenterEvent(BotHostProcess p, String event) { hostEvents.incrementAndGet(); }
                 @Override public void onExit(BotHostProcess p, int exitCode, boolean graceful) { }
             });
+            JSONObject connection = new JSONObject().put("type", "schedule_connection");
+            hostProcess.handleMessageForTest(connection.put("online", false));
             hostProcess.handleMessageForTest(hostReady);
+            hostProcess.handleMessageForTest(connection.put("online", "false"));
+            hostProcess.handleMessageForTest(connection.put("online", false));
+            hostProcess.handleMessageForTest(connection.put("online", true));
+            assertEquals(Arrays.asList(false, true), scheduleConnections);
             hostProcess.handleMessageForTest(tasksEvent);
             hostProcess.handleMessageForTest(dirEvent);
             hostProcess.handleMessageForTest(capsEvent);

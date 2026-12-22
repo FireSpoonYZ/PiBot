@@ -9,7 +9,7 @@ Host 负责 Bot 登记、会话执行与本机工具，客户端 broker 负责�
 - Host 源码包声明的 Node.js 最低版本为 24.22.2，构建与开发使用 CI 的 26.13.0。存储用 Node 内置 SQLite（`node:sqlite`），登记数据库为 `dataRoot/host.sqlite`。新数据目录及库文件由 Host 建立。
 - `openHost` 负责登记，`openRuntime` 负责 Pi Durable 会话、受管能力与本机工具。本机客户端使用认证 HTTP/SSE，远端客户端通过设备中继访问固定控制接口。群聊与 Bot 私聊使用独立工作上下文。
 - 写入由 SQLite 事务保护，重复请求重试安全。
-- 单次任务（`repeat=once`）在 Host 记录本次运行的同一事务中删除定义，不等待执行结果。离线错过或容量不足时保留跳过记录，不补发。删除定义不取消已触发的执行；触发前暂停的任务及以前已停用的记录不作清理。
+- 单次任务（`repeat=once`）在 Host 记录本次运行的同一事务中删除定义，不等待执行结果。离线错过默认跳过，可用 `missedPolicy=once` 在重启或重连后补一次；容量不足仍跳过。删除定义不取消已触发的执行；触发前暂停的任务及以前已停用的记录不作清理。
 - `host.sqlite` 仍只保存登记数据，Durable 使用独立的 `durable.sqlite`；`runtime-owner.sqlite` 的 SQLite 事务锁保证单进程所有权。
 - Android 使用 APK 内的 Node Mobile 运行 Host。设备验证按对应平台文档的版本和范围理解。 [Android 客户端](../mobile/README.md)
 - dataRoot（数据库/记录）与 cwd（工具默认工作目录）分离：不 `process.chdir`；工具在 Bot Host 中运行，以 cwd 为默认工作目录，write/edit 会写入该目录。
@@ -1396,7 +1396,7 @@ Node Mobile 24.18.0 内嵌 icu_small（ICU 78.3）缺分词数据，Intl.Segment
 
 ### 新 Host schedule_task
 
-新 Host 定时任务仅限 Android 原生桥且主私聊，归属持久可信，不接受模型自报身份；unsafe 不自动重放。每定义修订 CAS；每个发生时刻先持久记录提交标记与请求 ID，之后最多提交一次，后续只读查询；删除定义仍保留已尝试运行的对账。Host 仅显式启动时运行，离线错过不补发，新接收器不因广播自动拉起 Host；独立存储与签名日历资产，公开 v2 方法仍 35，迁移私有本地接口不进 HTTP/relay。
+[定时任务与交接语义](../docs/always-on-runtime.md#定时任务)以目标 Host 为准。桌面使用 Node 调度，Android 使用原生 AlarmManager；两端通过 Host 的 Croner 解析五段表达式，Android 仅持久化受信桥生成的匹配字段和原表达式，不接受客户端提供的编译结果。保留单次指定日期、法定日历及旧的单时刻数据。按任务修订做 CAS，到期交接冻结请求 ID 和停止代次。任务在目标 Bot 的主私聊执行，离线默认跳过，可选择恢复后补一次；广播不自动拉起已停止的 Host。以下为早期 Android 验收记录。
 
 ### 验收范围（父合成 Windows 私有桥 + emulator-5556/m15_api36）
 

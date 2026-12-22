@@ -21,7 +21,11 @@
  */
 
 import { WEBHOOK_NAME_MAX, WEBHOOK_INSTRUCTION_MAX, validWebhookText } from '../../center-contract/webhookFields.js';
-import { normalizeScheduleControlParams } from '../../host-core/schedule-protocol.js';
+import { SCHEDULE_MUTABLE_KEYS } from '../../center-contract/operations/automation.js';
+import {
+  normalizeScheduleControlParams,
+  sanitizeScheduleReceipt,
+} from '../../host-core/schedule-protocol.js';
 import { createGoogleRuleHandlers } from './google-rules.js';
 
 const WEBHOOK_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -34,19 +38,6 @@ const TASK_ADOPTION_PHASE_SET = new Set(['recorded', 'adjusting', 'needs_scope',
 
 const SCHEDULE_LIST_FIELDS = new Set(['deviceId', 'botId', 'cursor', 'limit', 'enabled']);
 const SCHEDULE_GET_FIELDS = new Set(['deviceId', 'botId', 'id']);
-const SCHEDULE_MUTABLE_KEYS = [
-  'title',
-  'prompt',
-  'skills',
-  'repeat',
-  'time',
-  'date',
-  'weekday',
-  'weekdays',
-  'monthDay',
-  'alarmMode',
-  'vibrate',
-];
 const SCHEDULE_CREATE_FIELDS = new Set(['deviceId', 'botId', ...SCHEDULE_MUTABLE_KEYS]);
 const SCHEDULE_UPDATE_FIELDS = new Set(['deviceId', 'botId', 'id', 'revision', ...SCHEDULE_MUTABLE_KEYS]);
 const SCHEDULE_SET_ENABLED_FIELDS = new Set(['deviceId', 'botId', 'id', 'revision', 'enabled']);
@@ -582,6 +573,9 @@ async function getExistingWebhook(deps, id) {
 }
 
 export function createHandlers(deps = {}) {
+  const callScheduleRpc = async (deviceId, params) =>
+    sanitizeScheduleReceipt(await deps.bridge.call(deviceId, 'scheduleTask', params));
+
   const executeBotTaskMutation = (payload, actor) => {
     if (typeof deps?.store?.executeTaskAction !== 'function') {
       fail('INTERNAL_ERROR', 'Task store is unavailable');
@@ -606,7 +600,7 @@ export function createHandlers(deps = {}) {
       if (inputArgs.limit !== undefined) input.limit = inputArgs.limit;
       if (inputArgs.enabled !== undefined) input.enabled = inputArgs.enabled;
       const params = normalizeScheduleControlParams({ botId, input });
-      return deps.bridge.call(deviceId, 'scheduleTask', params);
+      return callScheduleRpc(deviceId, params);
     },
 
     async automation_schedule_get(args, rawActor) {
@@ -618,7 +612,7 @@ export function createHandlers(deps = {}) {
         botId,
         input: { action: 'get', id: inputArgs.id },
       });
-      return deps.bridge.call(deviceId, 'scheduleTask', params);
+      return callScheduleRpc(deviceId, params);
     },
 
     async automation_schedule_create(args, rawActor) {
@@ -631,7 +625,7 @@ export function createHandlers(deps = {}) {
         if (inputArgs[key] !== undefined) input[key] = inputArgs[key];
       }
       const params = normalizeScheduleControlParams({ botId, input });
-      return deps.bridge.call(deviceId, 'scheduleTask', params);
+      return callScheduleRpc(deviceId, params);
     },
 
     async automation_schedule_update(args, rawActor) {
@@ -655,7 +649,7 @@ export function createHandlers(deps = {}) {
         fail('INVALID_ARGUMENT', 'At least one schedule field must be provided to update');
       }
       const params = normalizeScheduleControlParams({ botId, input });
-      return deps.bridge.call(deviceId, 'scheduleTask', params);
+      return callScheduleRpc(deviceId, params);
     },
 
     async automation_schedule_set_enabled(args, rawActor) {
@@ -672,7 +666,7 @@ export function createHandlers(deps = {}) {
           enabled: inputArgs.enabled,
         },
       });
-      return deps.bridge.call(deviceId, 'scheduleTask', params);
+      return callScheduleRpc(deviceId, params);
     },
 
     async automation_schedule_delete(args, rawActor) {
@@ -688,7 +682,7 @@ export function createHandlers(deps = {}) {
           revision: inputArgs.revision,
         },
       });
-      return deps.bridge.call(deviceId, 'scheduleTask', params);
+      return callScheduleRpc(deviceId, params);
     },
 
     // ---- Center Global Tasks ----

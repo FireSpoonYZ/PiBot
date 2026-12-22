@@ -66,6 +66,9 @@ final class BotHostProcess {
 
         void onNativeFrame(BotHostProcess process, JSONObject frame);
 
+        default void onScheduleConnection(BotHostProcess process, boolean online) {
+        }
+
         /** 客户端模式中心轻量事件（仅白名单事件名，无凭据/URL 负载）。 */
         default void onCenterEvent(BotHostProcess process, String event) {
         }
@@ -770,6 +773,12 @@ final class BotHostProcess {
                 break;
             case "frame":
                 handleFrame(message);
+                break;
+            case "schedule_connection":
+                if (!finished && ready != null && "host".equals(initMode) && listener != null
+                        && message.opt("online") instanceof Boolean online) {
+                    listener.onScheduleConnection(this, online);
+                }
                 break;
             case "center_event":
                 handleCenterEvent(message);

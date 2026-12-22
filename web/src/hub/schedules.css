@@ -36,12 +36,14 @@
 .archived-bot-host,
 .archived-bot-snippet,
 .grok-schedule-next,
+.grok-schedule-summary,
 .grok-schedule-run-notice {
   font-size: var(--text-sm);
   color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+.grok-schedule-summary { color: var(--ink-tertiary); }
 .archived-bot-ttl { margin-left: auto; flex: none; }
 .archived-bot-snippet {
   overflow: hidden;
@@ -92,26 +94,10 @@
   min-height: var(--tap-min);
   padding-inline: var(--space-2);
 }
-.grok-card-row.grok-weekday-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  padding-inline: 0;
+.grok-card-input[aria-invalid="true"] {
+  border-color: var(--state-danger);
 }
-.grok-weekday-chip {
-  flex: 1 0 var(--tap-min);
-  min-width: var(--tap-min);
-  min-height: var(--tap-min);
-  max-width: 4rem;
-  border-radius: var(--radius-md);
-  font-size: var(--text-md);
-  font-weight: var(--weight-medium);
-  color: var(--ink-secondary);
-  background: var(--surface-1);
-}
-.grok-weekday-chip.active { background: var(--signal-primary); color: var(--signal-primary-ink); }
 @media (hover: hover) and (pointer: fine) {
   .grok-schedule-entry:hover:not(:disabled),
   .archived-bot-row:hover { background: var(--surface-1); }
-  .grok-weekday-chip:not(.active):hover { background: var(--surface-inset); }
 }

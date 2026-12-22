@@ -14,6 +14,7 @@ import { WorkIndex, WorkContextState } from './work-context-docs.js';
 import { WorkDecisionState } from './work-decision-state.js';
 import { clearBotBoardResult } from './runtime-bot-board.js';
 import { BotSessionState, deriveEntryAttribution, isAllowedHostSourceType } from './bot-session-context.js';
+import { trustedSenderScheduleDelivery } from './turn-delivery.js';
 import { canDetachPrimaryWait, DurableWait } from './runtime-waits.js';
 import { buildQueuedPreview, extractUserTextFromContent, HOST_CENTER_FILES_DATA_PREFIX, MAX_QUEUED_ITEMS } from './runtime-live-projection.js';
 import { isTrustedDataBoundary } from './google-workspace-privacy.js';
@@ -126,6 +127,7 @@ export function createTurnAdmission(deps) {
     const sourceType = kind === 'host' && isAllowedHostSourceType(origin.sender?.sourceType)
       ? origin.sender.sourceType
       : null;
+    const scheduleDelivery = trustedSenderScheduleDelivery(origin.sender);
     const dataBoundary = kind === 'host' && isTrustedDataBoundary(origin.dataBoundary)
       ? origin.dataBoundary
       : null;
@@ -134,6 +136,7 @@ export function createTurnAdmission(deps) {
         kind,
         ...(name !== null ? { name } : {}),
         ...(sourceType !== null ? { sourceType } : {}),
+        ...(scheduleDelivery !== null ? { scheduleDelivery } : {}),
       },
       ...(dataBoundary !== null ? { dataBoundary } : {}),
       replyTo,
@@ -151,6 +154,7 @@ export function createTurnAdmission(deps) {
     const replyTo = typeof item.origin?.replyTo === 'string' ? item.origin.replyTo : null;
     const source = kind === 'host' && isAllowedHostSourceType(item.origin?.sender?.sourceType)
       ? { sourceType: item.origin.sender.sourceType } : {};
+    const scheduleDelivery = trustedSenderScheduleDelivery(item.origin?.sender);
     const dataBoundary = kind === 'host' && isTrustedDataBoundary(item.origin?.dataBoundary)
       ? { dataBoundary: item.origin.dataBoundary } : {};
     // Trusted Runtime continuations (durable waits and setup cards) use an internal
@@ -188,7 +192,10 @@ export function createTurnAdmission(deps) {
           scopeId: continuation?.scopeId ?? null,
           triggerMessageId: item.requestId,
           replyTo,
-          sender: { kind, deviceId: host.deviceId, ...(name !== null ? { name } : {}), ...source },
+          sender: {
+            kind, deviceId: host.deviceId, ...(name !== null ? { name } : {}), ...source,
+            ...(scheduleDelivery !== null ? { scheduleDelivery } : {}),
+          },
           replyTarget: continuation?.replyTarget ?? { kind: 'primary' },
           stopEpoch: item.stopEpoch,
           ...dataBoundary,

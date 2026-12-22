@@ -60,7 +60,9 @@ final class BotHostSchedules {
     private static final int REQ_SHOW = 2;
 
     private static final Set<String> REPEATS = Set.of("once", "daily", "weekly", "monthly",
-            "statutoryWorkday", "statutoryHoliday");
+            "statutoryWorkday", "statutoryHoliday", "interval", "cron");
+    private static final Set<String> DELIVERIES = Set.of("always", "onChange", "silent");
+    private static final Set<String> MISSED_POLICIES = Set.of("skip", "once");
     private static final Set<String> TERMINAL_RUNS = Set.of("done", "unanswered", "not_sent",
             "skipped_offline", "skipped_capacity");
     private static final Set<String> ACTIVE_RUNS = Set.of("dispatching", "unconfirmed", "queued", "placed");
@@ -68,10 +70,18 @@ final class BotHostSchedules {
     private static final Set<String> SUBMISSION_ACTIVE = Set.of("queued", "placed");
     private static final Set<String> HANDOFF_REJECTED = Set.of("INVALID_ARGUMENT", "INVALID_CWD",
             "BOT_NOT_FOUND", "BOT_ARCHIVED", "MODEL_REQUIRED", "MODEL_NOT_FOUND", "REQUEST_CONFLICT");
-    private static final Set<String> CREATE_FIELDS = Set.of("action", "title", "prompt", "skills", "repeat", "time",
-            "date", "weekday", "weekdays", "monthDay", "alarmMode", "vibrate", "deleteAfterRun");
+    private static final Set<String> CREATE_FIELDS = Set.of("action", "title", "prompt", "skills", "repeat",
+            "time", "times", "date", "weekday", "weekdays", "monthDay", "intervalMinutes", "cron",
+            "calendarFilter", "delivery", "missedPolicy", "alarmMode", "vibrate", "deleteAfterRun");
     private static final Set<String> UPDATE_FIELDS = Set.of("action", "id", "revision", "title", "prompt", "skills",
-            "repeat", "time", "date", "weekday", "weekdays", "monthDay", "alarmMode", "vibrate", "deleteAfterRun");
+            "repeat", "time", "times", "date", "weekday", "weekdays", "monthDay", "intervalMinutes", "cron",
+            "calendarFilter", "delivery", "missedPolicy", "alarmMode", "vibrate", "deleteAfterRun");
+    private static final Set<String> TOOL_CREATE_FIELDS = Set.of("action", "title", "prompt", "skills", "repeat",
+            "time", "times", "date", "weekday", "weekdays", "monthDay", "intervalMinutes", "cron", "cronFields",
+            "calendarFilter", "delivery", "missedPolicy", "alarmMode", "vibrate", "deleteAfterRun");
+    private static final Set<String> TOOL_UPDATE_FIELDS = Set.of("action", "id", "revision", "title", "prompt", "skills",
+            "repeat", "time", "times", "date", "weekday", "weekdays", "monthDay", "intervalMinutes", "cron", "cronFields",
+            "calendarFilter", "delivery", "missedPolicy", "alarmMode", "vibrate", "deleteAfterRun");
     private static final Set<String> MUTATION_ID_FIELDS = Set.of("action", "id", "revision");
     private static final Set<String> ENABLE_FIELDS = Set.of("action", "id", "revision", "enabled");
     private static final Set<String> LIST_FIELDS = Set.of("action", "cursor", "limit", "enabled");
@@ -100,6 +110,7 @@ final class BotHostSchedules {
         final BotHostProcess process;
         final String deviceId;
         boolean ready; // 仅执行器线程访问：初始 reconcile 成功提交后才为 true
+        boolean online = true;
 
         Connection(BotHostManager manager, BotHostProcess process, String deviceId) {
             this.manager = manager;
@@ -215,19 +226,26 @@ final class BotHostSchedules {
         });
     }
 
-    /** 闹钟触发：捕获 Connection，后台执行；仅当仍当前绑定且 ready 才处理。 */
-    void onAlarm() {
-        Connection c;
-        synchronized (connLock) {
-            c = conn;
-        }
-        if (c == null) return;
+    /** 断线时保留原到期时间；仅在同一进程恢复后按离线策略处理一次。 */
+    void onConnectionChanged(BotHostProcess process, boolean online) {
+        Connection c = conn;
+        if (c == null || c.process != process) return;
         executor.execute(() -> {
-            synchronized (connLock) {
-                if (conn != c || !c.ready) return;
+            if (conn != c || !c.ready || c.online == online) return;
+            c.online = online;
+            if (online) {
+                dispatchDueAndReschedule(c, true);
+            } else {
+                if (wakeFuture != null) wakeFuture.cancel(false);
+                wakeFuture = null;
+                cancelAlarms();
             }
-            dispatchDueAndReschedule(c);
         });
+    }
+
+    void onAlarm() {
+        Connection c = conn;
+        if (c != null) executor.execute(() -> dispatchDueAndReschedule(c, false));
     }
 
     /** 系统时间/时区/精确闹钟权限变化：捕获 Connection，后台重算；不补发旧 occurrence。 */
@@ -239,12 +257,13 @@ final class BotHostSchedules {
         if (c == null) return;
         executor.execute(() -> {
             synchronized (connLock) {
-                if (conn != c || !c.ready) return;
+                if (conn != c || !c.ready || !c.online) return;
             }
             try {
                 inTx(db -> {
                     State st = load(db);
-                    dispatchDueLocked(st, true);
+                    // 非重启的时钟/时区/权限变更不补发错过 occurrence（即使 missedPolicy=once）。
+                    dispatchDueLocked(st, true, false);
                     save(db, st);
                     scheduleAlarmsLocked(st);
                     save(db, st);
@@ -343,11 +362,11 @@ final class BotHostSchedules {
         Owner owner = new Owner(deviceId, botId, conversationId);
         switch (action) {
             case "create":
-                requireKeys(input, CREATE_FIELDS);
-                return create(owner, input, sourceTaskId);
+                requireKeys(input, input.has("cron") && !input.isNull("cron") ? TOOL_CREATE_FIELDS : CREATE_FIELDS);
+                return create(owner, input, sourceTaskId, true);
             case "update":
-                requireKeys(input, UPDATE_FIELDS);
-                return update(owner, input);
+                requireKeys(input, input.has("cron") && !input.isNull("cron") ? TOOL_UPDATE_FIELDS : UPDATE_FIELDS);
+                return update(owner, input, true);
             case "delete":
                 requireKeys(input, MUTATION_ID_FIELDS);
                 return delete(owner, input);
@@ -403,11 +422,11 @@ final class BotHostSchedules {
                     JSONObject result = switch (action) {
                         case "create" -> {
                             requireKeys(input, CREATE_FIELDS);
-                            yield enrichPrompt(create(owner, input, 1L));
+                            yield enrichPrompt(create(owner, input, 1L, false));
                         }
                         case "update" -> {
                             requireKeys(input, UPDATE_FIELDS);
-                            yield enrichPrompt(update(owner, input));
+                            yield enrichPrompt(update(owner, input, false));
                         }
                         case "delete" -> {
                             requireKeys(input, MUTATION_ID_FIELDS);
@@ -537,14 +556,14 @@ final class BotHostSchedules {
 
     // ---------- 工具操作 ----------
 
-    private JSONObject create(Owner owner, JSONObject input, long sourceTaskId) {
+    private JSONObject create(Owner owner, JSONObject input, long sourceTaskId, boolean allowCronFields) {
         return inTx(db -> {
             State st = load(db);
             if (st.tasks.length() >= MAX_TASKS) throw new IllegalStateException("任务数已达上限");
             long now = System.currentTimeMillis();
             ZoneId zone = ZoneId.systemDefault();
             String id = UUID.randomUUID().toString();
-            JSONObject task = newTask(owner, input, id, sourceTaskId, now, zone);
+            JSONObject task = newTask(owner, input, id, sourceTaskId, now, zone, allowCronFields);
             st.tasks.put(task);
             save(db, st);
             scheduleAlarmsLocked(st);
@@ -553,7 +572,7 @@ final class BotHostSchedules {
         });
     }
 
-    private JSONObject update(Owner owner, JSONObject input) {
+    private JSONObject update(Owner owner, JSONObject input, boolean allowCronFields) {
         return inTx(db -> {
             State st = load(db);
             String id = requiredId(input);
@@ -562,7 +581,57 @@ final class BotHostSchedules {
             if (index < 0) throw new IllegalStateException("任务不存在");
             JSONObject task = st.tasks.getJSONObject(index);
             if (task.optLong("revision") != revision) throw new IllegalStateException("任务已被修改，请刷新后重试");
+            if (input.has("time") && input.has("times")) {
+                throw new IllegalArgumentException("time 和 times 互斥，只能指定其一");
+            }
+            if (input.has("weekday") && input.has("weekdays")) {
+                throw new IllegalArgumentException("weekday 和 weekdays 互斥，只能指定其一");
+            }
+            if (!allowCronFields && input.has("cronFields")) {
+                throw new IllegalArgumentException("未知参数");
+            }
+            String oldRepeat = task.optString("repeat");
+            int oldIntervalMinutes = task.optInt("intervalMinutes", -1);
+            String targetRepeat = oldRepeat;
+            if (input.has("repeat")) {
+                Object rawRepeat = input.opt("repeat");
+                if (!(rawRepeat instanceof String repeatStr) || !REPEATS.contains(repeatStr)) {
+                    throw new IllegalArgumentException("重复方式无效");
+                }
+                targetRepeat = repeatStr;
+            }
             JSONObject merged = new JSONObject(task.toString());
+            // 先清理旧规则专有字段与互斥对端，再覆盖 input 显式传入字段，确保冲突报错而不静默丢弃。
+            if (input.has("time")) merged.remove("times");
+            if (input.has("times")) merged.remove("time");
+            if (input.has("weekday")) merged.remove("weekdays");
+            if (input.has("weekdays") || merged.has("weekdays")) merged.remove("weekday");
+            if (input.has("cron")) merged.remove("cronFields");
+            if (!"once".equals(targetRepeat)) {
+                merged.remove("date");
+            } else {
+                merged.remove("times");
+            }
+            if (!"weekly".equals(targetRepeat)) {
+                merged.remove("weekday");
+                merged.remove("weekdays");
+            }
+            if (!"monthly".equals(targetRepeat)) {
+                merged.remove("monthDay");
+            }
+            if (!"interval".equals(targetRepeat)) {
+                merged.remove("intervalMinutes");
+                merged.remove("intervalAnchorAt");
+            }
+            if (!"cron".equals(targetRepeat)) {
+                merged.remove("cron");
+                merged.remove("cronFields");
+                merged.remove("calendarFilter");
+            }
+            if ("interval".equals(targetRepeat) || "cron".equals(targetRepeat)) {
+                merged.remove("time");
+                merged.remove("times");
+            }
             Iterator<String> keys = input.keys();
             while (keys.hasNext()) {
                 String key = keys.next();
@@ -571,20 +640,34 @@ final class BotHostSchedules {
                     continue;
                 }
                 if ("action".equals(key) || "id".equals(key) || "revision".equals(key)) continue;
-                merged.put(key, input.get(key));
+                if ("date".equals(key) && input.isNull("date")) {
+                    merged.remove("date");
+                    continue;
+                }
+                Object value = input.get(key);
+                if (value instanceof JSONArray array) {
+                    merged.put(key, new JSONArray(array.toString()));
+                } else if (value instanceof JSONObject object) {
+                    merged.put(key, new JSONObject(object.toString()));
+                } else {
+                    merged.put(key, value);
+                }
             }
-            // weekday/weekdays 互斥合并：更新其一须清除另一，避免旧规则静默生效。
-            if (input.has("weekday") && !input.has("weekdays")) merged.remove("weekdays");
-            if (input.has("weekdays") && !input.has("weekday")) merged.remove("weekday");
-            if (input.opt("date") == JSONObject.NULL
-                    || (!input.has("date") && !"once".equals(merged.optString("repeat")))) {
-                merged.remove("date");
-            }
-            validateTaskFields(merged);
             long now = System.currentTimeMillis();
+            if ("interval".equals(targetRepeat) && (!"interval".equals(oldRepeat)
+                    || !merged.has("intervalAnchorAt") || merged.optInt("intervalMinutes") != oldIntervalMinutes)) {
+                merged.put("intervalAnchorAt", now);
+            }
+            if ("cron".equals(targetRepeat) && !merged.has("calendarFilter")) {
+                merged.put("calendarFilter", "all");
+            }
+            if (!merged.has("delivery")) merged.put("delivery", "always");
+            if (!merged.has("missedPolicy")) merged.put("missedPolicy", "skip");
+            ScheduleRule validatedRule = validateTaskFields(merged);
+            canonicalizeRuleFields(merged, validatedRule);
             ZoneId zone = ZoneId.systemDefault();
             if (merged.optBoolean("enabled", true)) {
-                merged.put("nextRunAt", nextAfter(merged, now, zone));
+                merged.put("nextRunAt", validatedRule.nextAfter(now, zone, calendar()));
             } else {
                 merged.put("nextRunAt", 0L); // 禁用定义不继续触发
             }
@@ -739,7 +822,7 @@ final class BotHostSchedules {
             JSONObject task = st.tasks.getJSONObject(index);
             ZoneId zone = ZoneId.systemDefault();
             try {
-                JSONObject result = alarmStatus(st, zone).put("task", taskDTO(task, st.runs));
+                JSONObject result = alarmStatus(st, zone).put("task", taskDTO(task, st.runs, zone));
                 JSONArray single = new JSONArray().put(task);
                 describeStatutory(result, single, zone);
                 return result;
@@ -790,12 +873,12 @@ final class BotHostSchedules {
             if (count < ids.length) nextCursor = ids[count - 1]; // 仅当仍有剩余匹配任务
             JSONArray page = new JSONArray();
             JSONArray pageRaw = new JSONArray();
+            ZoneId zone = ZoneId.systemDefault();
             for (int i = 0; i < count; i++) {
                 JSONObject task = findTaskById(matched, ids[i]);
                 pageRaw.put(task);
-                page.put(taskSummaryDTO(task, st.runs, true));
+                page.put(taskSummaryDTO(task, st.runs, true, false, zone));
             }
-            ZoneId zone = ZoneId.systemDefault();
             try {
                 JSONObject result = alarmStatus(st, zone).put("tasks", page);
                 result.put("nextCursor", nextCursor == null ? JSONObject.NULL : nextCursor);
@@ -809,14 +892,12 @@ final class BotHostSchedules {
 
     // ---------- 触发、claim 与状态机 ----------
 
-    private void dispatchDueAndReschedule(Connection c) {
-        synchronized (connLock) {
-            if (conn != c || !c.ready) return;
-        }
+    private void dispatchDueAndReschedule(Connection c, boolean reconnect) {
+        if (conn != c || !c.ready || !c.online) return;
         try {
             inTx(db -> {
                 State st = load(db);
-                dispatchDueLocked(st, false);
+                dispatchDueLocked(st, reconnect, reconnect);
                 save(db, st);
                 scheduleAlarmsLocked(st);
                 save(db, st);
@@ -828,8 +909,12 @@ final class BotHostSchedules {
         drive(c);
     }
 
-    /** 快照与单次定义的移除在同一事务提交；离线错过只记跳过，不补执行。 */
-    private void dispatchDueLocked(State st, boolean offline) throws JSONException {
+    /**
+     * 快照与单次定义的移除在同一事务提交。
+     * 离线错过默认跳过；仅当重启或重连且任务显式设置 missedPolicy=once 时使用原 due 补发一次，
+     * 重复任务后继从 now 向未来计算，已存在同 requestId（已提交/已结束/已取消）的 occurrence 不重放。
+     */
+    private void dispatchDueLocked(State st, boolean offline, boolean allowMissedCatchUp) throws JSONException {
         long now = System.currentTimeMillis();
         ZoneId zone = ZoneId.systemDefault();
         for (int i = 0; i < st.tasks.length(); i++) {
@@ -837,24 +922,53 @@ final class BotHostSchedules {
             if (!task.optBoolean("enabled", true)) continue;
             long due = task.optLong("nextRunAt");
             if (due <= 0 || due > now) continue;
-            JSONObject run = newRun(task.optString("id"), task, due, task.optLong("revision"));
-            if (offline || activeRunCount(st) >= MAX_ACTIVE_RUNS) {
-                run.put("status", offline ? "skipped_offline" : "skipped_capacity")
-                        .put("reason", offline ? "offline" : "capacity")
-                        .put("finishedAt", now).put("submitted", true);
-            } else {
-                run.put("status", "dispatching").put("submitted", false);
+            String taskId = task.optString("id");
+            long revision = task.optLong("revision");
+            boolean missedCatchUp = offline && allowMissedCatchUp
+                    && "once".equals(task.optString("missedPolicy", "skip"));
+            String requestId = stableRequestId(taskId, revision, due);
+            if (!hasRunWithRequestId(st, requestId)) {
+                JSONObject run = newRun(taskId, task, due, revision);
+                if (offline && !missedCatchUp) {
+                    run.put("status", "skipped_offline")
+                            .put("reason", "offline")
+                            .put("finishedAt", now).put("submitted", true);
+                } else if (activeRunCount(st) >= MAX_ACTIVE_RUNS) {
+                    run.put("status", "skipped_capacity")
+                            .put("reason", "capacity")
+                            .put("finishedAt", now).put("submitted", true);
+                } else {
+                    run.put("status", "dispatching").put("submitted", false);
+                }
+                if ("once".equals(task.optString("repeat"))) {
+                    run.put("consumedOnce", true);
+                }
+                st.runs.put(run);
+                trimRuns(st);
             }
-            st.runs.put(run);
-            trimRuns(st);
             if ("once".equals(task.optString("repeat"))) {
-                run.put("consumedOnce", true);
                 st.tasks.remove(i);
                 i--;
             } else {
-                task.put("nextRunAt", nextAfter(task, now, zone));
+                try {
+                    task.put("nextRunAt", nextAfter(task, now, zone));
+                } catch (RuntimeException failure) {
+                    // 单条任务在 12 年上限内无后续候选或规则异常时只禁用该任务，不破坏其他任务调度。
+                    task.put("enabled", false);
+                    task.put("nextRunAt", 0L);
+                    task.put("revision", revision + 1);
+                    task.put("updatedAt", now);
+                    log("next-run-unavailable");
+                }
             }
         }
+    }
+
+    private static boolean hasRunWithRequestId(State st, String requestId) throws JSONException {
+        for (int i = 0; i < st.runs.length(); i++) {
+            if (requestId.equals(st.runs.getJSONObject(i).optString("requestId"))) return true;
+        }
+        return false;
     }
 
     private void reconcile(Connection bound) {
@@ -872,7 +986,7 @@ final class BotHostSchedules {
             inTx(db -> {
                 State st = load(db);
                 neutralizeNeverAttempted(st);
-                dispatchDueLocked(st, true);
+                dispatchDueLocked(st, true, true);
                 save(db, st);
                 scheduleAlarmsLocked(st);
                 save(db, st);
@@ -907,7 +1021,7 @@ final class BotHostSchedules {
     private void drive(Connection c) {
         while (true) {
             synchronized (connLock) {
-                if (conn != c || !c.ready) return; // 换代/未 ready 停止
+                if (conn != c || !c.ready || !c.online) return;
             }
             if (inflight != null) return; // 已有一个进行中查询/提交
             if (wakeFuture != null) {
@@ -1026,6 +1140,10 @@ final class BotHostSchedules {
                         .put("requestId", input.getString("requestId"))
                         .put("text", input.getString("text"))
                         .put("stopEpoch", handoff.getLong("stopEpoch"));
+                String delivery = input.optString("delivery", "always");
+                if ("onChange".equals(delivery) || "silent".equals(delivery)) {
+                    params.put("delivery", delivery);
+                }
             } else if ("getScheduleFence".equals(step.inflight.kind)) {
                 method = "getScheduleFence";
                 params = new JSONObject().put("botId", ownerBotId(step.run));
@@ -1099,9 +1217,7 @@ final class BotHostSchedules {
                 save(db, st);
                 handoffReadyRef[0] = ("getScheduleFence".equals(step.inflight.kind) && pendingHandoff(run) != null)
                         || ("getSubmission".equals(step.inflight.kind) && missingRunIds.contains(step.inflight.runId));
-                if ("done".equals(run.optString("status"))) {
-                    vibrateRef[0] = run.optBoolean("vibrate", false);
-                }
+                vibrateRef[0] = shouldVibrateOnDone(run);
                 return run.optString("status");
             });
         } catch (Throwable failure) {
@@ -1136,6 +1252,10 @@ final class BotHostSchedules {
         JSONObject input = handoff.optJSONObject("input");
         if (input == null || !(input.opt("text") instanceof String) || input.optString("text").trim().isEmpty()
                 || !run.optString("requestId").equals(input.optString("requestId"))) return null;
+        if (input.has("delivery")) {
+            Object delivery = input.opt("delivery");
+            if (!"onChange".equals(delivery) && !"silent".equals(delivery)) return null;
+        }
         Object submissionId = run.opt("submissionId");
         String runStatus = run.optString("status");
         if (!ACTIVE_RUNS.contains(runStatus)
@@ -1161,6 +1281,10 @@ final class BotHostSchedules {
                 ? "\nLoad these skills with the read tool before executing: " + skills + "\n" : " ")
                 + run.optString("prompt");
         JSONObject input = new JSONObject().put("requestId", run.optString("requestId")).put("text", text);
+        String delivery = run.optString("delivery", "always");
+        if ("onChange".equals(delivery) || "silent".equals(delivery)) {
+            input.put("delivery", delivery);
+        }
         run.put("handoff", new JSONObject().put("version", 1).put("state", "pending")
                 .put("input", input).put("stopEpoch", ((Number) epoch).longValue()));
         run.put("updatedAt", System.currentTimeMillis());
@@ -1397,7 +1521,8 @@ final class BotHostSchedules {
         PendingIntent clockOp = operation(REQ_ALARM_CLOCK);
         alarms.cancel(exactOp);
         alarms.cancel(clockOp);
-        if (conn == null) {
+        Connection bound = conn;
+        if (bound == null || !bound.online) {
             st.schedulingError = "";
             return;
         }
@@ -1481,7 +1606,7 @@ final class BotHostSchedules {
 
     private void scheduleRetry(Connection c) {
         synchronized (connLock) {
-            if (conn != c || !c.ready) return;
+            if (conn != c || !c.ready || !c.online) return;
             if (wakeFuture != null) wakeFuture.cancel(false);
             wakeFuture = executor.schedule(() -> drive(c), RETRY_DELAY_MS, TimeUnit.MILLISECONDS);
         }
@@ -1520,8 +1645,17 @@ final class BotHostSchedules {
     }
 
     private JSONObject newTask(Owner owner, JSONObject input, String id, long sourceTaskId,
-                               long now, ZoneId zone) {
+                               long now, ZoneId zone, boolean allowCronFields) {
         try {
+            if (input.has("time") && input.has("times")) {
+                throw new IllegalArgumentException("time 和 times 互斥，只能指定其一");
+            }
+            if (input.has("weekday") && input.has("weekdays")) {
+                throw new IllegalArgumentException("weekday 和 weekdays 互斥，只能指定其一");
+            }
+            if (!allowCronFields && input.has("cronFields")) {
+                throw new IllegalArgumentException("未知参数");
+            }
             JSONObject task = new JSONObject();
             task.put("id", id);
             task.put("revision", 1L);
@@ -1535,18 +1669,37 @@ final class BotHostSchedules {
                     .put("conversationId", owner.conversationId));
             copyField(input, task, "title");
             copyField(input, task, "prompt");
-            task.put("skills", input.has("skills") ? input.get("skills") : new JSONArray());
+            if (input.has("skills")) {
+                Object rawSkills = input.get("skills");
+                task.put("skills", rawSkills instanceof JSONArray a ? new JSONArray(a.toString()) : rawSkills);
+            } else {
+                task.put("skills", new JSONArray());
+            }
             copyField(input, task, "repeat");
-            copyField(input, task, "time");
+            if (input.has("time")) copyField(input, task, "time");
+            if (input.has("times")) copyField(input, task, "times");
             if (input.has("date")) copyField(input, task, "date");
             if (input.has("weekday")) copyField(input, task, "weekday");
             if (input.has("weekdays")) copyField(input, task, "weekdays");
             if (input.has("monthDay")) copyField(input, task, "monthDay");
+            if (input.has("intervalMinutes")) copyField(input, task, "intervalMinutes");
+            if (input.has("cron")) copyField(input, task, "cron");
+            if (allowCronFields && input.has("cronFields")) copyField(input, task, "cronFields");
+            if (input.has("calendarFilter")) copyField(input, task, "calendarFilter");
+            if ("interval".equals(task.optString("repeat"))) {
+                task.put("intervalAnchorAt", now);
+            }
+            if ("cron".equals(task.optString("repeat")) && !task.has("calendarFilter")) {
+                task.put("calendarFilter", "all");
+            }
+            task.put("delivery", strictEnum3(input, "delivery", "always", "onChange", "silent", "always"));
+            task.put("missedPolicy", strictEnum(input, "missedPolicy", "skip", "once", "skip"));
             task.put("alarmMode", strictEnum(input, "alarmMode", "alarmClock", "exact", "alarmClock"));
             task.put("vibrate", strictBoolean(input, "vibrate", false));
             strictBoolean(input, "deleteAfterRun", false); // 兼容旧客户端，但不再保存此选项。
-            validateTaskFields(task);
-            task.put("nextRunAt", nextAfter(task, now, zone));
+            ScheduleRule validatedRule = validateTaskFields(task);
+            canonicalizeRuleFields(task, validatedRule);
+            task.put("nextRunAt", validatedRule.nextAfter(now, zone, calendar()));
             return task;
         } catch (JSONException impossible) {
             throw new IllegalArgumentException("参数无效");
@@ -1556,7 +1709,13 @@ final class BotHostSchedules {
     private static void copyField(JSONObject from, JSONObject to, String key) throws JSONException {
         Object value = from.opt(key);
         if (value == null || JSONObject.NULL.equals(value)) throw new IllegalArgumentException("缺少必要参数");
-        to.put(key, value);
+        if (value instanceof JSONArray array) {
+            to.put(key, new JSONArray(array.toString()));
+        } else if (value instanceof JSONObject object) {
+            to.put(key, new JSONObject(object.toString()));
+        } else {
+            to.put(key, value);
+        }
     }
 
     private static String strictEnum(JSONObject input, String key, String a, String b, String fallback) {
@@ -1568,6 +1727,15 @@ final class BotHostSchedules {
         return (String) raw;
     }
 
+    private static String strictEnum3(JSONObject input, String key, String a, String b, String c, String fallback) {
+        if (!input.has(key)) return fallback;
+        Object raw = input.opt(key);
+        if (!(raw instanceof String) || (!a.equals(raw) && !b.equals(raw) && !c.equals(raw))) {
+            throw new IllegalArgumentException(key + " 必须是 " + a + "、" + b + " 或 " + c);
+        }
+        return (String) raw;
+    }
+
     private static boolean strictBoolean(JSONObject input, String key, boolean fallback) {
         if (!input.has(key)) return fallback;
         Object raw = input.opt(key);
@@ -1575,7 +1743,7 @@ final class BotHostSchedules {
         return (Boolean) raw;
     }
 
-    private static void validateTaskFields(JSONObject task) throws JSONException {
+    private static ScheduleRule validateTaskFields(JSONObject task) throws JSONException {
         Object titleRaw = task.opt("title");
         if (!(titleRaw instanceof String title) || title.isEmpty() || title.length() > 80
                 || !isWellFormed(title) || title.strip().isEmpty()) {
@@ -1591,42 +1759,58 @@ final class BotHostSchedules {
         if (!(repeatRaw instanceof String repeat) || !REPEATS.contains(repeat)) {
             throw new IllegalArgumentException("重复方式无效");
         }
-        Object timeRaw = task.opt("time");
-        if (!(timeRaw instanceof String time) || !time.matches("(?:[01][0-9]|2[0-3]):[0-5][0-9]")) {
-            throw new IllegalArgumentException("时间格式无效");
-        }
-        Object modeRaw = task.opt("alarmMode");
-        if (modeRaw != null && (!(modeRaw instanceof String)
-                || (!"exact".equals(modeRaw) && !"alarmClock".equals(modeRaw)))) {
-            throw new IllegalArgumentException("alarmMode 必须是 exact 或 alarmClock");
-        }
-        Object vibrateRaw = task.opt("vibrate");
-        if (vibrateRaw != null && !(vibrateRaw instanceof Boolean)) throw new IllegalArgumentException("vibrate 必须是布尔值");
-        if (task.has("weekday")) {
-            Object raw = task.opt("weekday");
-            if (!(raw instanceof Number) || ((Number) raw).doubleValue() != ((Number) raw).intValue()) {
-                throw new IllegalArgumentException("weekday 必须是整数");
+        if (task.has("delivery")) {
+            Object raw = task.opt("delivery");
+            if (!(raw instanceof String) || !DELIVERIES.contains(raw)) {
+                throw new IllegalArgumentException("delivery 必须是 always、onChange 或 silent");
             }
         }
-        if (task.has("weekdays")) {
-            Object raw = task.opt("weekdays");
-            if (!(raw instanceof JSONArray)) throw new IllegalArgumentException("weekdays 必须是数组");
-            JSONArray days = (JSONArray) raw;
-            for (int i = 0; i < days.length(); i++) {
-                Object day = days.opt(i);
-                if (!(day instanceof Number) || ((Number) day).doubleValue() != ((Number) day).intValue()) {
-                    throw new IllegalArgumentException("weekdays 必须是整数数组");
-                }
+        if (task.has("missedPolicy")) {
+            Object raw = task.opt("missedPolicy");
+            if (!(raw instanceof String) || !MISSED_POLICIES.contains(raw)) {
+                throw new IllegalArgumentException("missedPolicy 必须是 skip 或 once");
             }
         }
-        if (task.has("monthDay")) {
-            Object raw = task.opt("monthDay");
-            if (!(raw instanceof Number) || ((Number) raw).doubleValue() != ((Number) raw).intValue()) {
-                throw new IllegalArgumentException("monthDay 必须是整数");
+        if (task.has("alarmMode")) {
+            Object modeRaw = task.opt("alarmMode");
+            if (!(modeRaw instanceof String)
+                    || (!"exact".equals(modeRaw) && !"alarmClock".equals(modeRaw))) {
+                throw new IllegalArgumentException("alarmMode 必须是 exact 或 alarmClock");
             }
         }
-        // 用 ScheduleRule 复用既有规则解析/校验（weekly 日、monthly monthDay 等）。
-        ScheduleRule.fromJson(task);
+        if (task.has("vibrate")) {
+            Object vibrateRaw = task.opt("vibrate");
+            if (!(vibrateRaw instanceof Boolean)) throw new IllegalArgumentException("vibrate 必须是布尔值");
+        }
+        if ("weekly".equals(repeat)) {
+            if (task.has("weekday") && task.has("weekdays")) {
+                throw new IllegalArgumentException("weekday 和 weekdays 互斥，只能指定其一");
+            }
+        } else if (task.has("weekday") || task.has("weekdays")) {
+            throw new IllegalArgumentException("只有每周任务可以指定 weekday/weekdays");
+        }
+        if (!"monthly".equals(repeat) && task.has("monthDay")) {
+            throw new IllegalArgumentException("只有每月任务可以指定 monthDay");
+        }
+        if (!"once".equals(repeat) && task.has("date")) {
+            throw new IllegalArgumentException("只有单次任务可以指定执行日期");
+        }
+        if ("interval".equals(repeat) && !task.has("intervalAnchorAt")) {
+            throw new IllegalArgumentException("缺少 intervalAnchorAt");
+        }
+        // 用 ScheduleRule 复用既有规则解析/校验（time/times 互斥、interval、cron/cronFields、calendarFilter 等）。
+        return ScheduleRule.fromJson(task);
+    }
+
+    private static void canonicalizeRuleFields(JSONObject task, ScheduleRule rule) throws JSONException {
+        if (rule.multiTime) {
+            task.put("times", rule.timesJson());
+        }
+        if ("cron".equals(rule.repeat)) {
+            task.put("cron", rule.cron);
+            task.put("cronFields", rule.cronFields.json());
+            task.put("calendarFilter", rule.calendarFilter);
+        }
     }
 
     private static boolean isWellFormed(String value) {
@@ -1686,6 +1870,10 @@ final class BotHostSchedules {
             run.put("prompt", task.optString("prompt"));
             run.put("skills", task.has("skills") ? new JSONArray(task.getJSONArray("skills").toString()) : new JSONArray());
             run.put("vibrate", task.optBoolean("vibrate", false));
+            String delivery = task.optString("delivery", "always");
+            if ("onChange".equals(delivery) || "silent".equals(delivery)) {
+                run.put("delivery", delivery);
+            }
             JSONObject owner = new JSONObject();
             JSONObject taskOwner = ownerOf(task);
             owner.put("deviceId", taskOwner.optString("deviceId"));
@@ -1770,12 +1958,23 @@ final class BotHostSchedules {
         return -1;
     }
 
-    private JSONObject taskSummaryDTO(JSONObject task, JSONArray runs, boolean includeLatestRun) throws JSONException {
+    private JSONObject taskSummaryDTO(JSONObject task, JSONArray runs, boolean includeLatestRun,
+                                      boolean includeNextRuns, ZoneId zone) throws JSONException {
         JSONObject dto = new JSONObject();
-        String[] keys = {"id", "revision", "enabled", "title", "repeat", "time", "date",
-                "weekday", "weekdays", "monthDay", "nextRunAt"};
+        // 列表不带预览和锚点；写入回执与详情提供只读锚点，供编辑器对齐周期。
+        String[] keys = {"id", "revision", "enabled", "title", "repeat", "time", "times", "date",
+                "weekday", "weekdays", "monthDay", "intervalMinutes", "cron", "calendarFilter", "nextRunAt"};
         for (String key : keys) {
-            if (task.has(key)) dto.put(key, task.get(key));
+            if (task.has(key)) {
+                Object value = task.get(key);
+                dto.put(key, value instanceof JSONArray a ? new JSONArray(a.toString()) : value);
+            }
+        }
+        dto.put("delivery", task.has("delivery") && !task.isNull("delivery") ? task.optString("delivery", "always") : "always");
+        dto.put("missedPolicy", task.has("missedPolicy") && !task.isNull("missedPolicy") ? task.optString("missedPolicy", "skip") : "skip");
+        if (includeNextRuns) {
+            if (task.has("intervalAnchorAt")) dto.put("intervalAnchorAt", task.getLong("intervalAnchorAt"));
+            dto.put("nextRuns", computeNextRuns(task, zone));
         }
         if (includeLatestRun) {
             Object latest = latestRun(runs, task.optString("id"));
@@ -1786,17 +1985,36 @@ final class BotHostSchedules {
         return dto;
     }
 
-    private JSONObject taskDTO(JSONObject task, JSONArray runs) throws JSONException {
-        JSONObject dto = new JSONObject();
-        dto.put("skills", task.has("skills") ? task.getJSONArray("skills") : new JSONArray());
-        String[] keys = {"id", "revision", "enabled", "title", "prompt", "skills", "repeat", "time", "date",
-                "weekday", "weekdays", "monthDay", "alarmMode", "vibrate", "nextRunAt", "sourceTaskId",
-                "createdAt", "updatedAt"};
-        for (String key : keys) {
+    private JSONObject taskDTO(JSONObject task, JSONArray runs, ZoneId zone) throws JSONException {
+        JSONObject dto = taskSummaryDTO(task, runs, false, true, zone);
+        dto.put("skills", task.has("skills") ? new JSONArray(task.getJSONArray("skills").toString()) : new JSONArray());
+        for (String key : new String[]{"prompt", "alarmMode", "vibrate", "sourceTaskId", "createdAt", "updatedAt"}) {
             if (task.has(key)) dto.put(key, task.get(key));
         }
         dto.put("latestRun", latestRun(runs, task.optString("id")));
         return dto;
+    }
+
+    /** 计算从 nextRunAt 起最多 5 次计划执行时间（单次 1 个，禁用空）。 */
+    private JSONArray computeNextRuns(JSONObject task, ZoneId zone) {
+        JSONArray result = new JSONArray();
+        if (!task.optBoolean("enabled", true)) return result;
+        long nextRunAt = task.optLong("nextRunAt", 0L);
+        if (nextRunAt <= 0L) return result;
+        result.put(nextRunAt);
+        if ("once".equals(task.optString("repeat"))) return result;
+        try {
+            ScheduleRule rule = ScheduleRule.fromJson(task);
+            ScheduleCalendar cal = calendar();
+            long cursor = nextRunAt;
+            for (int i = 1; i < 5; i++) {
+                cursor = rule.nextAfter(cursor, zone, cal);
+                result.put(cursor);
+            }
+        } catch (RuntimeException ignored) {
+            // 12 年搜索上限内无更多候选时保留已找到的候选。
+        }
+        return result;
     }
 
     private Object latestRun(JSONArray runs, String taskId) throws JSONException {
@@ -1823,7 +2041,7 @@ final class BotHostSchedules {
     private JSONObject mutationResult(State st, JSONObject task) {
         ZoneId zone = ZoneId.systemDefault();
         try {
-            JSONObject result = alarmStatus(st, zone).put("task", taskSummaryDTO(task, st.runs, false));
+            JSONObject result = alarmStatus(st, zone).put("task", taskSummaryDTO(task, st.runs, false, true, zone));
             JSONArray single = new JSONArray().put(task);
             describeStatutory(result, single, zone);
             return result;
@@ -1848,8 +2066,9 @@ final class BotHostSchedules {
                 JSONObject task = tasks.getJSONObject(i);
                 ScheduleRule rule = ScheduleRule.fromJson(task);
                 if (rule.isStatutory()) {
-                    calendar().describe(result, rule, System.currentTimeMillis(),
-                            task.optLong("nextRunAt"), zone);
+                    long now = System.currentTimeMillis();
+                    long next = task.optLong("nextRunAt", 0L);
+                    calendar().describe(result, rule, now, next > 0L ? next : now, zone);
                     return;
                 }
             } catch (Exception ignored) {
@@ -1861,6 +2080,13 @@ final class BotHostSchedules {
     private ScheduleCalendar calendar() {
         if (calendarCached == null) calendarCached = ScheduleCalendar.load(context);
         return calendarCached;
+    }
+
+    /** 非 always（onChange/silent）可能已静默或不推送输出，不触发盲目完成震动。 */
+    static boolean shouldVibrateOnDone(JSONObject run) {
+        return run != null && "done".equals(run.optString("status"))
+                && run.optBoolean("vibrate", false)
+                && "always".equals(run.optString("delivery", "always"));
     }
 
     private void vibrateShort() {

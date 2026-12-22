@@ -1,5 +1,13 @@
 import type { BotLiveState, ImageAttachment } from '../../host-core/index.js';
 import { mergeTurnNotices, type TurnNotice } from '../../host-core/turn-notices.js';
+import {
+  entryScheduleDelivery,
+  isActiveGoogleSetupPresentation,
+  isSilentAssistantReply,
+  shouldSuppressScheduleReply,
+  toolNeedsAttention,
+  type ScheduleDelivery,
+} from '../../host-core/turn-delivery.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../center-contract/google-workspace.js';
 import { resolveActiveActivityStartedAt, type BotActivity } from './botActivity.ts';
 import {
@@ -1691,20 +1699,11 @@ function extractCompletedTaskReply(tools: readonly ChatToolCallItem[]): string {
   return '';
 }
 
-const SILENT_PROACTIVE_PASS_RE = /^\(?\s*pass\s*\)?\.?$/i;
+type SuppressedTurnMode = 'proactive-google' | ScheduleDelivery;
 
-function isSilentProactiveAssistantText(text: string | undefined): boolean {
-  const trimmed = typeof text === 'string' ? text.trim() : '';
-  return trimmed === '' || SILENT_PROACTIVE_PASS_RE.test(trimmed);
-}
-
-function isProactiveGoogleAssistantTrigger(turn: ChatTurn | null | undefined): boolean {
-  return Boolean(
-    turn &&
-      turn.role === 'user' &&
-      turn.attribution?.kind === 'host' &&
-      turn.attribution?.sourceType === 'google-workspace-assistant',
-  );
+function toolsNeedAttention(tools: readonly ChatToolCallItem[] | undefined): boolean {
+  return tools?.some(tool =>
+    toolNeedsAttention(tool.status, tool.presentation) || toolsNeedAttention(tool.children)) ?? false;
 }
 
 function isPrimaryReplyTrigger(
@@ -1736,6 +1735,9 @@ export function parseHistoryEntries(
   let lastBoundaryChannel: MessageAttribution['channel'] = 'primary';
   let lastBoundaryScopeId: string | undefined;
   let lastUserTriggerTurn: ChatTurn | null = null;
+  const triggerSuppressionModes = new Map<string, SuppressedTurnMode>();
+  const assistantFinalReplies = new Map<string, string>();
+  const assistantAborted = new Set<string>();
   const silentEmptyTriggerIds = new Set<string>();
   const silentEmptyReplyTos = new Set<string>();
 
@@ -1922,6 +1924,18 @@ export function parseHistoryEntries(
     acc.tools.push(tool);
     accPushTool(acc, tool, joinAdjacent);
     return tool;
+  };
+
+  const markEmptyFinalReply = (replyTo?: string) => {
+    const turn = currentAssistant?.turn;
+    if (turn && (!replyTo || turn.attribution?.replyTo === replyTo)) {
+      assistantFinalReplies.set(turn.id, '');
+    }
+    if (replyTo) {
+      silentEmptyReplyTos.add(replyTo);
+    } else if (lastUserTriggerTurn && triggerSuppressionModes.has(lastUserTriggerTurn.id)) {
+      silentEmptyTriggerIds.add(lastUserTriggerTurn.id);
+    }
   };
 
   const finalizeCurrentAssistant = (isStillActive: boolean) => {
@@ -2245,6 +2259,12 @@ export function parseHistoryEntries(
         };
         turns.push(userTurn);
         lastUserTriggerTurn = userTurn;
+        const delivery = entryScheduleDelivery(item);
+        if (itemAttr?.kind === 'host' && itemAttr.sourceType === 'google-workspace-assistant') {
+          triggerSuppressionModes.set(userTurn.id, 'proactive-google');
+        } else if (delivery && (!itemAttr || (itemAttr.kind === 'host' && itemAttr.sourceType === 'schedule'))) {
+          triggerSuppressionModes.set(userTurn.id, delivery);
+        }
         if (isPrimaryReplyTrigger(item, numericId, itemAttr)) {
           const messageId = itemAttr?.messageId ?? readString(itemData.requestId);
           replyBoundary = {
@@ -2370,6 +2390,8 @@ export function parseHistoryEntries(
         flushThinking();
 
         const joinedText = textParts.join('\n').trim();
+        const isFinalAssistantMessage = toolSeq === 0 && entry.stopReason !== 'toolUse';
+        const isIncomplete = entry.stopReason === 'aborted' || entry.stopReason === 'length';
         const error =
           (typeof entry.errorMessage === 'string' ? entry.errorMessage.trim() : '') ||
           (entry.stopReason === 'error' || entry.isError === true ? 'model_error' : undefined);
@@ -2378,15 +2400,19 @@ export function parseHistoryEntries(
           replyBoundary = undefined;
         }
         if (!messageHasDisplay && !error && entryTurnNotices.length === 0) {
-          if (itemAttr?.replyTo) {
-            silentEmptyReplyTos.add(itemAttr.replyTo);
-          } else if (isProactiveGoogleAssistantTrigger(lastUserTriggerTurn)) {
-            silentEmptyTriggerIds.add(lastUserTriggerTurn!.id);
+          if (!isIncomplete && isFinalAssistantMessage) {
+            markEmptyFinalReply(itemAttr?.replyTo);
           }
           continue;
         }
 
         const acc = ensureAssistant(`${String(item.id ?? i)}-${mIdx}`, numericId, msgTimestamp, itemAttr);
+        if (isIncomplete) assistantAborted.add(acc.turn.id);
+        if (isFinalAssistantMessage) {
+          assistantFinalReplies.set(acc.turn.id, joinedText);
+        } else {
+          assistantFinalReplies.delete(acc.turn.id);
+        }
         if (itemAttr && itemAttr.channel === 'room') acc.turn.collaborative = true;
         if (Number.isFinite(numericId) && numericId > acc.turn.entryId) {
           acc.turn.entryId = numericId;
@@ -2490,6 +2516,7 @@ export function parseHistoryEntries(
         const fallbackStart =
           msgTimestamp !== undefined ? Math.max(0, msgTimestamp - (msgDurationMs ?? 0)) : undefined;
         const acc = ensureAssistant(`${String(item.id ?? i)}-${mIdx}`, numericId, fallbackStart, itemAttr);
+        assistantFinalReplies.delete(acc.turn.id);
         if (Number.isFinite(numericId) && numericId > acc.turn.entryId) {
           acc.turn.entryId = numericId;
         }
@@ -2831,10 +2858,13 @@ export function parseHistoryEntries(
     });
   }
 
-  // Suppress settled silent `(pass)` / empty proactive Google Workspace assistant sweeps
-  // (both host trigger bubble and assistant bubble) so background no-op checks do not clutter
-  // chat, while keeping durable audit entries untouched and never hiding positive alerts,
-  // errors, pending interactive prompts, or in-flight runs.
+  // Suppress settled silent turns (both trigger bubble and assistant bubble):
+  // - proactive Google Workspace assistant sweeps with `(pass)` / empty reply
+  // - trusted `schedule` turns with `onChange` and `(pass)` / empty reply
+  // - trusted `schedule` turns with `silent` on clean completion (regardless of text)
+  // Keeps durable audit entries untouched and never hides substantive `onChange`/proactive
+  // outputs, errors/aborts, incomplete tool loops, pending interactive prompts, in-flight
+  // runs, mixed human+schedule turns, ordinary schedules, or human messages.
   const suppressedTurnIds = new Set<string>();
   const lastTurn = turns.at(-1) ?? null;
   const isAssistantTurnInFlight = (turn: ChatTurn): boolean =>
@@ -2845,7 +2875,8 @@ export function parseHistoryEntries(
     );
   for (let idx = 0; idx < turns.length; idx++) {
     const trigger = turns[idx];
-    if (!isProactiveGoogleAssistantTrigger(trigger)) continue;
+    const suppressionMode = triggerSuppressionModes.get(trigger.id);
+    if (!suppressionMode) continue;
     const triggerMessageId = trigger.attribution?.messageId;
     const matchedAssistants: ChatTurn[] = [];
     if (triggerMessageId) {
@@ -2866,13 +2897,30 @@ export function parseHistoryEntries(
       }
     }
     if (matchedAssistants.length > 0) {
-      const hasNonSilentOrActive = matchedAssistants.some(
-        (assistant) =>
-          isAssistantTurnInFlight(assistant) ||
-          Boolean(assistant.error) ||
-          pendingToolPrompts(assistant.tools ?? []).length > 0 ||
-          !isSilentProactiveAssistantText(assistant.text),
-      );
+      const hasMixedNonSuppressible = (() => {
+        const firstAssistantIdx = turns.indexOf(matchedAssistants[0]);
+        if (firstAssistantIdx < 0) return false;
+        for (let k = idx + 1; k < firstAssistantIdx; k++) {
+          if (turns[k].role === 'user' && !triggerSuppressionModes.has(turns[k].id)) return true;
+        }
+        for (let k = idx - 1; k >= 0; k--) {
+          if (turns[k].role === 'assistant') break;
+          if (turns[k].role === 'user' && !triggerSuppressionModes.has(turns[k].id)) return true;
+        }
+        return false;
+      })();
+      if (hasMixedNonSuppressible) continue;
+      const hasNonSilentOrActive = matchedAssistants.some(assistant => {
+        if (isAssistantTurnInFlight(assistant) || assistantAborted.has(assistant.id) ||
+            assistant.error || toolsNeedAttention(assistant.tools)) return true;
+        const finalText = assistantFinalReplies.get(assistant.id);
+        const emptyReply = assistant.attribution?.replyTo !== undefined &&
+          silentEmptyReplyTos.has(assistant.attribution.replyTo);
+        if (finalText === undefined && !emptyReply) return true;
+        return suppressionMode === 'proactive-google'
+          ? !isSilentAssistantReply(assistant.text)
+          : !shouldSuppressScheduleReply(suppressionMode, finalText ?? '');
+      });
       if (!hasNonSilentOrActive) {
         suppressedTurnIds.add(trigger.id);
         for (const assistant of matchedAssistants) suppressedTurnIds.add(assistant.id);
@@ -2931,17 +2979,6 @@ export function isActiveDurableQuestionnaireTool(tool: ChatToolCallItem): boolea
   );
 }
 
-function isActiveGoogleSetupPresentation(
-  presentation: { kind?: unknown; runId?: unknown; state?: unknown } | null | undefined,
-): boolean {
-  return Boolean(
-    presentation &&
-      presentation.kind === 'google-setup' &&
-      typeof presentation.runId === 'string' &&
-      presentation.runId.trim().length > 0 &&
-      presentation.state === 'running',
-  );
-}
 
 /** Shared activation gate for ToolCallCard: ordinary live tools keep their
  *  existing `active && tool.presentationLive` semantics; durable wait

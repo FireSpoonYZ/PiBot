@@ -504,6 +504,7 @@ async function openHarness(makeSnapshot, options = {}) {
     deploymentReceipts: [],
     botsSyncPayloads: [],
     bootstrapCount: 0,
+    scheduleConnections: [],
     onBotsSync: null,
     onDeploymentReceipt: null,
     sseStreams: [],
@@ -741,6 +742,7 @@ async function openHarness(makeSnapshot, options = {}) {
     service = await openHostService({
       dataRoot, token: controlToken, port: 0,
       nativeBridge: async () => ({}),
+      onScheduleConnection: (online) => state.scheduleConnections.push(online),
       center: { url: `http://127.0.0.1:${port}`, deviceToken },
     });
   } catch (err) {
@@ -1339,15 +1341,18 @@ test('host-service lifecycle: same-version different-digest update and cancelUpd
     // 维护期断线重连仍保持非 ready 直至 cancel；随后普通暂停 prepare(false)->cancel 不残留强停恢复态、保留既有绑定
     const prep2 = await postLocalJson(`${h.service.url}/v1/service/update`, h.controlToken, { action: 'prepare', stopActive: true });
     assert.equal(prep2.status, 200);
+    assert.deepEqual(h.state.scheduleConnections, [], 'maintenance and refresh are not disconnections');
     const bootBefore = h.state.bootstrapCount;
     for (const stream of h.state.sseStreams) { try { stream.destroy(); } catch {} }
     await waitFor(() => h.state.bootstrapCount > bootBefore, { label: 'reconnect during maintenance' });
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(h.service.getStatus().center.state, 'connecting');
     assert.equal(h.service.getStatus().center.appliedRevision, null);
+    assert.deepEqual(h.state.scheduleConnections, [false]);
     const cancel2 = await postLocalJson(`${h.service.url}/v1/service/update`, h.controlToken, { action: 'cancel' });
     assert.equal(cancel2.status, 200);
     await waitFor(() => h.service.getStatus().center.state === 'ready' && h.service.getStatus().center.appliedRevision === 3, { label: 'ready after cancel following reconnect' });
+    assert.deepEqual(h.state.scheduleConnections, [false, true]);
     const bindingAfterReconn = (await h.callAction('cap-samever', 'ping', h.bot.botId, 'req-sv-reconn')).json.result.bindingNumber;
 
     const softPrep = await postLocalJson(`${h.service.url}/v1/service/update`, h.controlToken, { action: 'prepare', stopActive: false });

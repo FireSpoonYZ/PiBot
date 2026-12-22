@@ -19,13 +19,16 @@ function offlineError() { return Object.assign(new Error('center is disconnected
 
 export async function openHostService(options) {
   for (const key of Object.keys(options ?? {})) {
-    if (!new Set(['dataRoot', 'token', 'port', 'initialSettings', 'nativeBridge', 'center', 'npmPath', 'displayName', 'platform', 'expectedDeviceId']).has(key)) throw invalidArgument(`unknown option: ${key}`);
+    if (!new Set(['dataRoot', 'token', 'port', 'initialSettings', 'nativeBridge', 'onScheduleConnection', 'center', 'npmPath', 'displayName', 'platform', 'expectedDeviceId']).has(key)) throw invalidArgument(`unknown option: ${key}`);
   }
   const { dataRoot, token, port, initialSettings, nativeBridge, center, npmPath } = options ?? {};
   if (typeof dataRoot !== 'string' || !path.isAbsolute(dataRoot)) throw invalidArgument('dataRoot must be an absolute path');
   if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) throw invalidArgument('invalid control token');
   if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) throw invalidArgument('invalid port');
   if (nativeBridge !== undefined && typeof nativeBridge !== 'function') throw invalidArgument('nativeBridge must be a function');
+  if (options.onScheduleConnection !== undefined && typeof options.onScheduleConnection !== 'function') {
+    throw invalidArgument('onScheduleConnection must be a function');
+  }
   if (npmPath !== undefined && (typeof npmPath !== 'string' || !path.isAbsolute(npmPath))) throw invalidArgument('npmPath must be an absolute path');
   if (!center || typeof center.url !== 'string') throw invalidArgument('center is required');
   assertDeviceToken(center.deviceToken);
@@ -73,6 +76,7 @@ export async function openHostService(options) {
   let refreshQueued = null;
   let offlineDone = Promise.resolve();
   let needsTurnRestore = false;
+  let schedulesDisconnected = false;
   // 单调维护代次：仅用于检测 apply() 在途是否发生过 prepare/cancel 切换，不承载粘性布尔状态。
   let updateEpoch = 0;
   // null = 无待恢复；对象 = 冷启动/刷新中 pin 恢复失败的最近有界错误（恢复成功后置回 null）。
@@ -123,6 +127,10 @@ export async function openHostService(options) {
     stableConfig = null;
     state = { ...state, state: 'disconnected', appliedRevision: null, error: { code: 'CENTER_OFFLINE', message: 'center disconnected' } };
     if (control) {
+      if (!schedulesDisconnected) {
+        schedulesDisconnected = true;
+        options.onScheduleConnection?.(false);
+      }
       needsTurnRestore = true;
       offlineDone = control.setCenterOnline(false).catch(() => {});
     }
@@ -318,6 +326,10 @@ export async function openHostService(options) {
     // resume 只在恢复就绪时发生一次：恢复失败的轮次保持调度暂停，
     // 之后刷新重试成功走到这里补一次 resume；绝不缺定义 resume。
     if ((resume || !schedulerResumed) && !pendingTurnRestore) { schedulerResumed = true; control.resume(); }
+    if (schedulesDisconnected) {
+      schedulesDisconnected = false;
+      options.onScheduleConnection?.(true);
+    }
     const receipt = mergeActivation(applied, activation);
     await reportRuntime(current, { revision: snapshot.revision, status: receipt.status,
       appliedRevision: receipt.appliedRevision, error: receipt.error,
