@@ -100,15 +100,15 @@ test('grouped list and chat header exclude the local primary and archives, not a
   assert.doesNotMatch(html, />Local<|>Archive</);
 });
 
-test('ConversationRow falls back to groupLabel when preview is empty and separates status from preview', () => {
+test('ConversationRow omits summary when preview is empty and separates status from preview', () => {
   const noPreviewHtml = renderRow({
     title: 'maco主助手',
     deviceLabel: 'maco',
     groupLabel: '主 Bot',
   });
-  const noPreviewSummary = noPreviewHtml.match(/<span class="gbot-conversation-row__summary">[\s\S]*?<\/span><\/span><\/button>/)?.[0] ?? '';
-  assert.doesNotMatch(noPreviewSummary, /maco/);
-  assert.match(noPreviewSummary, /<span class="gbot-conversation-row__preview">主 Bot<\/span>/);
+  assert.doesNotMatch(noPreviewHtml, /gbot-conversation-row__summary/);
+  assert.doesNotMatch(noPreviewHtml, /gbot-conversation-row__preview/);
+  assert.match(noPreviewHtml, /hidden="">[^<]*maco[^<]*主 Bot/);
 
   const offlineHtml = renderRow({
     title: '打卡小助手',

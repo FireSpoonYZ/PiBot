@@ -7672,7 +7672,7 @@ export function BotChats({
     const offline = !unknown && !(b.online && online);
     const activityIso = b.lastActivityAt || b.createdAt;
     const device = b.deviceName || deviceNameOf(b.deviceId);
-    const preview = plainPreview(b.lastPreview, t) || b.description?.trim();
+    const preview = plainPreview(b.lastPreview, t);
     return (
       <ConversationRow
         className="hub-bot-row"

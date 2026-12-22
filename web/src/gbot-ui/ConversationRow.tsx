@@ -76,7 +76,7 @@ export function ConversationRow({
   const descriptionId = useId();
   const time = formatConversationTime(timestamp, t);
   const category = groupLabel === title ? undefined : groupLabel;
-  const subtitle = preview?.trim() || category;
+  const subtitle = preview?.trim();
   const status = offline === false ? undefined : connectionLabel;
   const description = [
     unread && t('未读', 'Unread'),

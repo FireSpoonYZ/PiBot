@@ -241,7 +241,7 @@ export function HubScreen({
     const fixed = bot.key === primaryBot?.key;
     const unknown = bot.hostKind === 'local' ? !hasLocalHost : connectionPhase === 'connecting' || !remoteConnected;
     const offline = unknown ? undefined : botIsOffline(bot);
-    const preview = bot.lastPreview?.trim() || bot.description?.trim();
+    const preview = bot.lastPreview?.trim();
     const showDevice = multipleDevices || fixed || !preview || unknown || offline;
     return (
       <ConversationRow
@@ -458,7 +458,7 @@ export function HubScreen({
                 <ConversationRow
                   className="hub-bot-row"
                   title={room.title}
-                  preview={room.lastPreview}
+                  preview={room.lastPreview || t('群聊', 'Group chat')}
                   timestamp={room.lastActivityAt}
                   groupLabel={t('群聊', 'Group chat')}
                   unread={unreadConversationKeys.has(roomChatKey(room.scope.scope.scopeId))}

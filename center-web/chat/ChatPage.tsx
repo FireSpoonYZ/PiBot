@@ -311,7 +311,7 @@ export default function ChatPage({
                   const key = chatKey(bot);
                   const device = bot.deviceName || t('未命名设备', 'Unnamed device');
                   const offline = !statusUnknown && !(bot.online && transportConnected);
-                  const text = plainPreview(bot.lastPreview, t) || bot.description?.trim();
+                  const text = plainPreview(bot.lastPreview, t);
                   return (
                     <li key={key}>
                       <ConversationRow
