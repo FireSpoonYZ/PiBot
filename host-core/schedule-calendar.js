@@ -1,21 +1,38 @@
 // host-core/schedule-calendar.js
-// Pure JS wall-clock recurrence and statutory holiday calendar matching
-// ScheduleRule.java and ScheduleCalendar.java. No node:* or external imports so
-// both Host and client bundles can share rule/calendar validation.
+// Pure JS wall-clock recurrence, strict 5-part Cron compilation (via Croner
+// CronPattern without timers), and statutory holiday calendar matching
+// ScheduleRule.java and ScheduleCalendar.java.
 
-export const SCHEDULE_REPEATS = Object.freeze([
-  'once',
-  'daily',
-  'weekly',
-  'monthly',
-  'statutoryWorkday',
-  'statutoryHoliday',
-]);
+import { CronPattern } from 'croner';
+
+import {
+  SCHEDULE_REPEATS, SCHEDULE_CALENDAR_FILTERS, SCHEDULE_MULTI_TIME_REPEATS,
+  SCHEDULE_CRON_MAX_LEN as MAX_CRON_LENGTH, SCHEDULE_TIMES_MAX as MAX_TIMES_COUNT,
+  SCHEDULE_INTERVAL_MIN as MIN_INTERVAL_MINUTES, SCHEDULE_INTERVAL_MAX as MAX_INTERVAL_MINUTES,
+} from '../center-contract/operations/automation.js';
+
+export { SCHEDULE_REPEATS, SCHEDULE_CALENDAR_FILTERS, SCHEDULE_MULTI_TIME_REPEATS,
+  MAX_CRON_LENGTH, MAX_TIMES_COUNT, MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES };
 
 const REPEATS_SET = new Set(SCHEDULE_REPEATS);
+const CALENDAR_FILTERS_SET = new Set(SCHEDULE_CALENDAR_FILTERS);
+const MULTI_TIME_REPEATS = new Set(SCHEDULE_MULTI_TIME_REPEATS);
 const TIME_RE = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 const DATE_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
 const SHA1_RE = /^[a-f0-9]{40}$/;
+
+const MAX_SEARCH_YEARS = 12;
+const DAY_OFFSET_BEFORE_MS = 15 * 3600_000;
+const DAY_OFFSET_AFTER_MS = 37 * 3600_000;
+const MAX_DAYS_IN_MONTH = Object.freeze([0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]);
+
+const CRON_ALLOWED_CHARS_RE = /^[ \tA-Za-z0-9*,/\-]+$/;
+const CRON_MAX_STEP = [59, 23, 31, 12, 7];
+const CRON_ATOM = [
+  /^\d{1,2}$/, /^\d{1,2}$/, /^\d{1,2}$/,
+  /^(?:\d{1,2}|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)$/i,
+  /^(?:\d{1,2}|SUN|MON|TUE|WED|THU|FRI|SAT)$/i,
+];
 
 const CHINA_ZONES = new Set([
   'Asia/Shanghai',
@@ -109,9 +126,26 @@ function formatDateKey(year, month, day) {
   );
 }
 
+function jsWeekday(year, month, day) {
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+}
+
 function isoWeekday(year, month, day) {
-  const jsDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  const jsDay = jsWeekday(year, month, day);
   return jsDay === 0 ? 7 : jsDay;
+}
+
+function compareLocalDate(a, b) {
+  if (a.year !== b.year) return a.year - b.year;
+  if (a.month !== b.month) return a.month - b.month;
+  return a.day - b.day;
+}
+
+function searchLimitDate(startParts) {
+  const year = startParts.year + MAX_SEARCH_YEARS;
+  const month = startParts.month;
+  const day = Math.min(startParts.day, daysInMonth(year, month));
+  return { year, month, day };
 }
 
 function nextLocalDate(year, month, day) {
@@ -121,6 +155,53 @@ function nextLocalDate(year, month, day) {
     month: d.getUTCMonth() + 1,
     day: d.getUTCDate(),
   };
+}
+
+// Leave range checks, alias resolution and expansion (including Sunday 0/7)
+// to Croner. Restrict its richer grammar to the same UNIX subset on every client.
+function validateCronField(field, index) {
+  const items = field.split(',');
+  for (const item of items) {
+    const [base, step, extra] = item.split('/');
+    const range = base.split('-');
+    const invalidBase = base === '*'
+      ? items.length > 1 && step === undefined
+      : range.length > 2 || range.some((atom) => !CRON_ATOM[index].test(atom));
+    if (invalidBase || extra !== undefined ||
+        (step !== undefined && (base !== '*' && range.length !== 2 ||
+          !/^\d{1,2}$/.test(step) || Number(step) < 1 || Number(step) > CRON_MAX_STEP[index]))) {
+      throw new Error('Cron 第 ' + (index + 1) + ' 段无效: ' + item);
+    }
+  }
+}
+
+function selectedCronValues(flags, start = 0) {
+  return flags.flatMap((flag, index) => flag ? [index + start] : []);
+}
+
+export function compileScheduleCron(cron) {
+  if (typeof cron !== 'string' || !cron.length || cron.length > MAX_CRON_LENGTH || !CRON_ALLOWED_CHARS_RE.test(cron)) {
+    throw new Error('Cron 仅支持 1..256 字符的五段表达式、数字、* , - / 及标准三字母月/周别名');
+  }
+  const fields = cron.trim().split(/[ \t]+/);
+  if (fields.length !== 5) throw new Error('Cron 表达式必须是五段格式（分 时 日 月 周）');
+  fields.forEach(validateCronField);
+  const pattern = new CronPattern(fields.join(' '), undefined, { mode: '5-part' });
+  const minutes = selectedCronValues(pattern.minute);
+  const hours = selectedCronValues(pattern.hour);
+  const days = selectedCronValues(pattern.day, 1);
+  const months = selectedCronValues(pattern.month, 1);
+  const weekdays = selectedCronValues(pattern.dayOfWeek);
+  const anyDay = Boolean(pattern.starDOM);
+  const anyWeekday = Boolean(pattern.starDOW);
+
+  if ([minutes, hours, days, months, weekdays].some((values) => !values.length)) {
+    throw new Error('Cron 表达式没有有效的执行时刻');
+  }
+  if (!anyDay && anyWeekday && !months.some((month) => days[0] <= MAX_DAYS_IN_MONTH[month])) {
+    throw new Error('Cron 表达式不存在有效的未来日期');
+  }
+  return { minutes, hours, days, months, weekdays, anyDay, anyWeekday };
 }
 
 const formatterCache = new Map();
@@ -189,6 +270,125 @@ export function zonedWallTimeToEpochMs(year, month, day, hour, minute, timeZone)
     return candidateLater;
   }
   return candidateEarlier;
+}
+
+/**
+ * Resolve offset parameters for one local calendar day with O(1) Intl calls
+ * (2 calls on normal days, ~18 binary-search calls on DST transition days),
+ * preserving exact zonedWallTimeToEpochMs gap/overlap semantics.
+ */
+function resolveDayZoneOffsets(dayStartUtc, timeZone) {
+  const loMs = dayStartUtc - DAY_OFFSET_BEFORE_MS;
+  const hiMs = dayStartUtc + DAY_OFFSET_AFTER_MS;
+  const offBefore = offsetAt(loMs, timeZone);
+  const offAfter = offsetAt(hiMs, timeZone);
+  if (offBefore === offAfter) {
+    return { dayStartUtc, constant: true, offBefore, offAfter, cutoffUtcGuess: Infinity };
+  }
+  let loSec = Math.floor(loMs / 1000);
+  let hiSec = Math.floor(hiMs / 1000);
+  while (hiSec - loSec > 1) {
+    const midSec = Math.floor((loSec + hiSec) / 2);
+    if (offsetAt(midSec * 1000, timeZone) === offBefore) {
+      loSec = midSec;
+    } else {
+      hiSec = midSec;
+    }
+  }
+  const transitionMs = hiSec * 1000;
+  const cutoffUtcGuess = Math.max(transitionMs + offBefore, transitionMs + offAfter);
+  return { dayStartUtc, constant: false, offBefore, offAfter, cutoffUtcGuess };
+}
+
+function earliestSlotCandidate(slots, dayOffsets, afterMs) {
+  const { dayStartUtc, constant, offBefore, offAfter, cutoffUtcGuess } = dayOffsets;
+  let best = Infinity;
+  for (const slot of slots) {
+    const utcGuess = dayStartUtc + slot.totalMinutes * 60_000;
+    const epoch = constant || utcGuess < cutoffUtcGuess
+      ? utcGuess - offBefore
+      : utcGuess - offAfter;
+    if (epoch > afterMs && epoch < best) {
+      best = epoch;
+    }
+  }
+  return Number.isFinite(best) ? best : null;
+}
+
+function firstCronMinuteInRange(hours, minutes, minTotalMin, maxTotalMinExcl) {
+  if (minTotalMin >= maxTotalMinExcl || maxTotalMinExcl <= 0) return -1;
+  const startTotal = Math.max(0, minTotalMin);
+  const startHour = Math.floor(startTotal / 60);
+  const startMin = startTotal % 60;
+  for (let hi = 0; hi < hours.length; hi += 1) {
+    const h = hours[hi];
+    if (h < startHour) continue;
+    const base = h * 60;
+    if (base >= maxTotalMinExcl) return -1;
+    if (h === startHour) {
+      for (let mi = 0; mi < minutes.length; mi += 1) {
+        const m = minutes[mi];
+        if (m < startMin) continue;
+        const tm = base + m;
+        return tm < maxTotalMinExcl ? tm : -1;
+      }
+      continue;
+    }
+    const tm = base + minutes[0];
+    return tm < maxTotalMinExcl ? tm : -1;
+  }
+  return -1;
+}
+
+function earliestCronCandidate(hours, minutes, dayOffsets, afterMs) {
+  const { dayStartUtc, constant, offBefore, offAfter, cutoffUtcGuess } = dayOffsets;
+  const splitMin = constant
+    ? 1440
+    : Math.max(0, Math.min(1440, Math.ceil((cutoffUtcGuess - dayStartUtc) / 60_000)));
+  let best = Infinity;
+  const min1 = Math.floor((afterMs + offBefore - dayStartUtc) / 60_000) + 1;
+  const tm1 = firstCronMinuteInRange(hours, minutes, min1, splitMin);
+  if (tm1 >= 0) {
+    const epoch1 = dayStartUtc + tm1 * 60_000 - offBefore;
+    if (epoch1 > afterMs && epoch1 < best) best = epoch1;
+  }
+  if (!constant && splitMin < 1440) {
+    const min2 = Math.max(
+      splitMin,
+      Math.floor((afterMs + offAfter - dayStartUtc) / 60_000) + 1,
+    );
+    const tm2 = firstCronMinuteInRange(hours, minutes, min2, 1440);
+    if (tm2 >= 0) {
+      const epoch2 = dayStartUtc + tm2 * 60_000 - offAfter;
+      if (epoch2 > afterMs && epoch2 < best) best = epoch2;
+    }
+  }
+  return Number.isFinite(best) ? best : null;
+}
+
+function parseTimeSlot(time) {
+  const [hourStr, minuteStr] = time.split(':');
+  const hour = Number(hourStr);
+  const minute = Number(minuteStr);
+  return { hour, minute, totalMinutes: hour * 60 + minute };
+}
+
+function normalizeTimesArray(raw) {
+  if (!Array.isArray(raw)) throw new Error('times 必须是数组');
+  if (raw.length === 0 || raw.length > MAX_TIMES_COUNT) {
+    throw new Error(`times 必须包含 1..${MAX_TIMES_COUNT} 个时间`);
+  }
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== 'string' || !TIME_RE.test(item)) {
+      throw new Error('请选择有效的执行时间');
+    }
+    if (seen.has(item)) {
+      throw new Error('times 不能包含重复时间');
+    }
+    seen.add(item);
+  }
+  return raw.slice().sort();
 }
 
 export function resolveSystemTimeZone() {
@@ -297,7 +497,8 @@ export class ScheduleCalendar {
 
   describe(result, rule, afterMs, nextMs, zoneId) {
     if (!rule.isStatutory()) return;
-    const fallback = rule.repeat === 'statutoryWorkday' ? '周一至周五' : '周六日';
+    const statutoryKind = rule.repeat === 'cron' ? rule.calendarFilter : rule.repeat;
+    const fallback = statutoryKind === 'statutoryWorkday' ? '周一至周五' : '周六日';
     result.calendarFallback = `暂按${fallback}执行`;
     if (!CHINA_ZONES.has(zoneId)) {
       result.calendarNotice = ScheduleCalendar.UNSUPPORTED;
@@ -331,10 +532,60 @@ export function getDefaultScheduleCalendar() {
 }
 
 export class ScheduleRule {
-  constructor(repeat, time, weekdaysInput, monthDay = 1, date) {
+  constructor(repeat, time, weekdaysInput = 1, monthDay = 1, date = undefined, options = undefined) {
     if (typeof repeat !== 'string' || !REPEATS_SET.has(repeat)) {
       throw new Error('请选择有效的重复方式');
     }
+    if (repeat === 'cron') {
+      if (
+        !isPlainObject(options) ||
+        typeof options.cron !== 'string' ||
+        !isPlainObject(options.compiledCron)
+      ) {
+        throw new Error('请使用 ScheduleRule.fromJson 构造 cron 规则');
+      }
+      const calendarFilter = options.calendarFilter === undefined ? 'all' : options.calendarFilter;
+      if (typeof calendarFilter !== 'string' || !CALENDAR_FILTERS_SET.has(calendarFilter)) {
+        throw new Error('calendarFilter 必须是 all、statutoryWorkday 或 statutoryHoliday');
+      }
+      this.repeat = 'cron';
+      this.cron = options.cron;
+      this.compiledCron = options.compiledCron;
+      this.calendarFilter = calendarFilter;
+      this._cronMonthSet = new Set(options.compiledCron.months);
+      this._cronDaySet = new Set(options.compiledCron.days);
+      this._cronWeekdaySet = new Set(options.compiledCron.weekdays);
+      this.weekdays = [1];
+      this.weekday = 1;
+      this.monthDay = 1;
+      return;
+    }
+    if (repeat === 'interval') {
+      if (
+        !isPlainObject(options) ||
+        !Number.isInteger(options.intervalMinutes) ||
+        options.intervalMinutes < MIN_INTERVAL_MINUTES ||
+        options.intervalMinutes > MAX_INTERVAL_MINUTES
+      ) {
+        throw new Error(`intervalMinutes 必须是 ${MIN_INTERVAL_MINUTES}..${MAX_INTERVAL_MINUTES} 的整数`);
+      }
+      if (
+        options.intervalAnchorAt !== undefined &&
+        (!Number.isSafeInteger(options.intervalAnchorAt) || options.intervalAnchorAt < 0)
+      ) {
+        throw new Error('intervalAnchorAt 必须是非负安全整数');
+      }
+      this.repeat = 'interval';
+      this.intervalMinutes = options.intervalMinutes;
+      if (options.intervalAnchorAt !== undefined) {
+        this.intervalAnchorAt = options.intervalAnchorAt;
+      }
+      this.weekdays = [1];
+      this.weekday = 1;
+      this.monthDay = 1;
+      return;
+    }
+
     const rawDays = Array.isArray(weekdaysInput) ? weekdaysInput.slice() : [weekdaysInput];
     if (rawDays.length === 0 || rawDays.length > 7) {
       throw new Error('请至少选择一个执行日');
@@ -350,19 +601,35 @@ export class ScheduleRule {
         throw new Error('执行日需为不重复的周一至周日');
       }
     }
-    if (typeof time !== 'string' || !TIME_RE.test(time)) {
-      throw new Error('请选择有效的执行时间');
-    }
     if (!Number.isInteger(monthDay) || monthDay < 1 || monthDay > 31) {
       throw new Error('请选择 1 至 31 日');
     }
-    const [hourStr, minuteStr] = time.split(':');
+
+    const hasTimesOption = isPlainObject(options) && options.times !== undefined;
+    if (hasTimesOption) {
+      if (!MULTI_TIME_REPEATS.has(repeat)) {
+        throw new Error('只有周期重复任务支持 times');
+      }
+      if (time !== undefined) {
+        throw new Error('time 与 times 只能二选一');
+      }
+      const normalizedTimes = normalizeTimesArray(options.times);
+      this.times = normalizedTimes;
+      this._timeSlots = normalizedTimes.map(parseTimeSlot);
+    } else {
+      if (typeof time !== 'string' || !TIME_RE.test(time)) {
+        throw new Error('请选择有效的执行时间');
+      }
+      const slot = parseTimeSlot(time);
+      this.time = time;
+      this.hour = slot.hour;
+      this.minute = slot.minute;
+      this._timeSlots = [slot];
+    }
+
     this.repeat = repeat === 'weekly' && rawDays.length === 7 ? 'daily' : repeat;
     this.weekdays = rawDays;
     this.weekday = rawDays[0];
-    this.time = time;
-    this.hour = Number(hourStr);
-    this.minute = Number(minuteStr);
     this.monthDay = monthDay;
     if (date !== undefined) {
       if (repeat !== 'once') throw new Error('只有单次任务可以指定执行日期');
@@ -377,10 +644,59 @@ export class ScheduleRule {
 
   static fromJson(value) {
     if (!isPlainObject(value)) throw new Error('参数无效');
-    if (typeof value.repeat !== 'string') throw new Error('repeat 必须是文本');
-    if (typeof value.time !== 'string') throw new Error('time 必须是文本');
+    if (typeof value.repeat !== 'string' || !REPEATS_SET.has(value.repeat)) {
+      throw new Error('请选择有效的重复方式');
+    }
     const repeat = value.repeat;
-    const time = value.time;
+
+    if (repeat === 'cron') {
+      if (value.time !== undefined) throw new Error('cron 任务不能指定 time');
+      if (value.times !== undefined) throw new Error('cron 任务不能指定 times');
+      if (value.date !== undefined) throw new Error('只有单次任务可以指定执行日期');
+      if (value.weekday !== undefined || value.weekdays !== undefined) {
+        throw new Error('cron 任务不能指定 weekday/weekdays');
+      }
+      if (value.monthDay !== undefined) throw new Error('cron 任务不能指定 monthDay');
+      if (value.intervalMinutes !== undefined || value.intervalAnchorAt !== undefined) {
+        throw new Error('cron 任务不能指定间隔参数');
+      }
+      if (typeof value.cron !== 'string') throw new Error('cron 必须是文本');
+      const compiledCron = compileScheduleCron(value.cron);
+      return new ScheduleRule('cron', undefined, [1], 1, undefined, {
+        cron: value.cron.trim(), compiledCron, calendarFilter: value.calendarFilter,
+      });
+    }
+
+    if (repeat === 'interval') {
+      if (value.time !== undefined) throw new Error('interval 任务不能指定 time');
+      if (value.times !== undefined) throw new Error('interval 任务不能指定 times');
+      if (value.date !== undefined) throw new Error('只有单次任务可以指定执行日期');
+      if (value.weekday !== undefined || value.weekdays !== undefined) {
+        throw new Error('interval 任务不能指定 weekday/weekdays');
+      }
+      if (value.monthDay !== undefined) throw new Error('interval 任务不能指定 monthDay');
+      if (value.cron !== undefined || value.calendarFilter !== undefined) {
+        throw new Error('interval 任务不能指定 cron 参数');
+      }
+      return new ScheduleRule('interval', undefined, [1], 1, undefined, value);
+    }
+
+    if (value.cron !== undefined) throw new Error('只有 cron 任务可以指定 cron');
+    if (value.calendarFilter !== undefined) throw new Error('只有 cron 任务可以指定 calendarFilter');
+    if (value.intervalMinutes !== undefined) throw new Error('只有 interval 任务可以指定 intervalMinutes');
+    if (value.intervalAnchorAt !== undefined) throw new Error('只有 interval 任务可以指定 intervalAnchorAt');
+
+    const hasTime = value.time !== undefined;
+    const hasTimes = value.times !== undefined;
+    if (repeat === 'once') {
+      if (hasTimes) throw new Error('单次任务不支持 times，请使用 time');
+      if (typeof value.time !== 'string') throw new Error('time 必须是文本');
+    } else {
+      if (hasTime && hasTimes) throw new Error('time 与 times 只能二选一');
+      if (!hasTime && !hasTimes) throw new Error('必须提供 time 或 times');
+      if (hasTime && typeof value.time !== 'string') throw new Error('time 必须是文本');
+    }
+
     let days = [1];
     if (repeat === 'weekly') {
       if (value.weekdays !== undefined) {
@@ -402,52 +718,179 @@ export class ScheduleRule {
       if (!Number.isInteger(value.monthDay)) throw new Error('monthDay 必须是整数');
       monthDay = value.monthDay;
     }
-    return new ScheduleRule(repeat, time, days, monthDay, value.date);
+    return new ScheduleRule(
+      repeat,
+      hasTime ? value.time : undefined,
+      days,
+      monthDay,
+      value.date,
+      hasTimes ? { times: value.times } : undefined,
+    );
   }
 
   isStatutory() {
-    return this.repeat === 'statutoryWorkday' || this.repeat === 'statutoryHoliday';
+    return (
+      this.repeat === 'statutoryWorkday' ||
+      this.repeat === 'statutoryHoliday' ||
+      (this.repeat === 'cron' &&
+        (this.calendarFilter === 'statutoryWorkday' ||
+          this.calendarFilter === 'statutoryHoliday'))
+    );
   }
 
   nextAfter(afterMs, zoneId = 'UTC', calendar = ScheduleCalendar.EMPTY) {
+    if (!Number.isFinite(afterMs)) {
+      throw new Error('无效的时间戳');
+    }
+    if (this.repeat === 'interval') {
+      const periodMs = this.intervalMinutes * 60_000;
+      const anchor = this.intervalAnchorAt !== undefined ? this.intervalAnchorAt : afterMs;
+      const steps = afterMs < anchor ? 1 : Math.floor((afterMs - anchor) / periodMs) + 1;
+      const next = anchor + steps * periodMs;
+      if (!Number.isSafeInteger(next)) throw new Error('下一次执行时间超出范围');
+      return next;
+    }
     if (this.onceDate) {
       const { year, month, day } = this.onceDate;
       const candidate = zonedWallTimeToEpochMs(year, month, day, this.hour, this.minute, zoneId);
       if (candidate <= afterMs) throw new Error('单次任务的执行时间已过，请选择将来的日期和时间');
       return candidate;
     }
+
     const startParts = zonedDatePartsAt(afterMs, zoneId);
+    const limit = searchLimitDate(startParts);
     let cur = { year: startParts.year, month: startParts.month, day: startParts.day };
-    for (;;) {
+
+    if (this.repeat === 'cron') {
+      const { minutes, hours, days, months, anyDay, anyWeekday } = this.compiledCron;
+      while (compareLocalDate(cur, limit) <= 0) {
+        if (!this._cronMonthSet.has(cur.month)) {
+          const nextMonth = months.find((m) => m > cur.month);
+          cur = nextMonth !== undefined
+            ? { year: cur.year, month: nextMonth, day: 1 }
+            : { year: cur.year + 1, month: months[0], day: 1 };
+          continue;
+        }
+        if (!anyDay && anyWeekday) {
+          const dim = daysInMonth(cur.year, cur.month);
+          const nextDay = days.find((d) => d >= cur.day && d <= dim);
+          if (nextDay === undefined) {
+            const nextMonth = months.find((m) => m > cur.month);
+            cur = nextMonth !== undefined
+              ? { year: cur.year, month: nextMonth, day: 1 }
+              : { year: cur.year + 1, month: months[0], day: 1 };
+            continue;
+          }
+          if (nextDay > cur.day) {
+            cur = { year: cur.year, month: cur.month, day: nextDay };
+            continue;
+          }
+        }
+        let dayMatches = true;
+        if (!anyDay || !anyWeekday) {
+          const dayHit = this._cronDaySet.has(cur.day);
+          const dowHit = this._cronWeekdaySet.has(jsWeekday(cur.year, cur.month, cur.day));
+          if (anyDay) dayMatches = dowHit;
+          else if (anyWeekday) dayMatches = dayHit;
+          else dayMatches = dayHit || dowHit; // UNIX OR when both DOM and DOW are restricted
+        }
+        if (dayMatches && this.calendarFilter !== 'all') {
+          const workday = calendar.isWorkday(cur.year, cur.month, cur.day, zoneId);
+          if (workday !== (this.calendarFilter === 'statutoryWorkday')) {
+            dayMatches = false;
+          }
+        }
+        if (dayMatches) {
+          const dayStartUtc = Date.UTC(cur.year, cur.month - 1, cur.day, 0, 0, 0, 0);
+          const dayOffsets = resolveDayZoneOffsets(dayStartUtc, zoneId);
+          const candidate = earliestCronCandidate(hours, minutes, dayOffsets, afterMs);
+          if (candidate !== null) return candidate;
+        }
+        cur = nextLocalDate(cur.year, cur.month, cur.day);
+      }
+      throw new Error(`未来 ${MAX_SEARCH_YEARS} 年内没有符合条件的执行时间`);
+    }
+
+    while (compareLocalDate(cur, limit) <= 0) {
+      if (this.repeat === 'monthly') {
+        const dim = daysInMonth(cur.year, cur.month);
+        if (this.monthDay > dim || cur.day > this.monthDay) {
+          cur = cur.month === 12
+            ? { year: cur.year + 1, month: 1, day: 1 }
+            : { year: cur.year, month: cur.month + 1, day: 1 };
+          continue;
+        }
+        if (cur.day < this.monthDay) {
+          cur = { year: cur.year, month: cur.month, day: this.monthDay };
+          continue;
+        }
+      }
       let matches = true;
       if (this.repeat === 'weekly') {
         const dow = isoWeekday(cur.year, cur.month, cur.day);
         if (!this.weekdays.includes(dow)) matches = false;
-      } else if (this.repeat === 'monthly') {
-        if (cur.day !== this.monthDay) matches = false;
       } else if (this.isStatutory()) {
         const workday = calendar.isWorkday(cur.year, cur.month, cur.day, zoneId);
         if (workday !== (this.repeat === 'statutoryWorkday')) matches = false;
       }
       if (matches) {
-        const candidate = zonedWallTimeToEpochMs(
-          cur.year,
-          cur.month,
-          cur.day,
-          this.hour,
-          this.minute,
-          zoneId,
-        );
-        if (candidate > afterMs) return candidate;
+        const dayStartUtc = Date.UTC(cur.year, cur.month - 1, cur.day, 0, 0, 0, 0);
+        const dayOffsets = resolveDayZoneOffsets(dayStartUtc, zoneId);
+        const candidate = earliestSlotCandidate(this._timeSlots, dayOffsets, afterMs);
+        if (candidate !== null) return candidate;
       }
       cur = nextLocalDate(cur.year, cur.month, cur.day);
     }
+    throw new Error(`未来 ${MAX_SEARCH_YEARS} 年内没有符合条件的执行时间`);
+  }
+
+  nextRuns(afterMs, zoneId = 'UTC', calendar = ScheduleCalendar.EMPTY, count = 5) {
+    if (!Number.isInteger(count) || count < 0) {
+      throw new Error('count 必须是非负整数');
+    }
+    if (count === 0) return [];
+    if (this.repeat === 'once') {
+      return [this.nextAfter(afterMs, zoneId, calendar)];
+    }
+    const out = [];
+    let cursor = afterMs;
+    for (let i = 0; i < count; i += 1) {
+      try {
+        const next = this.nextAfter(cursor, zoneId, calendar);
+        out.push(next);
+        cursor = next;
+      } catch (err) {
+        if (i === 0) throw err;
+        break;
+      }
+    }
+    return out;
   }
 
   json() {
+    if (this.repeat === 'cron') {
+      const out = {
+        repeat: 'cron',
+        cron: this.cron,
+      };
+      if (this.calendarFilter !== 'all') {
+        out.calendarFilter = this.calendarFilter;
+      }
+      return out;
+    }
+    if (this.repeat === 'interval') {
+      const out = {
+        repeat: 'interval',
+        intervalMinutes: this.intervalMinutes,
+      };
+      if (this.intervalAnchorAt !== undefined) {
+        out.intervalAnchorAt = this.intervalAnchorAt;
+      }
+      return out;
+    }
     const out = {
       repeat: this.repeat,
-      time: this.time,
+      ...(this.times ? { times: this.times.slice() } : { time: this.time }),
       weekday: this.weekday,
       monthDay: this.monthDay,
     };

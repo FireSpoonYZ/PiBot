@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type UIEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject, type UIEvent } from 'react';
 import {
   ArrowLeft,
   ChevronUp,
@@ -53,7 +53,6 @@ import { isWebhookAttribution, MessageAttribution } from '../MessageAttribution'
 import { Markdown } from '../Markdown';
 import {
   GrokBotAvatar,
-  GrokBotEmptyHero,
   GrokBotFailureRow,
   GrokBotWorkingSlot,
   resolveBotAvatarPreset,
@@ -135,6 +134,8 @@ import {
 } from '../hub/shared';
 import { RemotePendingComposer, type RemotePendingComposerProps } from './RemotePendingComposer';
 import type { CaptureRemoteQueueEditor } from '../queuedRecall';
+import type { CenterTransport } from '../center-admin';
+import { TaxiApproval, type TaxiApprovalTarget } from '../TaxiApproval';
 import {
   type ActionController,
   type ActiveEditingTurn,
@@ -208,6 +209,7 @@ export interface ChatScreenProps {
   onPopoverChange(name: ChatPopover, open: boolean): void;
   onBack(): void;
   onOpenBotProfile(bot: MobileBotItem): void;
+  botGroupButton?: ReactNode;
   onUnarchiveBot(bot: MobileBotItem): void;
   onOpenClearConfirm(): void;
 
@@ -267,6 +269,14 @@ export interface ChatScreenProps {
   googleContext?: GoogleChatCardContext;
   onOpenBrowser?: () => void;
   browserTakeoverHint?: string | null;
+
+  // Taxi approval integration
+  taxiTransport?: CenterTransport | null;
+  taxiTarget?: TaxiApprovalTarget | null;
+  taxiActive?: boolean;
+  taxiDisabled?: boolean;
+  taxiLive?: BotLiveState | null;
+  taxiRefreshKey?: number | string;
 
   // Admission & stop actions
   onRequestStop(): void;
@@ -384,6 +394,7 @@ export function ChatScreen({
   onPopoverChange,
   onBack,
   onOpenBotProfile,
+  botGroupButton,
   onUnarchiveBot,
   onOpenClearConfirm,
   chatSearchOpen,
@@ -437,6 +448,12 @@ export function ChatScreen({
   googleContext,
   onOpenBrowser,
   browserTakeoverHint,
+  taxiTransport = null,
+  taxiTarget = null,
+  taxiActive = false,
+  taxiDisabled = false,
+  taxiLive = null,
+  taxiRefreshKey,
   onRequestStop,
   canStopBot,
   isStoppingBot,
@@ -1316,11 +1333,10 @@ export function ChatScreen({
 
   const submissionPending = sendingReceipt || (submissionInCurrentEpoch &&
     (chatReceipt?.status === 'queued' || chatReceipt?.status === 'placed'));
-  const showHistoryStart = visible && visibleTurns.length === 0 && !displayGeneratingText &&
+  const showHistoryLoading = visible && chatHistoryLoading && visibleTurns.length === 0 && !displayGeneratingText &&
     activeChatScope && botPanelConnected && !chatLoadMessage &&
     !isBotBusy && !submissionPending && !isUploading && !isLocalVoiceActive &&
-    !awaitingResponse && !awaitingSecurityApproval && !slotFailure && !workingSlotNotice &&
-    (chatHistoryLoading || (!latestTurn && !chatSearchActive));
+    !awaitingResponse && !awaitingSecurityApproval && !slotFailure && !workingSlotNotice;
 
   const latestTurnToolCount = useMemo(
     () => countAssistantToolCalls(
@@ -1544,9 +1560,65 @@ export function ChatScreen({
     });
   }
 
+  const taxiMountKey =
+    !isArchived && taxiTransport && taxiTarget
+      ? taxiTarget.kind === 'bot'
+        ? JSON.stringify([taxiTarget.deviceId, taxiTarget.botId, taxiTarget.conversationId])
+        : JSON.stringify(['proposal', taxiTarget.proposalId])
+      : null;
+  const taxiMountKeyRef = useRef(taxiMountKey);
+  taxiMountKeyRef.current = taxiMountKey;
+  const [taxiVisibleState, setTaxiVisibleState] = useState<{ key: string; visible: boolean }>({
+    key: '',
+    visible: false,
+  });
+  useEffect(() => {
+    if (!taxiMountKey) {
+      setTaxiVisibleState(prev => (prev.key || prev.visible ? { key: '', visible: false } : prev));
+    }
+  }, [taxiMountKey]);
+  const taxiVisible = Boolean(
+    taxiMountKey && taxiVisibleState.key === taxiMountKey && taxiVisibleState.visible,
+  );
+  const handleTaxiVisibilityChange = useCallback(
+    (nextVisible: boolean) => {
+      if (!taxiMountKey || taxiMountKeyRef.current !== taxiMountKey) return;
+      setTaxiVisibleState(prev =>
+        prev.key === taxiMountKey && prev.visible === nextVisible
+          ? prev
+          : { key: taxiMountKey, visible: nextVisible },
+      );
+    },
+    [taxiMountKey],
+  );
+
   const dockItems = useMemo<ConditionDockItem[]>(() => {
     if (isArchived) return [];
     const items: ConditionDockItem[] = [];
+
+    if (taxiTransport && taxiTarget && taxiMountKey) {
+      items.push({
+        id: 'taxi-approval',
+        priority: 95,
+        tone: 'attention',
+        label: t('打车确认', 'Ride confirmation'),
+        collapsible: false,
+        hidden: !taxiVisible,
+        render: () => (
+          <TaxiApproval
+            key={taxiMountKey}
+            transport={taxiTransport}
+            target={taxiTarget}
+            active={taxiActive}
+            disabled={taxiDisabled}
+            live={taxiLive}
+            refreshKey={taxiRefreshKey}
+            variant="inline"
+            onVisibilityChange={handleTaxiVisibilityChange}
+          />
+        ),
+      });
+    }
 
     if (activeDockedQa) {
       items.push({
@@ -1721,6 +1793,15 @@ export function ChatScreen({
     return items;
   }, [
     isArchived,
+    taxiTransport,
+    taxiTarget,
+    taxiMountKey,
+    taxiVisible,
+    taxiActive,
+    taxiDisabled,
+    taxiLive,
+    taxiRefreshKey,
+    handleTaxiVisibilityChange,
     activeDockedQa,
     activeBot.archivedAt,
     botPanelConnected,
@@ -1817,7 +1898,6 @@ export function ChatScreen({
       aria-hidden={!visible || undefined}
       style={visible ? undefined : { display: 'none' }}
     >
-      {/* Floating Top Header Bar: single 44px identity trigger + ConnectionStatusPopover + PopoverMenu */}
       <header className="grok-chat-floating-header">
         <button
           type="button"
@@ -1864,6 +1944,7 @@ export function ChatScreen({
           onOpenSettings={onOpenCenterSettings}
         />
 
+        {botGroupButton}
         <PopoverMenu
           open={visible && popover === 'more'}
           onOpenChange={open => onPopoverChange('more', open)}
@@ -1899,26 +1980,9 @@ export function ChatScreen({
         ref={chatScrollRef}
         onScroll={onMessagesScroll}
       >
-        {showHistoryStart ? (
+        {showHistoryLoading ? (
           <div className="bot-chat-empty-overlay">
-            <ChatHistoryStart key={activeChatScope} loading={chatHistoryLoading}>
-              <div className="bot-chat-empty">
-                <GrokBotEmptyHero
-                  botKey={activeBot.key}
-                  roleName={activeBot.role}
-                  preset={activeBotPreset}
-                  isPrimary={activeBot.isPrimary}
-                  starBadge={activeBot.isPrimary}
-                  platformBadge={<PlatformLogoIcon platform={activeBot.platform} size={11} />}
-                  size={76}
-                />
-                <h2>{activeBot.role}</h2>
-                <p>
-                  {activeBot.description ||
-                    t('点顶部名称查看资料和设置。', 'Tap the name above for profile and settings.')}
-                </p>
-              </div>
-            </ChatHistoryStart>
+            <ChatHistoryStart key={activeChatScope} loading={chatHistoryLoading} />
           </div>
         ) : showLoadFailure ? (
           <div className="bot-chat-empty-overlay">

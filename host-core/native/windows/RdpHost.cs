@@ -101,7 +101,7 @@ namespace ELauncher.Shower
         private static readonly string[] StatusFields = WithTrusted(new string[] { "sessionId" });
         private static readonly string[] EnsureFields = WithTrusted(new string[] { "sessionId", "options" });
         private static readonly string[] CreateOptionFields = new string[] { "width", "height" };
-        private static readonly string[] FrameFields = WithTrusted(new string[] { "sessionId", "limits" });
+        private static readonly string[] FrameFields = WithTrusted(new string[] { "sessionId", "limits", "video" });
         private static readonly string[] FrameLimitFields = new string[] { "maxWidth", "maxHeight", "maxBytes" };
         private static readonly string[] InputFields = WithTrusted(new string[] { "sessionId", "input" });
         private static readonly string[] SecretInputFields = WithTrusted(new string[] { "sessionId", "secretInput" });
@@ -398,10 +398,9 @@ namespace ELauncher.Shower
                         result = Ensure(request.Params);
                         break;
                     case "frame":
-                        lock (opLock)
-                        {
-                            result = Frame(request.Params, relay);
-                        }
+                        // A video read only drains the encoder queue. Do not hold up pointer input.
+                        if (WireJson.GetObject(request.Params, "video") != null) result = Frame(request.Params, relay);
+                        else lock (opLock) result = Frame(request.Params, relay);
                         break;
                     case "input":
                         lock (opLock)
@@ -549,6 +548,7 @@ namespace ELauncher.Shower
             // The Windows agent launches program paths; there is no Windows app catalog behind this host.
             launchKinds.Add("process");
             var inputKinds = new List<object>();
+            inputKinds.Add("pointer");
             inputKinds.Add("click");
             inputKinds.Add("drag");
             inputKinds.Add("scroll");
@@ -1181,12 +1181,13 @@ namespace ELauncher.Shower
         private object Frame(Dictionary<string, object> parameters, WireRelay relay)
         {
             CheckFields(parameters, FrameFields, "frame");
-            string requested = RequireSession(parameters);
+            string requested;
             Dictionary<string, object> limits = BuildFrameLimits(WireJson.GetObject(parameters, "limits"));
             AgentLink link;
             int child;
             lock (stateLock)
             {
+                requested = RequireSession(parameters);
                 link = agent;
                 child = childSession;
             }
@@ -1196,6 +1197,8 @@ namespace ELauncher.Shower
             var forwarded = new Dictionary<string, object>();
             forwarded["sessionId"] = child;
             forwarded["limits"] = limits;
+            var video = WireJson.GetObject(parameters, "video");
+            if (video != null) forwarded["video"] = video;
             Dictionary<string, object> frame = link.Call("frame", forwarded, RelayTimeoutMs, relay);
             if (frame == null) throw new HostFault(HostErrorCodes.BackendFailed, "the child session agent returned no frame");
             string owner = WireJson.GetString(frame, "sessionId");
@@ -1203,6 +1206,7 @@ namespace ELauncher.Shower
             {
                 throw new HostFault(HostErrorCodes.SessionMismatch, "the agent frame belongs to another session");
             }
+            if (video != null && frame.ContainsKey("pending")) return frame;
             string encoded = WireJson.GetString(frame, "data");
             if (string.IsNullOrEmpty(encoded)) throw new HostFault(HostErrorCodes.BackendFailed, "the child session frame has no image data");
             long maxBytes = WireJson.Long(WireJson.Get(limits, "maxBytes")) ?? AgentCaptureLimits.DefaultMaxBytes;
@@ -1213,6 +1217,12 @@ namespace ELauncher.Shower
             if (encoded.Length > WireFrameCapBytes)
             {
                 throw new HostFault(HostErrorCodes.FrameTooLarge, "the frame exceeds the " + WireFrameCapBytes.ToString(CultureInfo.InvariantCulture) + " byte native wire cap");
+            }
+            // A late stream packet must not mark a released/replaced session ready.
+            if (video != null)
+            {
+                frame["sessionId"] = requested;
+                return frame;
             }
             CacheSourceSize(frame);
             string frameId;

@@ -339,6 +339,7 @@ export function classifyIpcPriority(
   if (P1_DIRECT_METHODS.has(method)) return 1;
   if (P3_DIRECT_METHODS.has(method)) return 3;
 
+  if (method === 'phoneAppSettings') return Object.keys(params).length === 0 ? 3 : 0;
   if (method === 'clipboardSync') {
     const action = params.action;
     return action === undefined || action === 'status' ? 3 : 0;
@@ -375,6 +376,7 @@ export function classifyIpcPriority(
 function isRetryableReadOrObserve(method: string, params: Record<string, unknown>): boolean {
   if (method === 'observe' || method === 'clientObserve') return true;
   if (IDEMPOTENT_DIRECT_READ_METHODS.has(method)) return true;
+  if (method === 'phoneAppSettings') return Object.keys(params).length === 0;
   if (method === 'clipboardSync') {
     return params.action === undefined || params.action === 'status';
   }
@@ -1068,6 +1070,19 @@ export function scanPairingCode(): Promise<ScanQrResult> {
 
 export function scanClipboardGroupCode(): Promise<ScanQrResult> {
   return mobileLocalRequest('scanPairingCode', { purpose: 'clipboardGroup' });
+}
+
+export interface PhoneAppSettings {
+  state: 'ready' | 'stopped' | 'permission' | 'unsupported' | 'unavailable';
+  paired: boolean;
+  running: boolean;
+  binding: string;
+  enabled: string[];
+  supported: string[];
+}
+
+export function phoneAppSettings(change?: { group: string; enabled: boolean; binding: string }) {
+  return request<PhoneAppSettings>('phoneAppSettings', change);
 }
 
 /** C7 权限/后台真实状态查询；不启动服务或授权流程。 */

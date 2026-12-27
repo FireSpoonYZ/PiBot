@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shower_home_title">虚拟屏应用</string>
+    <string name="shower_home_subtitle">选择要在此独立虚拟屏中打开的应用</string>
+    <string name="shower_home_search_hint">搜索应用名称或包名</string>
+    <string name="shower_home_loading">正在加载可用应用…</string>
+    <string name="shower_home_empty">未找到可启动的应用</string>
+    <string name="shower_home_no_match">没有匹配的可启动应用</string>
+    <string name="shower_home_launch_failed">无法在当前虚拟屏打开「%1$s」</string>
+    <string name="shower_home_load_failed">加载应用列表失败</string>
+</resources>

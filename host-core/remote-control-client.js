@@ -168,7 +168,7 @@ export async function openRemoteControl(options) {
     if (!ws || ws.readyState !== WebSocket.OPEN) return { ok: false, code: 'NOT_CONNECTED' };
     let text;
     try {
-      text = encodeRelayFrame(frame);
+      text = Buffer.isBuffer(frame) ? frame : encodeRelayFrame(frame);
     } catch {
       return { ok: false, code: 'INVALID_ARGUMENT' };
     }
@@ -604,7 +604,7 @@ export async function openRemoteControl(options) {
       handleDevicesResult(frame);
       return;
     }
-    if (frame.type === 'live-frame' || frame.type === 'live-end' || frame.type === 'browser-frame') {
+    if (frame.type === 'live-frame' || frame.type === 'live-end' || frame.type === 'browser-frame' || frame.type === 'shower-frame') {
       liveManager.handleFrame(frame);
       return;
     }

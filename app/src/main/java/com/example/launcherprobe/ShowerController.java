@@ -164,7 +164,7 @@ final class ShowerController {
     /** 与 Agent 工具并行：不取控制器锁，只校验仍是当前画面且已接管。 */
     void userTouch(Preview current, android.view.MotionEvent event) throws Exception {
         if (preview != current || !userControl) throw new IllegalStateException("请先接管操作");
-        if (!current.service.injectTouch(current.displayId, event)) {
+        if (!current.service.injectTouch(current.displayId, event, true)) {
             throw new IllegalStateException("虚拟桌面触摸注入失败");
         }
     }
@@ -214,6 +214,101 @@ final class ShowerController {
     synchronized int surfaceHeight() throws android.os.RemoteException {
         int[] size = displaySize();
         return size == null ? 0 : size[1];
+    }
+
+    // Never hold the controller monitor across the wait for an encoder packet.
+    JSONObject nextVideo(String session, int after, int fps, int bitrateKbps, boolean refresh) throws Exception {
+        IShowerService service;
+        int id;
+        int[] size;
+        synchronized (this) {
+            service = activeService();
+            size = displaySize();
+            if (!session.equals(surfaceSessionId) || size == null || size[0] != width || size[1] != height) {
+                throw new ShowerSurfaceBridge.Failure("SHOWER_UNSUPPORTED", "视频尺寸已改变");
+            }
+            id = displayId;
+        }
+        try (ParcelFileDescriptor fd = service.nextVideo(id, after, fps, bitrateKbps, refresh)) {
+            if (fd == null) {
+                if (after > 0) return new JSONObject().put("sessionId", session).put("pending", true);
+                throw new ShowerSurfaceBridge.Failure("SHOWER_UNSUPPORTED", "虚拟屏暂无可解码视频");
+            }
+            try (java.io.DataInputStream input = new java.io.DataInputStream(
+                    new ParcelFileDescriptor.AutoCloseInputStream(fd))) {
+                int seq = input.readInt();
+                boolean key = input.readBoolean();
+                byte[] bytes = input.readNBytes(540 * 1024 + 1);
+                if (bytes.length == 0 || bytes.length > 540 * 1024 || seq <= after) {
+                    throw new ShowerSurfaceBridge.Failure("SHOWER_BACKEND_FAILED", "编码包无效");
+                }
+                synchronized (this) {
+                    if (displayId == null || id != displayId || !session.equals(surfaceSessionId)) {
+                        throw new ShowerSurfaceBridge.Failure("SHOWER_SESSION_MISMATCH", "虚拟屏已更换");
+                    }
+                }
+                return new JSONObject().put("sessionId", session).put("seq", seq).put("key", key)
+                        .put("width", size[0]).put("height", size[1])
+                        .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP));
+            }
+        }
+    }
+
+    private long pointerDownTime;
+    private String gestureId;
+
+    synchronized void pointer(JSONObject event) throws Exception {
+        String phase = event.getString("phase");
+        String gesture = event.getString("gestureId");
+        int x = ShowerToolBridge.integer(event, "x");
+        int y = ShowerToolBridge.integer(event, "y");
+        String button = event.getString("button");
+        // RustDesk InputService.onMouseInput: secondary actions happen on release.
+        // Never send a system-wide AccessibilityService global action from Shower.
+        if (!"left".equals(button)) {
+            if (phase.equals("up")) {
+                switch (button) {
+                    case "right" -> swipe(x, y, x, y,
+                            android.view.ViewConfiguration.getTapTimeout() + android.view.ViewConfiguration.getLongPressTimeout());
+                    case "middle" -> key(KeyEvent.KEYCODE_HOME, 0, "ANDROID_HOME");
+                    case "back" -> key(KeyEvent.KEYCODE_BACK, 0, "BACK");
+                }
+            }
+            return;
+        }
+        int action = switch (phase) {
+            case "down" -> android.view.MotionEvent.ACTION_DOWN;
+            case "move" -> android.view.MotionEvent.ACTION_MOVE;
+            case "up" -> android.view.MotionEvent.ACTION_UP;
+            case "cancel" -> android.view.MotionEvent.ACTION_CANCEL;
+            default -> throw new IllegalArgumentException("未知手势");
+        };
+        int[] size = displaySize();
+        if (size == null) throw new IllegalStateException("虚拟屏已结束");
+        if (phase.equals("cancel")) {
+            if (!gesture.equals(gestureId)) return;
+            x = Math.min(x, size[0] - 1);
+            y = Math.min(y, size[1] - 1);
+        } else if (size[0] != event.getInt("width") || size[1] != event.getInt("height")
+                || x < 0 || y < 0 || x >= size[0] || y >= size[1]) {
+            throw new ShowerSurfaceBridge.Failure("SHOWER_SESSION_MISMATCH", "画面尺寸已改变");
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (phase.equals("down")) {
+            pointerDownTime = now;
+            gestureId = gesture;
+        } else if (!gesture.equals(gestureId)) {
+            throw new ShowerSurfaceBridge.Failure("SHOWER_SESSION_MISMATCH", "手势已失效");
+        }
+        android.view.MotionEvent touch = android.view.MotionEvent.obtain(pointerDownTime, now, action, x, y, 0);
+        try {
+            if (!activeService().injectTouch(displayId, touch, false)) {
+                throw new ShowerSurfaceBridge.Failure("SHOWER_INPUT_FAILED", "虚拟屏触摸注入失败");
+            }
+            if (phase.equals("up") || phase.equals("cancel")) gestureId = null;
+        } finally {
+            touch.recycle();
+        }
     }
 
     synchronized String surfaceSessionId() {
@@ -417,6 +512,7 @@ final class ShowerController {
         userControl = false;
         userDirty = false;
         surfaceSessionId = null;
+        gestureId = null;
         displayId = null;
         width = 0;
         height = 0;

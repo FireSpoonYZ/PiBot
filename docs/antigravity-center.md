@@ -75,7 +75,7 @@ OAuth 授权与模型目录路由保持独立且不变：`/api/providers/antigra
 ## 工具、图片与权限边界
 
 - **仅 Code Mode**：顶层工具保持 `codemode` 与已启用的 model-only 工具（例如 `ask_user_question`）；普通设备工具在 `codemode` 内按需发现并执行，MCP 工具声明基本稳定。
-- **共享回环 MCP 桥接与 run 引用校验**：共享 `agy` 进程通过按会话隔离的回环 MCP 桥接（`pibot-bridge*`）回连 Center。HTTP 请求进入时先同步捕获目标会话当前 active run 引用，读完请求体派发前校验仍为同一 run 引用；无 active run 时拒绝 `tools/call` 并返回普通 MCP 错误，不会毒化其他会话或共享连接。
+- **共享回环 MCP 桥接与 run 引用校验**：共享 `agy` 进程通过按会话隔离的回环 MCP 桥接（`pibot-bridge`）回连 Center。HTTP 请求进入时先同步捕获目标会话当前 active run 引用，读完请求体派发前校验仍为同一 run 引用；无 active run 时拒绝 `tools/call` 并返回普通 MCP 错误，不会毒化其他会话或共享连接。
 - **150s 慢工具升级（`bridge_poll_result`）**：`agy` 的 MCP 客户端在约 180 秒后会放弃单次请求且不自动重试。当 Host 工具执行超过 `150_000ms`（150 秒）时，Center 返回含 `callId` 的 `STILL RUNNING` 提示，引导模型调用只读的 `bridge_poll_result({ callId })` 等待同一在途调用结果（可再次等待 150 秒窗口）。`bridge_poll_result` 只读结果，不重跑工具，不合成用户消息。
 - **图片传递**：
   - 用户图片随当轮 prompt 以原生 ACP `image` 块发送；
@@ -115,7 +115,7 @@ OAuth 授权与模型目录路由保持独立且不变：`/api/providers/antigra
 
 官方安装脚本 `https://antigravity.google/cli/install.sh` 仅支持 `--dir`，不支持固定版本参数。不要让容器在每次启动时自动下载或运行未固定版本的在线安装脚本。推荐以下任一部署方式：
 
-#### 方式 1：预构建 Center 镜像 + 只读挂载宿主机 `agy`（推荐）
+#### 方式 1：预构建 Center 镜像 + 按需只读挂载宿主机 `agy`
 
 1. 按宿主机架构查询官方 manifest 核对版本与 SHA-512：
    - `amd64`：`https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json`
@@ -129,12 +129,12 @@ volumes:
   - /usr/local/bin/agy:/usr/local/bin/agy:ro
 ```
 
-#### 方式 2：源码构建可选内置 `agy` 的 Center 镜像
+#### 方式 2：默认内置 `agy` 的 Center 镜像（推荐）
 
-[`Dockerfile`](../Dockerfile) 提供默认关闭的可选构建参数 `INSTALL_AGY=false`。需要内置时显式传入 `INSTALL_AGY=true`（构建阶段会按固定的 `AGY_VERSION=1.5.12` 与官方 manifest URL/SHA-512 校验安装包，支持 `amd64` 与 `arm64`）：
+Center 镜像默认内置 `agy 1.6.1`（Linux amd64/arm64）。使用默认 `agy` 时，Center 在空闲 5 分钟后检查官方新版，此后每 6 小时检查。校验 SHA-512 并试启动 ACP 成功后，空闲时切换到 `<CENTER_DATA_ROOT>/antigravity/cli` 下的新版，不覆盖原安装。设置 `PIBOT_AGY_AUTO_UPDATE=false` 或指定 `PIBOT_AGY_BIN` 可固定使用原安装。源码构建若不需要内置：
 
 ```sh
-sh scripts/center-build.sh --build-arg INSTALL_AGY=true
+sh scripts/center-build.sh --build-arg INSTALL_AGY=false
 ```
 
 #### 方式 3：Linux DEB / systemd (`pibot-center.service`)
@@ -143,7 +143,7 @@ sh scripts/center-build.sh --build-arg INSTALL_AGY=true
 
 ### 环境变量与数据路径
 
-除现有 `CENTER_*` 变量外，提供两个可选环境变量（均可在 `center.env` 或 `/etc/pibot-center/center.env` 中配置，见 [`center.env.example`](../center.env.example)）：
+除现有 `CENTER_*` 变量外，提供以下可选环境变量（均可在 `center.env` 或 `/etc/pibot-center/center.env` 中配置，见 [`center.env.example`](../center.env.example)）：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -194,5 +194,5 @@ node scripts/verify-antigravity-auth.mjs
 ```
 
   脚本拒绝指向日常 `~/.gemini`，且永不删除外部 `PIBOT_AGY_HOME`。
-- **固定版本与运行特性**：[`Dockerfile`](../Dockerfile) 固定使用 **`agy 1.5.12`**，已实测确认 `session/resume` 零历史帧重放（恢复后需重设 `model`/`thought_level`）、`PreInvocation` 工具图片通道对大于 100 KB 的截图在当轮与冷恢复后均可稳定读取、轮中 steer 由最后结算的 prompt 统一收尾、`session/cancel` 快速到达终态且不破坏会话，以及 MCP 客户端在 180 秒放弃且不自动重试（对应 150 秒升级到只读 `bridge_poll_result`）。
-- **只读挂载更新提示**：Center 拉起 `agy` 时默认注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 抑制后台自更新；在只读挂载 `/usr/local/bin/agy` 的容器中升级二进制时，由宿主机统一替换挂载文件或重新构建镜像。
+- **固定版本与运行特性**：此前在 **`agy 1.5.12`** 上实测确认 `session/resume` 零历史帧重放（恢复后需重设 `model`/`thought_level`）、`PreInvocation` 工具图片通道对大于 100 KB 的截图在当轮与冷恢复后均可稳定读取、轮中 steer 由最后结算的 prompt 统一收尾、`session/cancel` 快速到达终态且不破坏会话，以及 MCP 客户端在 180 秒放弃且不自动重试（对应 150 秒升级到只读 `bridge_poll_result`）。
+- 只读挂载文件不会被改写；如需完全由宿主机管理版本，请显式指定 `PIBOT_AGY_BIN=/usr/local/bin/agy`。

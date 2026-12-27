@@ -1,6 +1,6 @@
 {
-  "productName": "pibot",
-  "version": "0.0.54",
+  "productName": "PiBot",
+  "version": "0.0.55",
   "identifier": "com.example.launcherprobe",
   "build": {
     "frontendDist": "../build/web"
@@ -10,7 +10,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "pibot",
+        "title": "PiBot",
         "url": "index.html",
         "useHttpsScheme": true
       }

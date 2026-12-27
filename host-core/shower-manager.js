@@ -10,6 +10,7 @@
 // idle release keeps ownership so status/release can still settle it.
 import { randomUUID } from 'node:crypto';
 import { assertId, messageError } from './message-protocol.js';
+import { createShowerViewers } from './shower-viewers.js';
 import { createAndroidShowerBackend } from './shower-android.js';
 import { createLinuxShowerBackend } from './shower-linux.js';
 import { createWindowsShowerBackend } from './shower-windows.js';
@@ -107,6 +108,7 @@ function callOptions(options, source, signal) {
   const forwarded = { signal, source };
   if (options.taskId !== undefined) forwarded.taskId = options.taskId;
   if (options.callId !== undefined) forwarded.callId = options.callId;
+  if (options.androidCreate) forwarded.androidCreate = options.androidCreate;
   return forwarded;
 }
 
@@ -263,6 +265,12 @@ export function createShowerManager({ dataRoot, nativeBridge, backend } = {}) {
   const ownerRecords = new Map();
   const sessionOwners = new Map();
   const gates = new Map();
+  const viewers = createShowerViewers((record, cleanup) => {
+    if (closed) return;
+    begin();
+    // A takeover cancels queued tools, never the release of a held button.
+    enqueue(gates, queueKey(record.actor), null, undefined, cleanup).catch(() => {}).finally(end);
+  });
   // 会话级空闲计时：所有权属于该 sessionId 的 record，到期沿同一归属 FIFO 释放。
   const idleTimers = new Map();
   // 已接纳操作计数：close 先取消再等它们收尾，之后才关闭后端，避免在飞结果丢失归属。
@@ -375,9 +383,15 @@ export function createShowerManager({ dataRoot, nativeBridge, backend } = {}) {
       if (!current || current !== record || current.sessionId !== record.sessionId) {
         return { sessionId: record.sessionId, released: false, phase: 'closed', expired: true };
       }
+      // A held button is active input, even if neither the pointer nor the screen moves.
+      if (viewers.holding(record)) {
+        armIdleTimer(record);
+        return;
+      }
       const manager = await liveBackend();
       let result;
       try {
+        await viewers.stop(record);
         result = await manager.release(record, { source: 'agent' });
       } catch (error) {
         // 后端明确说会话已不存在时同步忘记；其他失败保留绑定与计时器，允许显式收尾。
@@ -466,6 +480,8 @@ export function createShowerManager({ dataRoot, nativeBridge, backend } = {}) {
           try {
             const snapshot = await manager.ensure(existing, create, callOptions(options, source, signal));
             assertSameSessionId(existing, snapshot);
+            // Do not disrupt a viewer when an Android Bot merely reuses its screen.
+            if (manager.platform === 'android' && !snapshot.reused) await viewers.stop(existing);
             return sessionFrom(existing, snapshot, manager.platform);
           } finally {
             touchSession(existing);
@@ -493,6 +509,13 @@ export function createShowerManager({ dataRoot, nativeBridge, backend } = {}) {
     } finally {
       end();
     }
+  }
+
+  async function* video(actor, target, options) {
+    const bound = normalizeActor(actor);
+    const manager = await liveBackend();
+    const record = resolveSession(bound, target.sessionId);
+    yield* viewers.video(manager, record, target, options);
   }
 
   async function frame(actor, sessionId, limits = {}, options = {}) {
@@ -531,7 +554,13 @@ export function createShowerManager({ dataRoot, nativeBridge, backend } = {}) {
       return await run(bound, options.signal, async (signal) => {
         const record = resolveSession(bound, sessionId);
         try {
-          const result = await manager.input(record, normalized, callOptions(options, source, signal));
+          if (source === 'human' && normalized.type !== 'pointer') {
+            viewers.checkControl(record, options.viewId, options.caller);
+          }
+          const backendOptions = callOptions(options, source, signal);
+          const result = normalized.type === 'pointer'
+            ? await viewers.pointer(record, normalized, options.caller, backendOptions)
+            : await manager.input(record, normalized, backendOptions);
           if (!isPlainObject(result)) throw backendFailure('Shower backend returned an invalid input receipt');
           return result;
         } finally {
@@ -644,6 +673,7 @@ export function createShowerManager({ dataRoot, nativeBridge, backend } = {}) {
         const record = resolveSession(bound, sessionId);
         let result;
         try {
+          await viewers.stop(record);
           result = await manager.release(record, callOptions(options, source, signal));
         } catch (error) {
           // 后端明确说会话已不存在时同步忘记它；其他失败保留绑定，允许显式重试。
@@ -663,12 +693,14 @@ export function createShowerManager({ dataRoot, nativeBridge, backend } = {}) {
    * 人类接管：同步校验当前 session 后只取消同一 owner 的操作，不释放环境。
    * Windows 共享队列上也不会波及其他 bot。不排在操作之后执行。
    */
-  function cancel(actor, sessionId) {
+  function cancel(actor, sessionId, options) {
     const bound = normalizeActor(actor);
     const record = resolveSession(bound, sessionId);
+    const grant = viewers.takeover(record, options);
     cancelOwner(gates, queueKey(bound), ownerKey(bound));
     // 人类接管本身算活动：取消后同归属 5 分钟内不再被空闲回收。
     touchSession(record);
+    return grant;
   }
 
   function close() {
@@ -678,6 +710,7 @@ export function createShowerManager({ dataRoot, nativeBridge, backend } = {}) {
       cancelAll(gates);
       // 已接纳的操作（含在途 ensure）先收尾并完成绑定，再关后端；不提前清映射。
       await whenIdle();
+      await viewers.stop();
       const pending = backendPromise;
       const manager = pending ? await pending.catch(() => null) : resolvedBackend;
       resolvedBackend = null;
@@ -692,5 +725,5 @@ export function createShowerManager({ dataRoot, nativeBridge, backend } = {}) {
     return closePromise;
   }
 
-  return { status, ensure, frame, input, secretInput, launch, release, cua, cancel, close, prepare };
+  return { status, ensure, frame, video, input, secretInput, launch, release, cua, cancel, close, prepare };
 }

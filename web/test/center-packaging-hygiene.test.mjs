@@ -37,6 +37,9 @@ test('Dockerfile copies assets and Host types before center-web build and ships 
   const copyHostIdx = buildStage.lines.findIndex((line) =>
     /^COPY\s+(?:--\S+\s+)*host-core\/?\s+(?:\.\/)?host-core\/?$/i.test(line),
   );
+  const copyDesktopUiIdx = buildStage.lines.findIndex(line =>
+    /^COPY\s+desktop\/web\/src\/?\s+(?:\.\/)?desktop\/web\/src\/?$/i.test(line),
+  );
   const buildCenterWebIdx = buildStage.lines.findIndex((line) =>
     /^RUN\b/i.test(line) && /npm\s+run\s+--prefix\s+center-web\s+build\b/.test(line),
   );
@@ -45,6 +48,7 @@ test('Dockerfile copies assets and Host types before center-web build and ships 
   assert.ok(copyAssetsIdx < buildCenterWebIdx, 'Dockerfile must copy assets/ before building center-web');
   assert.ok(copyHostIdx >= 0 && copyHostIdx < buildCenterWebIdx, 'Shared chat types require host-core/ before building center-web');
 
+  assert.ok(copyDesktopUiIdx >= 0 && copyDesktopUiIdx < buildCenterWebIdx, 'Center Web reuses the desktop private chat pane');
   const runtimeStage = stages.at(-1);
   assert.ok(runtimeStage && runtimeStage !== buildStage, 'Dockerfile must define a separate runtime stage');
 

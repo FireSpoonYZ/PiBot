@@ -51,6 +51,23 @@ flowchart TD
 
 相关实现：[执行协议](../host-core/runtime-execution-context.js)、[会话来源](../host-core/runtime-bot-session.js)、[统一主会话](bot-sessions.md)。
 
+## 定时任务
+
+在目标 Bot 的「定时任务」中创建或编辑，或让有 `schedule_task` 工具的 Bot 代办。时间按**目标 Host** 的时钟与时区计算，不是浏览器或 Center 的时区。保存前可以预览接下来最多 5 次；创建和修改回执中的 `task.nextRunAt` 是首个计划时刻，`task.nextRuns` 是包含它的 Unix 毫秒数组。暂停后没有已安排的执行时刻。
+
+| 需要 | 时间规则示例 |
+| --- | --- |
+| 只在某天执行一次 | `repeat: "once", date: "2028-02-29", time: "09:00"`。已过期的日期拒绝保存；不传日期则只执行下一次到点。 |
+| 每天 08:30 和 21:00 各执行一次 | `repeat: "daily", times: ["08:30", "21:00"]`。每天、每周、每月以及法定工作日和节假日均可用 `time` 或 `times`，二者选一。 |
+| 从创建起每隔 5 小时 | `repeat: "interval", intervalMinutes: 300`。从第一个完整间隔开始，跨午夜不重置，改标题不重算起点。 |
+| 每天 08:00、12:00、16:00、20:00 巡检 | `repeat: "cron", cron: "0 8-20/4 * * *"`。只在中国法定工作日运行时，另加 `calendarFilter: "statutoryWorkday"`；只在节假日则用 `"statutoryHoliday"`。 |
+
+Croner 解析五个字段：分、时、月内日期、月、星期（0 或 7 表示周日）。可用 `*`、逗号列表、范围和步长（如 `*/15`、`8-20/4`），月和星期也可用三字母缩写（如 `JAN`、`MON-FRI`）；日期和星期同时受限时任一匹配即可，再应用可选的法定日历。不要附加秒、年份或 shell 命令。字段步长不是持续时长，`0 */5 * * *` 每天从 00:00 重新开始。多个小时和分钟列表会交叉组合，时刻不成对时应直接用 `times`。缺少法定日历数据时沿用工作日按周一至周五、休息日按周末的回退规则。夏令时缺口按跳过的时长顺延，重复时刻仅取第一次。
+
+**汇报与执行是两件事。** 默认每次汇报（`delivery: "always"`）。选择「有事才汇报」（`"onChange"`）时，Bot 根据任务指令判断，没事只回复 `(pass)`；选择 `"silent"` 时，成功结束的轮次不在主聊天中展示。错误和待确认交互仍可见。静默不是独立会话：任务仍调用模型、占用 Bot 并保留底层记录，运行中可见。Android 系统闹钟是设备唤醒选项，不等于应用会持续响铃，也不会启动已停止的 Host。完成震动与唤醒方式无关，仅在「每次汇报」模式下生效。
+
+**离线策略。** 默认 `missedPolicy: "skip"`，Host 停止或与 Center 断线期间错过的不补发。选择 `"once"` 时，Host 重启或重连后对每条错过的计划只补一次，而非逐个追赶；后续仍按原计划。已经进入交接的任务按下文对账，不因补跑重复提交。单次任务在到期触发或跳过时移出列表，不等到执行成功。
+
 ## 定时交接与停止边界
 
 到期 occurrence 先向 Runtime 取得停止代次，再将以下内容写入自己的持久记录，完成后才可提交：
@@ -59,7 +76,7 @@ flowchart TD
 handoff: {
   version: 1,
   state: 'pending', // 收到合法受理回执后变为 accepted
-  input: { requestId, text },
+  input: { requestId, text /* 以及适用时的标题、非默认汇报策略 */ },
   stopEpoch,
   // acceptedAt: 首次受理时间
 }
@@ -75,7 +92,7 @@ Host 与 Android 采用相同顺序：冻结交接 → 查询原回执 → 确�
 | 合法 `unanswered/cancelled + submissionId:null` | 已有取消回执，结束交接 |
 | 已 `accepted` 或已有旧版受理证据，后来查询缺失 | 继续对账，不再补投 |
 | 旧版不确定提交没有冻结交接 | 只查询回执 |
-| 重启时未捕获交接的错过 occurrence | 沿用 `skipped_offline` 策略 |
+| 重启前已记录但未捕获交接的 occurrence | 沿用 `skipped_offline` 策略；与离线期间到期但尚未记录的计划区分 |
 | 已终态记录收到迟到结果 | 保持终态 |
 
 Node 内部查询以显式 `null` 表示缺失；Android IPC 还接受明确的 `SUBMISSION_NOT_FOUND/responded`。缺少 `submissionId` 字段不等同于显式 JSON `null`。

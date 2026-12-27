@@ -1,5 +1,5 @@
 // gbot-ui lane：首帧同步分区判定与群聊/scope 会话 localStorage 缓存辅助（纯函数、无 DOM/React 依赖）。
-// 供 useChatPins / HostPage / useScopeConversations 与 Node 单元测试共用，消除冷启动首帧分区切换（H4）与群聊延迟插入（H3）跳动。
+// 供 useBotGroups / HostPage / useScopeConversations 与 Node 单元测试共用，消除冷启动首帧分区切换（H4）与群聊延迟插入（H3）跳动。
 import type { DesktopIdentity } from '../connection/types.ts';
 import type { MessageMember, MessageScope, ScopeInfo } from '../../../host-core/index.js';
 
@@ -103,7 +103,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * 规范化存储分区键：剥离可能混入的连接 generation 段，保证重连或刷新不会产生新分区。
- * 与 chatPins.normalizePinStorageScope 保持完全一致。
  */
 export function normalizePartitionKey(partitionKey: string): string {
   const trimmed = (partitionKey ?? '').trim();
@@ -173,7 +172,7 @@ export function writeActiveCenterUrlCache(
 }
 
 /**
- * 计算首帧稳定的置顶/群聊缓存分区键：
+ * 计算首帧稳定的会话缓存分区键：
  * 1. 优先使用实时 Center URL（activeCenterUrl -> savedCenterUrl -> centerConnUrl）；
  * 2. 首帧实时值尚未加载时，同步回退读取 localStorage['active-center-url']（修 H4）；
  * 3. 无中心地址时按 remoteProfileId/remoteKind 或本机 localDeviceId 回退，与 Host.tsx L1156-1170 完全一致。

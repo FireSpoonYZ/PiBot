@@ -95,6 +95,7 @@ const PUBLIC_OPERATIONS: &[&str] = &[
   "global_task_changes",
   "rename_device",
   "call",
+  "shower_send",
   "browser_egress_open",
   "browser_egress_close",
   "settings_get",
@@ -192,9 +193,11 @@ struct InflightObservationEvent {
   bytes: usize,
 }
 
+#[derive(PartialEq)]
+enum ObserverKind { Connection, Scope, Shower, Chat }
+
 struct ObserverState {
-  connection: bool,
-  is_scope: bool,
+  kind: ObserverKind,
   channel: Channel<Value>,
   fifo: VecDeque<ObserverFrame>,
   fifo_bytes: usize,
@@ -209,12 +212,10 @@ impl ObserverState {
     channel: Channel<Value>,
     generation: u64,
     instance_nonce: u64,
-    connection: bool,
-    is_scope: bool,
+    kind: ObserverKind,
   ) -> Self {
     Self {
-      connection,
-      is_scope,
+      kind,
       channel,
       fifo: VecDeque::new(),
       fifo_bytes: 0,
@@ -227,6 +228,13 @@ impl ObserverState {
 
   fn enqueue(&mut self, frame: Value, terminal: bool) -> Result<(), BridgeError> {
     let in_flight_bytes = self.in_flight.as_ref().map_or(0, |inf| inf.bytes);
+    // Keep dependent H.264 frames in order. A new IDR or JPEG supersedes the
+    // queued pictures but not input errors or the frame awaiting a local ACK.
+    let picture = |event: &Value| event["frame"]["type"] == "shower-frame";
+    if picture(&frame) && frame["frame"]["frame"]["key"] == true {
+      self.fifo.retain(|entry| !picture(&entry.frame));
+      self.fifo_bytes = self.fifo.iter().map(|entry| entry.bytes).sum();
+    }
     if !terminal {
       if let Some(tail) = self.fifo.back_mut().filter(|tail| !tail.terminal) {
         if let Some(merged_frame) = try_coalesce_primary_event(&tail.frame, &frame) {
@@ -265,6 +273,10 @@ impl ObserverState {
       })?
       .len();
     let in_flight_frames = usize::from(self.in_flight.is_some());
+    // A picture gap asks for a refresh instead of disconnecting the viewer.
+    if picture(&frame) && self.fifo.len() + in_flight_frames >= MAX_OBSERVER_FRAME_FIFO - 1 {
+      return Ok(());
+    }
     if self.fifo.len() + in_flight_frames >= MAX_OBSERVER_FRAME_FIFO
       || self.fifo_bytes.saturating_add(in_flight_bytes).saturating_add(bytes)
         > MAX_OBSERVER_FIFO_BYTES
@@ -504,9 +516,12 @@ impl DesktopBridge {
       ));
     }
 
-    let target_kind = target.get("kind").and_then(Value::as_str);
-    let connection = target_kind == Some("connection");
-    let is_scope = target_kind == Some("scopes");
+    let kind = match target.get("kind").and_then(Value::as_str) {
+      Some("connection") => ObserverKind::Connection,
+      Some("scopes") => ObserverKind::Scope,
+      Some("shower") => ObserverKind::Shower,
+      _ => ObserverKind::Chat,
+    };
     let session = self.ensure_session(app).await?;
     {
       let mut guard = session.lock().unwrap();
@@ -525,12 +540,12 @@ impl DesktopBridge {
           "not-sent",
         ));
       }
-      let at_limit = if connection {
-        guard.observers.values().any(|o| o.connection)
-      } else if is_scope {
-        guard.observers.values().filter(|o| !o.connection && o.is_scope).count() >= MAX_SCOPE_OBSERVERS
-      } else {
-        guard.observers.values().filter(|o| !o.connection && !o.is_scope).count() >= MAX_OBSERVERS
+      let count = guard.observers.values().filter(|o| o.kind == kind).count();
+      let at_limit = match kind {
+        ObserverKind::Connection => count != 0,
+        ObserverKind::Scope => count >= MAX_SCOPE_OBSERVERS,
+        ObserverKind::Chat => count >= MAX_OBSERVERS,
+        ObserverKind::Shower => false,
       };
       if at_limit {
         return Err(BridgeError::new(
@@ -549,7 +564,7 @@ impl DesktopBridge {
       let session_generation = guard.generation;
       guard.observers.insert(
         observation_id.clone(),
-        ObserverState::new(on_event, session_generation, instance_nonce, connection, is_scope),
+        ObserverState::new(on_event, session_generation, instance_nonce, kind),
       );
     }
 
@@ -1873,7 +1888,7 @@ mod tests {
   }
 
   fn dummy_observer() -> ObserverState {
-    ObserverState::new(Channel::new(|_| Ok(())), 1, 1, false, false)
+    ObserverState::new(Channel::new(|_| Ok(())), 1, 1, ObserverKind::Chat)
   }
 
   fn primary_snapshot(
@@ -1914,6 +1929,26 @@ mod tests {
         "changes": changes,
       }
     })
+  }
+
+  #[test]
+  fn shower_backlog_resumes_at_key_frame_and_keeps_input_errors() {
+    let mut state = dummy_observer();
+    let picture = |seq: usize, key: bool| json!({
+      "frame": { "type": "shower-frame", "frame": { "seq": seq, "key": key } }
+    });
+    let error = json!({ "frame": { "type": "shower-input-error", "code": "SHOWER_UNSUPPORTED" } });
+    state.enqueue(error.clone(), false).unwrap();
+    for seq in 1..=20 {
+      state.enqueue(picture(seq, seq == 1), false).unwrap();
+    }
+    state.enqueue(picture(21, true), false).unwrap();
+    state.enqueue(picture(22, false), false).unwrap();
+    assert_eq!(state.fifo.len(), 3);
+    assert_eq!(state.fifo[0].frame, error);
+    assert_eq!(state.fifo[1].frame, picture(21, true));
+    assert_eq!(state.fifo[2].frame, picture(22, false));
+    assert_eq!(state.fifo_bytes, state.fifo.iter().map(|entry| entry.bytes).sum::<usize>());
   }
 
   #[test]

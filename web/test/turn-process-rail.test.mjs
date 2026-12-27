@@ -61,6 +61,7 @@ function loadTurnProcessRailModule() {
       ChevronDown: makeIcon('ChevronDown'),
       ChevronRight: makeIcon('ChevronRight'),
       ChevronUp: makeIcon('ChevronUp'),
+      TriangleAlert: makeIcon('TriangleAlert'),
     },
     './chatTurnModel': chatTurnModel,
     './chat-enhancements/findHighlight': findHighlight,
@@ -1300,6 +1301,52 @@ test('AssistantTurnBody renders 3+ process tools directly and keeps promoted too
   assert.doesNotMatch(livePromotedHtml, /data-mock-tool-card=/);
 });
 
+test('AssistantTurnBody renders non-blocking turn notices on succeeded replies in both blocks and fallback modes without polluting copied text', () => {
+  const { AssistantTurnBody } = loadTurnProcessRailModule();
+  const baseProps = {
+    insideDm: false,
+    collapseToolOutput: false,
+    hideToolOutput: false,
+    collapseBotDm: true,
+    scopeKey: 'scope-1',
+  };
+
+  const blocksTurn = {
+    id: 'a-blocks',
+    role: 'assistant',
+    entryId: 12,
+    text: 'Here is your normal answer.',
+    blocks: [{ id: 'b1', kind: 'text', text: 'Here is your normal answer.' }],
+    notices: [{ capability: 'hindsight', code: 'MEMORY_UNAVAILABLE', impact: 'recall_and_retain' }],
+  };
+  assert.equal(resolveAssistantCopyText(blocksTurn), 'Here is your normal answer.');
+
+  const zhHtml = renderToStaticMarkup(
+    React.createElement(AssistantTurnBody, { ...baseProps, turn: blocksTurn, isLive: false, active: false, t: zh }),
+  );
+  assert.match(zhHtml, /Here is your normal answer\./);
+  assert.match(zhHtml, /class="turn-notices"/);
+  assert.match(zhHtml, /data-turn-notice-code="MEMORY_UNAVAILABLE"/);
+  assert.match(zhHtml, /role="note"/);
+  assert.doesNotMatch(zhHtml, /aria-live=/);
+  assert.match(zhHtml, /本轮记忆不可用，未能读取也未能保存本轮记忆，聊天正常继续。/);
+
+  const fallbackLiveTurn = {
+    id: 'a-fallback',
+    role: 'assistant',
+    entryId: 13,
+    text: 'Streaming answer.',
+    notices: [{ capability: 'hindsight', code: 'MEMORY_RECALL_UNAVAILABLE', impact: 'recall_only' }],
+  };
+  const enLiveHtml = renderToStaticMarkup(
+    React.createElement(AssistantTurnBody, { ...baseProps, turn: fallbackLiveTurn, isLive: true, active: true, t: en }),
+  );
+  assert.match(enLiveHtml, /Streaming answer\./);
+  assert.match(enLiveHtml, /role="status"/);
+  assert.match(enLiveHtml, /aria-live="polite"/);
+  assert.match(enLiveHtml, /saving could not be confirmed/);
+});
+
 test('both disclosure levels honor manual choices and listen for bubbling find matches only while closed', () => {
   const railSrc = readRepoText('../src/TurnProcessRail.tsx');
   assert.equal(findHighlight.REVEAL_MATCH_EVENT, 'pibot:reveal-match');
@@ -1339,6 +1386,10 @@ test('turn-process-rail.css defines per-step collapse, pointer, and reduced-moti
     /\.turn-process-step-error\b/,
     /\.turn-process-step-collapse\b/,
     /\.turn-process-step-body\b/,
+    /\.turn-notices\b/,
+    /\.turn-notice-item\b/,
+    /\.turn-notice-icon\b/,
+    /\.turn-notice-text\b/,
   ]) {
     assert.match(css, selector, `Expected ${selector} in web/src/turn-process-rail.css`);
   }

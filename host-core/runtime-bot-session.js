@@ -4,8 +4,19 @@
 // 不获取第二条 Bot 准入通道，不写全局「当前频道」，崩溃/重放靠 Durable commit+memo。
 import { createHash } from 'node:crypto';
 import { LiveDoc } from '@earendil-works/pi-durable';
-import { BotSessionState, WORK_TRIGGER_KIND, USER_MESSAGE_KIND, GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
-  createSessionMessageEntry, senderAttribution } from './bot-session-context.js';
+import {
+  BotSessionState,
+  WORK_TRIGGER_KIND,
+  USER_MESSAGE_KIND,
+  GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
+  SCHEDULE_SOURCE_TYPE,
+  SCHEDULE_DELIVERY_ON_CHANGE,
+  SCHEDULE_DELIVERY_SILENT,
+  createSessionMessageEntry,
+  senderAttribution,
+  combineScheduleDeliveries,
+} from './bot-session-context.js';
+import { entryScheduleDelivery, trustedSenderScheduleDelivery } from './turn-delivery.js';
 import { GOOGLE_WORKSPACE_RULE_SOURCE_TYPE, isTrustedDataBoundary } from './google-workspace-privacy.js';
 import { resolveBotIdentity } from './bot-identity.js';
 import { inboxQueryKey } from './message-queries.js';
@@ -65,6 +76,24 @@ function describeTurnSource(frozen) {
     if (sourceType === 'task_dispatch') {
       return 'Source: Host task dispatch (not human chat). Start directly without an opening acknowledgement; stay quiet if no action is needed.';
     }
+    if (sourceType === SCHEDULE_SOURCE_TYPE) {
+      const scheduleDelivery = trustedSenderScheduleDelivery(frozen?.sender);
+      if (scheduleDelivery === SCHEDULE_DELIVERY_ON_CHANGE) {
+        return (
+          'Source: Host scheduled run (not human chat). ' +
+          'Start directly without an opening acknowledgement. ' +
+          'If nothing changed and nothing needs attention, reply with exact "(pass)" and nothing else. Report changes, problems and pending decisions clearly.'
+        );
+      }
+      if (scheduleDelivery === SCHEDULE_DELIVERY_SILENT) {
+        return (
+          'Source: Host silent background scheduled run (not human chat). ' +
+          'Start directly without an opening acknowledgement. ' +
+          'Complete the scheduled work silently in the background; normal completion will not be shown in chat. Report failures and pending decisions clearly.'
+        );
+      }
+      return 'Source: Host scheduled run or signal (not human chat). Start directly and report the outcome, even if nothing changed.';
+    }
     const isWebhook = sourceType === 'webhook';
     return isWebhook
       ? 'Source: Host webhook/automation (not human chat). Start directly without an opening acknowledgement; stay quiet if no action is needed.'
@@ -108,6 +137,7 @@ function buildTurnRoutingMessage(frozen) {
 // Only fixed rules participate in native session configuration; a turn's source/target never does.
 export const TURN_ROUTING_POLICY = createHash('sha256').update(JSON.stringify([
   DIRECT_START, DESTINATION_GUIDANCE, GOOGLE_WORKSPACE_RULE_SOURCE_TYPE, GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
+  SCHEDULE_SOURCE_TYPE, SCHEDULE_DELIVERY_ON_CHANGE, SCHEDULE_DELIVERY_SILENT,
   isOrdinaryHumanPrimaryTurn.toString(), describeTurnSource.toString(), buildTurnRoutingMessage.toString(),
 ])).digest('hex');
 
@@ -189,6 +219,12 @@ export function createBotSessionRuntime({ host, getHarness, getMessageLog, conte
       const dataBoundary = isTrustedDataBoundary(data.dataBoundary)
         ? data.dataBoundary
         : isTrustedDataBoundary(turn.dataBoundary) ? turn.dataBoundary : undefined;
+      const sender = senderAttribution(isObj(turn.sender) ? turn.sender
+        : isObj(data.attribution) ? data.attribution
+          : { kind: data.source === 'host' ? 'host' : 'user', deviceId: host.deviceId });
+      if (trustedSenderScheduleDelivery(sender) !== null && entryScheduleDelivery(entry) === null) {
+        delete sender.scheduleDelivery;
+      }
       return {
         kind: 'primary', scopeId: null,
         requestId: data.requestId ?? turn.requestId ?? record?.requestId ?? String(entry.id),
@@ -197,9 +233,7 @@ export function createBotSessionRuntime({ host, getHarness, getMessageLog, conte
         rootId: data.rootId ?? turn.rootId,
         responseMessageId: turn.responseMessageId !== undefined ? turn.responseMessageId : data.responseMessageId,
         originRequestId: turn.originRequestId ?? data.originRequestId,
-        sender: senderAttribution(isObj(turn.sender) ? turn.sender
-          : isObj(data.attribution) ? data.attribution
-            : { kind: data.source === 'host' ? 'host' : 'user', deviceId: host.deviceId }),
+        sender,
         replyTarget: isObj(turn.replyTarget) ? turn.replyTarget : { kind: 'primary' },
         ...(Number.isSafeInteger(turn.stopEpoch) && turn.stopEpoch >= 0 ? { stopEpoch: turn.stopEpoch } : {}),
         ...(Number.isSafeInteger(turn.resetEpoch) && turn.resetEpoch >= 0 ? { resetEpoch: turn.resetEpoch } : {}),
@@ -216,6 +250,12 @@ export function createBotSessionRuntime({ host, getHarness, getMessageLog, conte
       const dataBoundary = isTrustedDataBoundary(data.dataBoundary)
         ? data.dataBoundary
         : isTrustedDataBoundary(turn?.dataBoundary) ? turn.dataBoundary : undefined;
+      const sender = isObj(turn?.sender)
+        ? senderAttribution(turn.sender, turn.sender.deviceId)
+        : senderAttribution({ kind: 'host', deviceId: host.deviceId });
+      if (trustedSenderScheduleDelivery(sender) !== null && entryScheduleDelivery(entry) === null) {
+        delete sender.scheduleDelivery;
+      }
       return {
         kind, scopeId,
         workNativeId: data.workNativeId ?? turn?.workNativeId,
@@ -225,8 +265,7 @@ export function createBotSessionRuntime({ host, getHarness, getMessageLog, conte
         rootId: turn?.rootId ?? data.rootId,
         responseMessageId: turn?.responseMessageId !== undefined ? turn.responseMessageId : data.responseMessageId,
         originRequestId: turn?.originRequestId ?? data.originRequestId,
-        sender: isObj(turn?.sender) ? senderAttribution(turn.sender, turn.sender.deviceId)
-                                    : senderAttribution({ kind: 'host', deviceId: host.deviceId }),
+        sender,
         // identity 为已解析的本机执行 Bot：DM 默认回复目标取对端成员，不会误取成员[0]/自己。
         replyTarget: isObj(turn?.replyTarget) ? turn.replyTarget
                                               : defaultReplyTarget(identity, scope),
@@ -257,6 +296,7 @@ export function createBotSessionRuntime({ host, getHarness, getMessageLog, conte
     const run = (await harness_.snapshot(LiveDoc, api.conversationId, context))?.run;
     if (isObj(run) && String(run.taskId) === String(api.taskId)) {
       const indexById = new Map(view.entries.map((entry, index) => [String(entry.id), index]));
+      const deliveries = [];
       let newest = null;
       for (const id of run.inputs ?? []) {
         const submission = await harness_.submission(id, context);
@@ -268,12 +308,20 @@ export function createBotSessionRuntime({ host, getHarness, getMessageLog, conte
         const entry = index !== undefined ? view.entries[index]
           : await harness_.commit((tx) => tx.entry(record.entry), context);
         if (!entry) continue;
+        const origin = originFromInput(entry, record, identity);
+        deliveries.push(trustedSenderScheduleDelivery(origin.sender));
         // 多个输入同属一轮：以视图中最新的输入条目为本轮来源。
         if (newest === null || index === undefined || index > newest.index) {
-          newest = { index: index ?? Number.MAX_SAFE_INTEGER, record, entry };
+          newest = { index: index ?? Number.MAX_SAFE_INTEGER, origin };
         }
       }
-      if (newest) return originFromInput(newest.entry, newest.record, identity);
+      if (newest) {
+        // A missing input is not proof that the entire run was a quiet schedule.
+        const delivery = deliveries.length === run.inputs.length ? combineScheduleDeliveries(deliveries) : null;
+        if (delivery === null) delete newest.origin.sender.scheduleDelivery;
+        else newest.origin.sender.scheduleDelivery = delivery;
+        return newest.origin;
+      }
     }
     const visible = new Set(view.messages);
     for (let i = view.entries.length - 1; i >= 0; i--) {
@@ -491,28 +539,43 @@ export function createBotSessionRuntime({ host, getHarness, getMessageLog, conte
     });
   }
 
-  async function isProactiveAssistantTurn(conversationId, taskId, context) {
+  async function frozenTurnForTask(conversationId, taskId, context) {
     const h = harness();
-    if (!h || conversationId === undefined || conversationId === null) return false;
-    if (taskId !== undefined && taskId !== null) {
-      const taskKey = String(taskId);
-      const state = await h.snapshot(BotSessionState, conversationId, context);
-      const reqId = state?.turnByTask?.[taskKey];
-      const turn = typeof reqId === 'string' && reqId !== ''
-        ? (state?.completedTurns?.[reqId] ??
-           (state?.activeTurn?.requestId === reqId ? state.activeTurn : null))
-        : (state?.activeTurn?.taskId !== undefined && String(state.activeTurn.taskId) === taskKey
-          ? state.activeTurn
-          : null);
-      if (turn) {
-        return turn.sender?.kind === 'host' && turn.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE;
-      }
+    if (!h || conversationId == null || taskId == null) return null;
+    const taskKey = String(taskId);
+    const state = await h.snapshot(BotSessionState, conversationId, context);
+    const reqId = state?.turnByTask?.[taskKey];
+    if (typeof reqId === 'string' && reqId !== '') {
+      return state?.completedTurns?.[reqId] ??
+        (state?.activeTurn?.requestId === reqId ? state.activeTurn : null);
+    }
+    return String(state?.activeTurn?.taskId) === taskKey ? state?.activeTurn : null;
+  }
+
+  async function isProactiveAssistantTurn(conversationId, taskId, context) {
+    if (!harness() || conversationId == null) return false;
+    const turn = await frozenTurnForTask(conversationId, taskId, context);
+    if (turn) {
+      return turn.sender?.kind === 'host' && turn.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE;
     }
     // The board hook can run before the session freezes this task's turn.
     const runContext = await getRunContext({ conversationId, taskId }, context);
     return Boolean(runContext?.events?.some((event) =>
       event?.source === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE ||
       event?.sender?.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE));
+  }
+
+  async function getScheduleDelivery(conversationId, taskId, context) {
+    if (!harness() || conversationId == null || taskId == null) return null;
+    // Live inputs include mixed human + schedule runs. At completion the SDK may
+    // have drained the inputs; use the sender frozen for this exact task then.
+    const run = await getRunContext({ conversationId, taskId }, context).catch(() => null);
+    if (run?.submissionIds.length) {
+      if (run.events.length !== run.submissionIds.length) return null;
+      return combineScheduleDeliveries(run.events.map((event) => trustedSenderScheduleDelivery(event.sender)));
+    }
+    const turn = await frozenTurnForTask(conversationId, taskId, context);
+    return trustedSenderScheduleDelivery(turn?.sender);
   }
 
   /**
@@ -598,5 +661,16 @@ export function createBotSessionRuntime({ host, getHarness, getMessageLog, conte
     }, ctx);
   }
 
-  return { sync, beforeRequest, getTurn, getRunContext, isProactiveAssistantTurn, recordOutgoing, markRepliesObserved, replyOrigin, reset };
+  return {
+    sync,
+    beforeRequest,
+    getTurn,
+    getRunContext,
+    isProactiveAssistantTurn,
+    getScheduleDelivery,
+    recordOutgoing,
+    markRepliesObserved,
+    replyOrigin,
+    reset,
+  };
 }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shower_home_title">Virtual Screen Apps</string>
+    <string name="shower_home_subtitle">Choose an app to open on this isolated virtual screen</string>
+    <string name="shower_home_search_hint">Search by app name or package</string>
+    <string name="shower_home_loading">Loading launchable apps…</string>
+    <string name="shower_home_empty">No launchable apps found</string>
+    <string name="shower_home_no_match">No matching launchable apps</string>
+    <string name="shower_home_launch_failed">Unable to open \"%1$s\" on this virtual screen</string>
+    <string name="shower_home_load_failed">Failed to load app list</string>
+</resources>

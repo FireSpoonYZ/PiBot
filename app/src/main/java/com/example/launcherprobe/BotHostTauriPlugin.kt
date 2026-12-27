@@ -325,6 +325,10 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
             && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3110)
         }
+        if (method == "phoneAppSettings" && params.length() > 0 && !focusedForegroundUi()) {
+            replyInvalid(invoke, "NOT_FOREGROUND", "请在手机前台更改应用共享")
+            return
+        }
         if ("startVoice" == method) {
             startVoice(invoke, params)
             return
@@ -365,7 +369,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
                 if (result != null && "waiting-permission" == result.optString("phase") && foregroundUi()) {
                     try {
                         val activity = currentActivity
-                        activity.startActivity(Intent(
+                        MainDisplay.startActivity(activity, Intent(
                             android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             "package:${activity.packageName}".toUri()))
                     } catch (t: Throwable) {
@@ -431,7 +435,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
 
     private fun startHost(invoke: Invoke) {
         if (!foregroundUi()) {
-            replyInvalid(invoke, "NOT_FOREGROUND", "仅可在前台启动 pibot Host")
+            replyInvalid(invoke, "NOT_FOREGROUND", "仅可在前台启动 PiBot Host")
             return
         }
         try {
@@ -489,7 +493,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
             return
         }
         try {
-            currentActivity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            MainDisplay.startActivity(currentActivity, Intent(Intent.ACTION_VIEW, uri))
             replyOk(invoke, JSObject())
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -560,7 +564,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
 
     private fun openSystemSettings(invoke: Invoke) {
         try {
-            currentActivity.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+            MainDisplay.startActivity(currentActivity, Intent(android.provider.Settings.ACTION_SETTINGS))
             replyOk(invoke, JSObject())
         } catch (t: Throwable) {
             replyFailure(invoke, t)
@@ -649,7 +653,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
         }
     }
 
-    /** C7 引导状态（UI 本地只读）：通知/电池/Shizuku 五项，不启动任何服务。 */
+    /** 引导状态（UI 本地只读）：通知/电池/Shizuku/定位，不启动任何服务。 */
     private fun onboardingStatus(invoke: Invoke) {
         try {
             replyOk(invoke, BotOnboarding.status(appContext))
@@ -665,7 +669,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
             replyInvalid(invoke, "INVALID_ARGS", "action 无效")
             return
         }
-        if (!foregroundUi()) {
+        if (!foregroundUi() || (action.startsWith("location-") && !focusedForegroundUi())) {
             replyInvalid(invoke, "NOT_FOREGROUND", "仅可在前台执行引导动作")
             return
         }
@@ -849,7 +853,20 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
                 return
             }
         }
-        val droppable = isFilesChanged
+        // A key frame supersedes only unsent pictures for this viewer, never input errors.
+        val picture = BotHostUiProtocol.isShowerPicture(event, data)
+        if (picture && data.optJSONObject("frame")?.optJSONObject("frame")?.optBoolean("key") == true) {
+            val observationId = data.optString("observationId")
+            queue.removeIf { queued ->
+                val old = queued.payload.optJSONObject("data")
+                val replace = queued.payload.optString("event") == event &&
+                    old?.optString("observationId") == observationId &&
+                    old.optJSONObject("frame")?.optString("type") == "shower-frame"
+                if (replace) pendingBytes -= queued.bytes
+                replace
+            }
+        }
+        val droppable = picture || isFilesChanged
             || isCenterChange
             || (event == BotHostUiProtocol.EVENT_CENTER_FILES_UPLOAD_PROGRESS
                 && data.optString("status") == "uploading")
@@ -861,6 +878,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
         payload.put("data", data)
         val bytes = payload.toString().toByteArray(Charsets.UTF_8).size.toLong()
         val live = queue.size + if (inFlight == null) 0 else 1
+        if (picture && live >= MAX_FRAMES - 2) return
         if (bytes > MAX_BYTES || live >= MAX_FRAMES || pendingBytes + bytes > MAX_BYTES) {
             if (droppable) return
             failStream()
@@ -1580,7 +1598,7 @@ class BotHostTauriPlugin(initialActivity: Activity) : Plugin(initialActivity) {
         private val SERVICE_METHODS = setOf(
             "snapshot", "status", "centerSettings", "saveCenterSettings", "settingsGet", "settingsSet", "saveCredentials", "call",
             "observe", "cancelObservation", "voiceSettings", "saveVoiceSettings",
-            "startVoice", "finishVoice", "cancelVoice", "uiSettings", "pause",
+            "startVoice", "finishVoice", "cancelVoice", "uiSettings", "pause", "phoneAppSettings",
             // M20 客户端（远端 Host）固定入口；内层 broker 操作另有 16 项白名单。
             "clientRequest", "clientObserve", "clientUnobserve", "clientChatVisibility", "clientChatRead",
             // 客户端自更新：固定方法名直达默认进程 ClientUpdater。

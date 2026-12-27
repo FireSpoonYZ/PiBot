@@ -14,7 +14,7 @@
   touch-action: manipulation;
 }
 .model-choice > summary::-webkit-details-marker { display: none; }
-.model-choice > summary:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 2px; }
+.model-choice > summary:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 2px; }
 .model-choice > summary > svg { flex: none; width: 20px; height: 20px; color: var(--ink-secondary); }
 .model-choice[open] > summary { margin-bottom: var(--space-3); }
 .model-choice[open] > summary > svg { transform: rotate(180deg); }

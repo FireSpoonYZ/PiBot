@@ -7,9 +7,8 @@ runtime, the control API or the shared preview component use. Existing
 `android_shower` keeps working as a compatibility path on the same Android
 controller/owner mapping.
 
-Architecture and the 2026-10-26 device acceptance results are recorded below.
-The parent performed builds and device verification; implementation workers did
-not run acceptance checks.
+Device acceptance records below describe their original builds only. They are
+not acceptance of the live video path.
 
 ## One abstraction
 
@@ -18,7 +17,7 @@ not run acceptance checks.
   `ShowerFrameLimits`, `ShowerCreateOptions`, the normalizers and
   `SHOWER_ERROR_CODES`. Public data never carries platform handles or credentials.
 - Backends: `shower-android.js`, `shower-windows.js`, `shower-linux.js` export
-  `create*ShowerBackend` and implement the same `status/ensure/frame/input/launch/
+  `create*ShowerBackend` and implement the same `status/ensure/frame/video/input/launch/
   release/close` Promise methods. The Windows backend additionally exposes
   `prepare()`, the startup-only authorization entry: called once during Windows
   Host startup, it never creates a desktop. Other backends have no `prepare` and
@@ -30,7 +29,8 @@ not run acceptance checks.
   Windows gets `SHOWER_BUSY`. On Windows and Linux each session is released after
   a fixed 300 s of inactivity along that owner's FIFO: create/re-ensure, input,
   launch, human takeover cancel and agent frames renew the timer, while status and
-  human preview frames do not. In-flight operations are never preempted (the
+  human preview frames do not. A held pointer is active until lifted or cancelled.
+  In-flight operations are never preempted (the
   release runs behind them and re-arms on completion), release/forget/close clear
   it, and a failed idle release keeps ownership so status or an explicit release
   can still settle it.
@@ -42,13 +42,66 @@ not run acceptance checks.
 - Control surface: the typed v2 runtime/control methods `getShowerStatus`,
   `createShowerSession`, `getShowerFrame`, `sendShowerInput`, `takeoverShower`,
   `releaseShowerSession`, served as `POST /v1/shower/status|create|frame|input|
-  takeover|release` behind the existing bearer + Origin checks. The four existing
-  Tauri commands and sixteen ordinary broker ops stay unchanged; nothing here
-  proxies arbitrary ports, shells or URLs.
+  takeover|release` behind the existing bearer + Origin checks. Live viewing
+  adds a WebSocket on this same listener and a `shower_send` broker operation
+  bound to an existing observation, not an arbitrary network endpoint.
 
-Preview is bounded JPEG/PNG frames over the existing authenticated call, one
-in-flight poll every 1000 ms while the view is visible, no background polling and
-no video streaming.
+## Interactive remote preview
+
+Upgrade Center, target Host and viewer to negotiate `shower-rustdesk-v2`.
+A `kind: shower` subscription selects one device, Bot, session and viewer UUID.
+Loopback uses a WebSocket upgrade at `/v1/shower/live`; the opening JSON target
+binds the viewer. Binary messages then flow both ways. Across devices the
+existing device link wraps the same RustDesk 1.5.5 `hbb.Message` in `PSV2`
+(Host to viewer) or `PSI2` (viewer to Host) and a 36-byte route UUID. Center
+rewrites the route ID, not the video. PiBot adds fields 1001–1013 at runtime for
+the picture sequence and geometry, JPEG, gesture and error metadata. Local
+native and WebView IPC still use their JSON/base64 envelopes. This is not a
+stock RustDesk endpoint and needs no RustDesk server, RDP/VNC port or WebRTC.
+
+H.264 uses Annex B access units in `VideoFrame.h264s`. The viewer requests
+30 fps by default. RustDesk's `VideoQoS` starts at up to 15 fps, uses
+`TestDelay` round trips on the video connection and `Misc.option.custom_fps`
+decoder feedback, and adjusts FPS and bitrate. A display shares one encoder per
+format; the slowest active H.264 viewer affects the shared target. Local writes
+pace video, not per-picture network ACKs. Congestion may drop pictures, not
+replay input. A missing reference frame triggers a key-frame request. A decoder
+or encoder failure can switch the same viewer to JPEG (up to 8 fps). A legacy
+peer without the extension uses labeled snapshot compatibility mode. The Bot's
+explicit screenshot operation is unchanged.
+
+- Android reads MediaCodec output from the virtual display. Local TextureView
+  preview takes the display Surface; when needed the encoder receives a mirror
+  of that **same** virtual display. A new viewer requests an IDR even on a
+  static screen. On devices that stop repeating a still picture, refreshing
+  the encoder Surface forces a redraw without replacing the display or app.
+  Frame-rate changes reuse this path. If AVC cannot start, an ImageReader keeps the
+  display active for local preview and JPEG. Rotation or unavailable mirroring
+  can also select JPEG. A newly created display opens an app picker via a
+  UID-checked, per-display Binder. It is not a system HOME handler. Reopening
+  a preview does not cover the current app. An OEM may reject the activity;
+  a ready display alone does not establish that an app is visible. Protected
+  layers remain excluded.
+- Windows encodes in the verified RDP child using Media Foundation. Waiting
+  for a video packet does not occupy the ordered input worker.
+- Linux runs FFmpeg on the private Xvnc display. H.264 needs libx264. Changing
+  rates or requesting an IDR replaces FFmpeg, not the desktop or input route.
+
+After the first picture, take over to send `MouseEvent` and `KeyEvent` messages.
+The client queues transitions in order without waiting for remote execution.
+Only adjacent unsent movements of the same gesture are coalesced. Coordinates
+are mapped from the displayed image to source pixels. Desktop targets support
+hover. A still picture, long press, refresh or codec change does not revoke
+control. Disconnecting or transferring control cancels a held pointer. A new
+viewer must take over again. Local enqueue is not proof of application response.
+
+Build the shared controller with `node host-core/build-shower-qos.js` (automatic
+in `npm test` and Host builds; Rust 1.99.1, `wasm32-unknown-unknown`). See the
+[source and modification notice](../THIRD_PARTY_NOTICES.md#rustdesk-155--shower-video-and-input).
+For device acceptance test a still picture, moving content, long presses, rapid
+clicks, local/remote coexistence, slow connections, loss, rotation, disconnect
+mid-drag, reconnect and explicit release. Distinguish an empty display from a
+failed decoder or protected layer; never use real secrets.
 
 ## Capability differences
 
@@ -56,10 +109,10 @@ no video streaming.
 | --- | --- | --- | --- |
 | environment | virtual display | child RDP session on this PC | private Xvnc `DISPLAY` |
 | launch kinds | `app` | `process` | `process` |
-| input kinds | click, drag, scroll, key, text | click, drag, scroll, key, text | click, drag, scroll, key, text |
+| input kinds | click, drag, scroll, key, text, viewer pointer | click, drag, scroll, key, text, viewer pointer | click, drag, scroll, key, text, viewer pointer |
 | extra keys | `BACK`, `ANDROID_HOME` | – | – |
 | native preview capability | false (shared frame preview) | true, via native preview modes | false (shared frame preview) |
-| concurrent sessions | one per chat | one per machine | one per owning record |
+| concurrent sessions | one per Bot | one per machine | one per owning record |
 
 Windows' one-session limit comes from the OS: Microsoft documents that only one
 active, connected [child session](https://learn.microsoft.com/en-us/windows/win32/termserv/child-sessions)
@@ -69,9 +122,10 @@ independent desktops; that requires a different backend.
 Key names are `ENTER TAB ESCAPE SPACE BACKSPACE DELETE LEFT RIGHT UP DOWN HOME END
 PAGEUP PAGEDOWN A..Z 0..9 F1..F12` plus the Android extras. Scroll deltas are
 integer wheel notches in `-20..20`, positive Y down and positive X right; Android
-maps vertical notches to a bounded swipe and reports `SHOWER_UNSUPPORTED` for a
-direction it cannot express, exactly like an unsupported key. Nothing is
-approximated silently.
+maps both axes to a swipe (90 pixels and 50 ms per notch, limited by display
+bounds). Right button release long-presses, middle release returns to this
+display's app picker, and the back side button sends Android BACK. No global
+HOME, recents or accessibility action is sent.
 
 Frame limits default to 1280x800 and 720*1024 base64 bytes, and the absolute control
 result stays below the existing 1 MiB, so backends must resize or compress to meet
@@ -90,28 +144,27 @@ Do not describe Shower as a way to run untrusted code.
 Credentials never travel over RPC: the Windows backend accepts them only through
 the current user's Windows Credential Manager, and no backend returns platform
 handles, tokens or file contents for another session. Frames and inputs are only reachable through the
-existing authenticated local-bearer / device-link control call.
+existing authenticated local-bearer / device-link control and live routes.
 
 ## Takeover and abort
 
 Human takeover is `takeoverShower`: the manager cancels the Actor's queued and
 in-flight backend operations (`manager.cancel`), then awaits the existing
 conversation abort used by `runtime.abort` — including the work conversation — and
-returns the current status. There is no return-control button, control lease or
-separate scheduler, and no persisted "stopped work" state that would need
+returns the current status. Streaming controls bind to the authenticated caller
+and the specific active viewer. There is no persisted "stopped work" state that would need
 `resumeWork`.
 
 Partial input reports `unconfirmed` and is never replayed; a new user turn or a new
 AI turn simply takes a fresh screenshot (tool instruction) and continues. Input sent
 by the human arrives after the abort, so it cannot interleave with a queued tool
-operation. Closing the preview stops polling, not the environment.
+operation. Closing the preview stops the subscription, not the environment.
 
 ## Windows native host
 
 ### Build
 
-The native host is a .NET Framework 4.8 x64 executable written in C# 5 syntax,
-because the only compiler used is the in-box `Framework64\csc.exe`:
+The native host uses .NET Framework 4.8 x64 (C# 5) and a small native Media Foundation encoder:
 
 ```powershell
 npm --prefix host-core run build:shower-windows
@@ -119,9 +172,8 @@ npm --prefix host-core run build:shower-windows
 ```
 
 The script requires Windows, `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\
-csc.exe` and the system `System32\mstscax.dll`. It does not use PowerShell, NuGet,
-a Windows SDK, `tlbimp` or any downloaded package, and it fails with an explicit
-message instead of falling back.
+csc.exe`, the system `System32\mstscax.dll`, Visual Studio x64 C++ Build Tools
+with `vswhere` and the Windows SDK. No NuGet package is required.
 
 It compiles, in this order (the same binary also carries the install-time
 `host-task` and `shower-setup` subcommands described further below):
@@ -132,9 +184,10 @@ It compiles, in this order (the same binary also carries the install-time
    `native/windows/build/MSTSCLib.dll`. Referenced type libraries (stdole and
    anything else the control pulls in) are generated the same way from the same
    source, so no GAC Primary Interop Assembly is borrowed.
-3. Every `*.cs` in `host-core/native/windows/` except `InteropGenerator.cs`
+3. `build-avc.cmd` compiles `AvcEncoder.cpp` into `native/windows/build/ShowerAvc.dll`.
+4. Every `*.cs` in `host-core/native/windows/` except `InteropGenerator.cs`
    (`Program`, `Wire`, `NativeHost`, `RdpHost`, `SessionAgent`, `AgentCapture`,
-   `AgentInput`, `SessionBootstrap`, `BootstrapNative`, `BootstrapGuardian`, and any
+   `AgentInput`, `AgentVideo`, `SessionBootstrap`, `BootstrapNative`, `BootstrapGuardian`, and any
    later sibling file) with `/langversion:5 /platform:x64`, referencing
    `MSTSCLib.dll` plus `System`, `System.Core`, `System.ServiceProcess`,
    `System.Security`, `System.Windows.Forms`, `System.Drawing` and
@@ -149,7 +202,7 @@ spawn.
 
 The native host is part of the Host runtime, not of the pure desktop client sidecar:
 the Tauri desktop client only talks to the Host. Deploying means building once and
-copying `shower-windows.exe` together with `MSTSCLib.dll` to the same directory on
+copying `shower-windows.exe` together with `MSTSCLib.dll` and `ShowerAvc.dll` to the same directory on
 the target machine; the Host's `shower-windows.js` adapter then spawns the fixed
 path `host-core/native/windows/build/shower-windows.exe`, or an absolute
 `E_LAUNCHER_SHOWER_WINDOWS_EXE` set by the operator. Neither the model nor the
@@ -311,7 +364,7 @@ Required system programs, which must already be installed (the backend reports a
 explicit dependency error and never installs packages; the desktop deb/rpm
 declares the corresponding distro packages — see `desktop/src-tauri/
 tauri.linux.conf.json`. The rpm accepts Fedora's stock `ffmpeg-free` (the
-backend only needs the x11grab input and built-in mjpeg encoder) or RPM
+x11grab input and built-in MJPEG encoder support compatibility mode) or RPM
 Fusion's full `ffmpeg`):
 
 - `Xvnc` or `Xtigervnc`
@@ -363,8 +416,36 @@ inside the owning virtual display before requesting a new frame.
 
 ## Built-in Cua
 
-Cua is a built-in tool family on Windows and Linux only (Android keeps its
-native surface and does not register it). The Host registers exactly one
+Choose **Computer Use** in each Bot's **Tools & Plugins** settings on desktop
+or mobile. The target Host stores the choice on the Bot, not the client or
+model. Existing and new Bots default to `shower`. macOS has no Shower, so this
+default means **Off** there. Android Hosts keep their existing virtual display
+and never register Cua. Only users can grant or revoke Native access through
+the authenticated control API (`setBotComputerUseMode`); the Bot must be idle.
+`get_bot` and authorized `pibot_bot_get` can report the mode, not change it.
+
+**Native** (Windows/Linux x64, macOS Apple Silicon) runs a private
+`cua-driver mcp --direct` process per Bot on the **existing user desktop**.
+The first call starts it, not selecting the mode. It is not a VM, preview or
+sandbox. Bots can see sensitive information and share focus, keyboard and mouse
+with the user and with other Bots. There is no cross-Bot lock. Switching back,
+archiving, deleting or closing the Host stops the Bot's driver, not the user's
+apps. Neither mode retries input or switches to the other on failure. Native
+does not redirect Shower's preview, input, takeover or vault autofill APIs.
+
+The Host needs the logged-in graphical session. Linux uses the Host's display
+and session bus, enabling upstream Wayland support when `WAYLAND_DISPLAY` is set.
+When a lingering systemd user service starts before login without a display,
+the driver startup reads only graphical session variables from the user's
+systemd manager. With no display it fails; it never guesses a display number.
+Window capture, foreground and background input depend on the compositor and
+app. PiBot does not install compositor helpers or grant OS permissions. Users
+must handle portal and macOS Accessibility/Screen Recording prompts themselves.
+On macOS, direct MCP uses the spawning Host's permission identity, not a
+separate CuaDriver.app daemon.
+See [upstream Linux support](https://github.com/trycua/cua/blob/85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19/libs/cua-driver/docs/linux-desktop-validation.md).
+
+**Shower** (Windows/Linux): each Bot sees one
 `cua_<remoteName>` tool per entry of the upstream driver's own inventory —
 one-to-one, no wrapper, no whitelist — so the model-facing surface mirrors what
 `mcp --direct` would offer (window/desktop observation and input, run_steps,
@@ -409,13 +490,13 @@ Every upstream tool is exposed under its upstream semantics, one built-in tool
 per inventory entry — no whitelist and no count-based trimming. Arguments the
 upstream schema itself allows — including Driver-internal parameters such as
 `session` and `screenshot_out_file` — pass through; they select Driver-side
-behaviour, not the Shower route. The model cannot pick a Host/system session:
-trusted actor and Shower sessionId still come from `resolveIdentity` plus
-`manager.status`, and no schema-grown sessionId/action/name/arguments fields
-exist. The driver instance stays bound to its own Shower session, and the only
-desktop target is `primary`. Window targets come from driver values (`pid`,
-`window_id`, `element_token`, `capture_id`); the session is already the
-Bot's dedicated graphics session, so foreground delivery is allowed inside it.
+behaviour, not the mode or Host identity. Both routes verify the current
+Bot's mode using its trusted conversation binding. Only the Shower route
+uses `manager.status` to resolve its sessionId. Its driver stays inside the
+Bot's dedicated graphics session, where foreground delivery is allowed.
+Native uses the real desktop and remains subject to user authorization.
+Window targets come from driver values (`pid`, `window_id`, `element_token`,
+`capture_id`); handles are not transferable across drivers.
 Single model requests stay under the 128 KiB arguments bound.
 
 Observation tools return images only when the current model accepts image
@@ -517,7 +598,7 @@ unified surface ensure starts one Host-owned native timer, which touches only
 already-bound, live surfaces every 60 seconds. It never starts Shizuku, reconnects
 or recreates a lost display. Release clears the binding; Host shutdown stops the
 timer and releases its controllers. Legacy-only displays keep their existing
-idle policy. This is independent of preview frame polling.
+idle policy. This is independent of the remote video channel.
 
 ## Device acceptance — 2026-10-26
 

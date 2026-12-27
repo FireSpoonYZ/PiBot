@@ -1,14 +1,48 @@
 import { defineDoc, ResetEntry } from '@earendil-works/pi-durable';
 import { projectToolPresentation } from './tool-presentation.js';
 import { GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW } from '../center-contract/google-workspace.js';
+import { isAllowedScheduleDelivery, isSilentAssistantReply, shouldSuppressScheduleReply, toolNeedsAttention } from './turn-delivery.js';
+
+export { isSilentAssistantReply };
 
 export { GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE } from './bot-session-context.js';
 export const GOOGLE_ASSISTANT_BOARD_RESULT_KIND = 'proactive-google';
 export const GOOGLE_ASSISTANT_DESENSITIZED_BOARD_SUMMARY = '有新的邮件或日程待查看';
 export const GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW = '邮件与日程更新';
 
-export function isSilentAssistantReply(text) {
-  return typeof text !== 'string' || text.trim() === '' || /^\(?\s*pass\s*\)?\.?$/i.test(text.trim());
+export function assistantFailed(message) {
+  return message.stopReason === 'error' || message.stopReason === 'aborted' || message.stopReason === 'length' ||
+    message.isError === true || (typeof message.errorMessage === 'string' && message.errorMessage.trim() !== '');
+}
+
+export function toolResultNeedsAttention(message, details = message.details) {
+  if (message.isError === true || toolNeedsAttention(message.outcome, projectToolPresentation(details))) return true;
+  // Codemode stores child presentations directly on each summary, not under child.details.
+  return Array.isArray(details?.calls) && details.calls.some(call =>
+    toolNeedsAttention(call?.status, projectToolPresentation(call)));
+}
+
+// A successful SDK submission can contain a failed tool or end on a detached question.
+// Only inspect this run, and only for replies we would otherwise suppress.
+export async function scheduleRunNeedsAttention(conversation, first, answer, context) {
+  const message = answer?.model?.find(item => item.role === 'assistant');
+  if (!message || assistantFailed(message) || message.stopReason === 'toolUse' ||
+      (Array.isArray(message.content) && message.content.some(block => block?.type === 'toolCall'))) return true;
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(answer.id)) return true;
+  if (first + 1 >= answer.id) return false;
+  const query = { minEntryId: first + 1, maxEntryId: answer.id - 1 };
+  let cursor;
+  do {
+    const page = await conversation.entries(query, 32, cursor, context);
+    for (const entry of page.items) {
+      for (const item of entry.model ?? []) {
+        if (item.role === 'toolResult' && toolResultNeedsAttention(item)) return true;
+        if (item.role === 'assistant' && assistantFailed(item)) return true;
+      }
+    }
+    cursor = page.next;
+  } while (cursor);
+  return false;
 }
 
 export const BotBoardResult = defineDoc({
@@ -47,7 +81,10 @@ async function needsGoogleRedaction(dataPrivacy, conversationId, throughEntryId,
   }
 }
 
-export function botBoardResultHooks(getHarness, { isProactiveAssistantTurn, isDedicatedAssistantBot, dataPrivacy }) {
+export function botBoardResultHooks(
+  getHarness,
+  { isProactiveAssistantTurn, isDedicatedAssistantBot, getScheduleDelivery, dataPrivacy },
+) {
   if (typeof isProactiveAssistantTurn !== 'function') {
     throw new TypeError('botBoardResultHooks requires isProactiveAssistantTurn');
   }
@@ -68,15 +105,26 @@ export function botBoardResultHooks(getHarness, { isProactiveAssistantTurn, isDe
     }
   }
 
+  async function resolveScheduleDelivery(conversationId, taskId, context) {
+    if (typeof getScheduleDelivery !== 'function') return null;
+    try {
+      const delivery = await getScheduleDelivery(conversationId, taskId, context);
+      return isAllowedScheduleDelivery(delivery) ? delivery : null;
+    } catch {
+      return null;
+    }
+  }
+
   return {
     async beforeRequest(request, api, context) {
       const isProactive = await resolveIsProactiveTurn(api.conversationId, api.taskId, context);
+      const scheduleDelivery = isProactive ? null : await resolveScheduleDelivery(api.conversationId, api.taskId, context);
       await getHarness().commit(async (tx) => {
         const doc = await tx.doc(BotBoardResult, api.conversationId);
         if (doc.taskId !== String(api.taskId)) {
           doc.taskId = String(api.taskId);
-          // Background proactive assistant checks must NOT wipe an unread positive alert on start.
-          if (!isProactive) {
+          // Background proactive assistant and onChange/silent scheduled checks must NOT wipe an unread result on start.
+          if (!isProactive && scheduleDelivery === null) {
             doc.lastResult = null;
           }
         }
@@ -92,9 +140,11 @@ export function botBoardResultHooks(getHarness, { isProactiveAssistantTurn, isDe
           .map((block) => block.text).join('\n').trim()
         : (typeof message.content === 'string' ? message.content.trim() : '');
       const isProactive = await resolveIsProactiveTurn(api.conversationId, api.taskId, context);
-      if (isProactive && isSilentAssistantReply(rawText)) {
-        // Silent "(pass)" or empty proactive sweep: preserve any existing unread positive alert.
-        return;
+      if (isProactive && !assistantFailed(message) && isSilentAssistantReply(rawText)) return;
+      const scheduleDelivery = isProactive ? null : await resolveScheduleDelivery(api.conversationId, api.taskId, context);
+      if (shouldSuppressScheduleReply(scheduleDelivery, rawText)) {
+        const needsAttention = await scheduleRunNeedsAttention(api, run.first, entry, context).catch(() => true);
+        if (!needsAttention) return;
       }
       let nextResult;
       if (isProactive) {

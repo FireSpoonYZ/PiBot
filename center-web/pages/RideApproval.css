@@ -1,0 +1,17 @@
+.cw-ride-main {
+  display: flex;
+  justify-content: center;
+  padding: clamp(20px, 5vh, 48px) max(var(--space-5), var(--safe-right))
+    calc(var(--space-8) + var(--bottom)) max(var(--space-5), var(--safe-left));
+}
+
+.cw-ride-container {
+  width: min(100%, 560px);
+  gap: var(--space-4);
+}
+
+.cw-ride-header {
+  align-items: flex-start;
+  text-align: left;
+  gap: var(--space-1);
+}

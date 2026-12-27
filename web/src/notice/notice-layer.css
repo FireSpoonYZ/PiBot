@@ -175,7 +175,7 @@ body:has(.bb-panel--fullscreen, .bot-browser-dialog, .grok-computer-screen, .sho
 .notice-layer-action:focus-visible,
 .notice-layer-dismiss:focus-visible,
 .notice-layer-detail-toggle:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary));
   outline-offset: 2px;
 }
 

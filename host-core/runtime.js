@@ -39,9 +39,10 @@ import {
   computeOverflowRecoveryBudget,
   createTurnProvenanceStore,
 } from './request-context.js';
-import { GenerationFailureState } from './generation-failure.js';
+import { setPersistentReasoningTurnStart } from './persistent-reasoning.js';
+import { GenerationFailureState, recordTurnNotices } from './generation-failure.js';
 import { resolveBotIdentity } from './bot-identity.js';
-import { CAPABILITY_STATUS_SECTION, createPluginManager } from './plugins/manager.js';
+import { CAPABILITY_STATUS_SECTION, createPluginManager, resolveCapabilityDigest } from './plugins/manager.js';
 import { createRuntimeLive } from './runtime-live.js';
 import { createScopeLive } from './runtime-scope-live.js';
 import {
@@ -49,8 +50,9 @@ import {
   clearBotBoardResult,
   applyGlobalTasksToBotBoardItem,
   GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW,
-  isSilentAssistantReply,
+  scheduleRunNeedsAttention,
 } from './runtime-bot-board.js';
+import { entryScheduleDelivery, isAllowedScheduleDelivery, isSilentAssistantReply, shouldSuppressScheduleReply } from './turn-delivery.js';
 import { readScopeHistory, readScopeMessage, readScopeMessageDelivery } from './runtime-scope-queries.js';
 import { createWorkContextRuntime } from './runtime-work-contexts.js';
 import { WorkIndex, WorkContextState, workInstructions } from './work-context-docs.js';
@@ -63,8 +65,10 @@ import { createBotSessionRuntime, applySessionResetState } from './runtime-bot-s
 import {
   BotSessionState,
   GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
+  SCHEDULE_SOURCE_TYPE,
   USER_MESSAGE_KIND,
   WORK_TRIGGER_KIND,
+  combineScheduleDeliveries,
   deriveEntryAttribution,
   isAllowedHostSourceType,
 } from './bot-session-context.js';
@@ -82,13 +86,14 @@ import { normalizeUserMessage } from './scope-protocol.js';
 import { normalizeBodyParts, extractCenterFileRefs } from '../center-contract/files.js';
 import { GOOGLE_SETUP_INSTALLATION_ID, GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW } from '../center-contract/google-workspace.js';
 import { createCommunicationTools } from './communication-tools.js';
-import { createOperationTools } from './operation-tools.js';
+import { createOperationInstaller } from './operation-tools.js';
 import { createCenterFilesTools } from './center-files-tools.js';
 import { createSessionSearchTool } from './session-search-tool.js';
 import { createCollaborationService } from './collaboration-service.js';
 import { BASE_BEHAVIOR_PROMPT } from './bot-prompt.js';
 import { renderCollaborationPrompt } from './collaboration-prompt.js';
 import { createCuaTools } from './cua-tools.js';
+import { createNativeCua } from './cua-native.js';
 import { createShowerManager } from './shower-manager.js';
 import { createShowerTools } from './shower-tools.js';
 import { createRuntimeShower } from './runtime-shower.js';
@@ -284,6 +289,7 @@ export function extractProactiveAssistantConfigFromCapabilities(capabilities) {
  */
 export function selectBotExtensions({
   coreExtensions = [],
+  nativeCuaExtension = null,
   botHostExtensions = [],
   pluginExtensions = [],
   codemodeEnabled = false,
@@ -298,7 +304,9 @@ export function selectBotExtensions({
     return {
       isDedicated: false,
       selectedExtensions: [
-        ...coreExtensions,
+        ...coreExtensions.filter(extension => !nativeCuaExtension ||
+          (extension.name !== 'host.shower' && extension.name !== 'host.cua')),
+        ...(nativeCuaExtension ? [nativeCuaExtension] : []),
         ...botHostExtensions,
         ...(codemodeEnabled && codemodeExtension ? [codemodeExtension] : []),
         ...pluginExtensions,
@@ -340,9 +348,11 @@ export function computeCompletedLastPreview({
   isProactiveAssistantTurn = false,
   isDedicatedAssistantBot = false,
   isGoogleWorkspaceTainted = false,
+  scheduleDelivery = null,
   answerText = '',
 } = {}) {
   if (isProactiveAssistantTurn && isSilentAssistantReply(answerText)) return { skip: true, lastPreview: null };
+  if (shouldSuppressScheduleReply(scheduleDelivery, answerText)) return { skip: true, lastPreview: null };
   if (isGoogleWorkspaceTainted) return { skip: false, lastPreview: GOOGLE_WORKSPACE_DESENSITIZED_PREVIEW };
   if (isProactiveAssistantTurn || isDedicatedAssistantBot) {
     return { skip: false, lastPreview: GOOGLE_ASSISTANT_DESENSITIZED_PREVIEW };
@@ -624,6 +634,7 @@ export async function openRuntime(options) {
   let googleSetup = null;
   let submitGoogleSetupTurn = null;
   let coreExtensions = [];
+  let nativeCuaExtension = null;
   const proactiveAssistantByBot = new Map(); // botId -> { role, accounts }
   const dedicatedAllowedPluginExtNamesByBot = new Map(); // botId -> Set<string>
   const getProactiveAssistantConfig = (botId) => proactiveAssistantByBot.get(botId) ?? null;
@@ -779,6 +790,7 @@ export async function openRuntime(options) {
     if (typeof modelRef === 'string' && modelRef.trim() !== '') {
       try { model = parseModelRef(modelRef.trim()); } catch { /* ignore invalid ref during profile snapshot */ }
     }
+    const bot = host.getBot(botId);
     const soul = host.getBotSoul(botId).text;
     const instructions = workMeta ? workInstructions(soul, workMeta) : (soul === '' ? null : soul);
     const pluginExtensions = plugins.extensionsFor(botId);
@@ -788,6 +800,7 @@ export async function openRuntime(options) {
     const codemodeEnabled = Boolean(selection.codemode) || codemodeOnly;
     const { isDedicated, selectedExtensions, selectedPluginExtensions } = selectBotExtensions({
       coreExtensions,
+      nativeCuaExtension: bot?.computerUseMode === 'native' ? nativeCuaExtension : null,
       botHostExtensions,
       pluginExtensions,
       codemodeEnabled,
@@ -800,7 +813,7 @@ export async function openRuntime(options) {
     // thinkingLevel 总是给出：(null 表示 SDK 默认) 才能让 reload 后重应用人格时回写变更。
     return {
       // 中心权威 cwd：空闲边界/绑定重入时经 agentProfileChange 写回已映射会话。
-      cwd: host.getBot(botId)?.cwd,
+      cwd: bot?.cwd,
       instructions,
       selectedExtensions,
       pluginTools: selectedPluginExtensions.flatMap((extension) => extension.tools ?? []),
@@ -900,6 +913,7 @@ export async function openRuntime(options) {
     hooks: [hook(GenerationTask, botBoardResultHooks(() => harness, {
       dataPrivacy,
       isProactiveAssistantTurn: sessions.isProactiveAssistantTurn,
+      getScheduleDelivery: sessions.getScheduleDelivery,
       isDedicatedAssistantBot: async (conversationId, context) => {
         if (!harness || conversationId === undefined || conversationId === null) return false;
         try {
@@ -957,12 +971,11 @@ export async function openRuntime(options) {
       collaboration,
     }),
   }));
-  // 内置 Bot 管理技能目录：只渲染名称/描述索引，
-  // 完整 SKILL.md 由模型按目录经文件工具读取，不把整本手册塞进系统提示。
-  registry.install(defineExtension({
-    name: 'host.operations',
-    tools: createOperationTools({ host, getHarness: () => harness, getCenterClient: () => centerRuntime.getClient(), dataPrivacy }),
-  }));
+  const installOperations = createOperationInstaller(registry, {
+    host, getHarness: () => harness, getCenterClient: () => centerRuntime.getClient(), dataPrivacy,
+    isForegroundUserTurn,
+  });
+  installOperations(centerRuntime.snapshot.connectorTools);
   registry.install(defineExtension({
     name: 'host.center-files',
     tools: createCenterFilesTools({
@@ -982,7 +995,7 @@ export async function openRuntime(options) {
   if (nativeBridge) {
     registry.install(defineExtension({
       name: 'host.android-tools',
-      tools: createAndroidTools({ host, getHarness: () => harness, nativeBridge }),
+      tools: createAndroidTools({ host, getHarness: () => harness, nativeBridge, shower }),
     }));
   }
   // 统一图形环境工具只在确有后端选择的平台注册（Android 原生桥接 / Windows / Linux）：
@@ -993,9 +1006,9 @@ export async function openRuntime(options) {
       tools: createShowerTools({ host, getHarness: () => harness, manager: shower }),
     }));
   }
-  // 内置 Cua 只在有桌面后端的 Windows/Linux 注册；Android 保留原生路径不注册。
-  // 与上游 inventory 一对一，注册先于 coreExtensions 快照与 Harness 打开。
-  const hasCuaDesktop = !nativeBridge && (process.platform === 'win32' || process.platform === 'linux');
+  // Native is never a default extension. Android keeps its existing bridge.
+  const nativeCua = !nativeBridge && ['win32', 'linux', 'darwin'].includes(process.platform)
+    ? createNativeCua() : null;
   let plugins;
   const services = {
     host, models, getHarness: () => harness, context: CTX, getWorkContexts: () => workContexts,
@@ -1185,6 +1198,7 @@ export async function openRuntime(options) {
           const turnKey = typeof frozenTurn?.requestId === 'string' && frozenTurn.requestId.length > 0
             ? frozenTurn.requestId
             : undefined;
+          const turnFrozenAt = checkpoint.thinkingLevel === 'persistent' ? frozenTurn?.frozenAt : undefined;
           // prepareContext 收原始 request（不带 Host 注入）：BC 等上下文贡献返回的
           // 完整视图不能覆盖、也不重复计费本轮 Host 控制指引；持久 prepared 预算
           // 仍记真实投影，最终守卫按有序子序列增量把指引只计一次。
@@ -1210,7 +1224,7 @@ export async function openRuntime(options) {
             const bcProvider = plugins.getBillionContextBinding(requestView);
             if (bcProvider) {
               requestRecoveryState.set(api.taskId, {
-                cutoff: checkpoint.cutoff, preflightTarget, maxTokens, turnKey, baselineMessages, baselineTokens,
+                cutoff: checkpoint.cutoff, preflightTarget, maxTokens, turnKey, turnFrozenAt, baselineMessages, baselineTokens,
                 baseMessages: requestView.messages, bcProvider,
               }, context.abortSignal);
             } else {
@@ -1230,11 +1244,20 @@ export async function openRuntime(options) {
               contextWindow: model.contextWindow,
               tokenCount: preparedTokens,
               messages: requestView.messages,
+              ...(turnFrozenAt !== undefined ? { frozenAt: turnFrozenAt } : {}),
             };
           }, context);
           if (!online) throw errWithCode('center is offline', 'CENTER_OFFLINE');
           await dataPrivacy.syncTrustedRuleEntries(api.conversationId, cutoffView.entries, { callContext: context });
-          const finalView = await plugins.beforeRequest(cleanRequestView, api, context);
+          const turnNotices = [];
+          const finalView = await plugins.beforeRequest(cleanRequestView, api, context, {
+            onTurnNotice: (notice) => {
+              if (notice) turnNotices.push(notice);
+            },
+          });
+          if (turnNotices.length > 0) {
+            await recordTurnNotices(harness, api, turnNotices, context);
+          }
           // 只在需要时把瞬态 SystemMessage（路由指引、降级能力提示）前置到投影/recall 之后的最终视图头部：
           // 任何插件（含会整体重建视图的 BC prepare）都不能丢掉冻结轮约束或降级提示，且末尾真实消息
           // 角色、正文/图片与 toolCall/toolResult 配对保持完整。
@@ -1328,6 +1351,9 @@ export async function openRuntime(options) {
           setBillionContextOutputBudget(compacted?.messages ?? request.messages, total, prepared.contextWindow);
         }
         const nextRequest = compacted ? { ...request, messages: compacted.messages } : request;
+        if (prepared.frozenAt !== undefined) {
+          setPersistentReasoningTurnStart(nextRequest.messages, prepared.frozenAt);
+        }
         await decisions.checkPreparedRequest(api, context);
         if (nextRequest !== request) return nextRequest;
       } catch (err) {
@@ -1359,6 +1385,9 @@ export async function openRuntime(options) {
         context.abortSignal?.throwIfAborted();
         if (!online || closing) return;
         setBillionContextOutputBudget(result.messages, result.total, effectiveContextWindow);
+        if (recovery.turnFrozenAt !== undefined) {
+          setPersistentReasoningTurnStart(result.messages, recovery.turnFrozenAt);
+        }
         return nextRequest;
       } catch (err) {
         requestRecoveryState.delete(api.taskId);
@@ -1477,7 +1506,7 @@ export async function openRuntime(options) {
     // Cua inventory：对固定 Driver 二进制跑一次只读 CLI metadata（list-tools +
     // describe），不启动 mcp --direct、不 ensure 虚拟屏、不申请管理员。资源缺失或
     // metadata 不合法在此明确失败，本 catch 负责清理已开的 host/owner。
-    if (hasCuaDesktop) {
+    if (nativeCua && process.platform !== 'darwin') {
       registry.install(defineExtension({
         name: 'host.cua',
         tools: await createCuaTools({ host, getHarness: () => harness, manager: shower }),
@@ -1495,6 +1524,15 @@ export async function openRuntime(options) {
       extension !== finalBudgetExtension &&
       extension !== codemodeExtension &&
       extension !== mcpDispatchExtension);
+    if (nativeCua) {
+      nativeCuaExtension = defineExtension({
+        name: 'host.native-cua',
+        tools: await createCuaTools({ host, getHarness: () => harness, nativeCua }),
+        sections: [section('host-native-cua', () =>
+          "Native Computer Use is enabled for this Bot. cua_* acts directly on the Host user's real desktop and existing apps. Other users or Bots may change focus. Observe before acting. Report CUA errors; never switch to Shower or bypass user consent.")],
+      });
+      registry.install(nativeCuaExtension);
+    }
     browserSetup = await openRuntimeBrowserSetup({
       host,
       registry,
@@ -1558,6 +1596,7 @@ export async function openRuntime(options) {
       try { googleSetup.close(); } catch { /* close 失败不掩盖原错误 */ }
     }
     await vault.close();
+    try { await nativeCua?.close(); } catch { /* preserve the startup error */ }
     try { await shower.close(); } catch { /* close 失败不掩盖原错误 */ }
     try { await collaboration.close(); } catch { /* close 失败不掩盖原错误 */ }
     try { await cleanupEnvs(); } catch { /* open 失败清理不掩盖原错误 */ }
@@ -1591,6 +1630,10 @@ export async function openRuntime(options) {
     plugins,
     registry,
     profileFor,
+    updateOperations(flags) {
+      const extension = installOperations(flags);
+      if (extension) coreExtensions = coreExtensions.map(item => item.name === extension.name ? extension : item);
+    },
     mcpDispatchExtension,
     centerRuntime,
     setOnline: (value) => { online = value; },
@@ -1606,6 +1649,7 @@ export async function openRuntime(options) {
     learningIdleSettleMs: options?.learningIdleSettleMs,
     collaboration,
     shower,
+    nativeCua,
     browserSetup,
     googleSetup,
     setGoogleSetupTurnSubmitter: (fn) => { submitGoogleSetupTurn = fn; },
@@ -1641,7 +1685,7 @@ function parseBindingKey(key) {
   }
 }
 
-function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, profileFor, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
+function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseOwner, cleanupEnvs, dropBotEnvs, dropEnvFor, live, workContexts, decisions, sessions, plugins, registry, profileFor, updateOperations, mcpDispatchExtension, centerRuntime, setOnline, setClosing, isMaintenance, setMaintenance, setBotModels, getBotModels, setWatermarkReader, botAdmissions, collaboration, onBotsChanged, onBotsSync, learningIdleSettleMs, shower, nativeCua, browserSetup, googleSetup, setGoogleSetupTurnSubmitter, proactiveAssistantByBot, dedicatedAllowedPluginExtNamesByBot, getProactiveAssistantConfig, vault, googleApprovals, schedules, setTasksBridge, setWaitsBridge, resolveConversationBot, dataPrivacy }) {
   let closePromise = null;
   let closing = false;
   let centerOnline = false;
@@ -1905,6 +1949,16 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     const isProactiveAssistantTurn = [input?.data?.turn?.sender, input?.data?.attribution].some(
       (sender) => sender?.kind === 'host' && sender.sourceType === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE,
     );
+    let scheduleDelivery = isProactiveAssistantTurn ? null : entryScheduleDelivery(input);
+    if (shouldSuppressScheduleReply(scheduleDelivery, formatted.answerText ?? '')) {
+      const answer = await harness.commit(tx => tx.entry(record.answer), CTX);
+      const frozenDelivery = await sessions.getScheduleDelivery(record.conversationId, answer?.byTaskId, CTX);
+      scheduleDelivery = combineScheduleDeliveries([scheduleDelivery, frozenDelivery]);
+      if (scheduleDelivery !== null) {
+        const conversation = await harness.conversation(record.conversationId, CTX);
+        if (await scheduleRunNeedsAttention(conversation, record.entry, answer, CTX)) scheduleDelivery = null;
+      }
+    }
     // The privacy scan already finds the real pi.reset through this answer, including on legacy sessions.
     const privacy = await dataPrivacy.inspectConversationPrivacy(record.conversationId, {
       throughEntryId: record.answer,
@@ -1918,6 +1972,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       isProactiveAssistantTurn,
       isDedicatedAssistantBot,
       isGoogleWorkspaceTainted,
+      scheduleDelivery,
       answerText: formatted.answerText || '',
     });
     if (previewDecision.skip) return;
@@ -2064,6 +2119,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       try { await browserSetup.close(); } catch (err) { errors.push(err); }
       try { setGoogleSetupTurnSubmitter?.(null); } catch { /* ignore */ }
       try { await googleSetup?.close(); } catch (err) { errors.push(err); }
+      try { await nativeCua?.close(); } catch (err) { errors.push(err); }
       try { await shower.close(); } catch (err) { errors.push(err); }
       // 排空已接纳导入，但共享消息账本须保留到原生工具退出。
       try { await workContexts.quiesce(); } catch (err) { errors.push(err); }
@@ -2494,14 +2550,21 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     const trustedContinuationTurn = meta.continuationTurn ?? null;
     const trustedWaitId = meta.continuationWaitId ?? null;
     const trustedSourceType = typeof meta.trustedSourceType === 'string' ? meta.trustedSourceType : null;
+    const trustedScheduleDelivery = isAllowedScheduleDelivery(meta.trustedScheduleDelivery)
+      ? meta.trustedScheduleDelivery
+      : null;
     const trustedDataBoundary = isTrustedDataBoundary(meta.trustedDataBoundary) ? meta.trustedDataBoundary : null;
     const kind = input?.origin?.sender?.kind === 'host' ? 'host' : 'user';
     const safeInput = isPlainObject(input) ? { ...input } : {};
     delete safeInput.dispatchContext;
     delete safeInput.continuationTurn;
     delete safeInput.continuationWaitId;
+    delete safeInput.scheduleDelivery;
     const sourceType = kind === 'host' && trustedSourceType !== null && isAllowedHostSourceType(trustedSourceType)
       ? trustedSourceType
+      : null;
+    const scheduleDelivery = kind === 'host' && sourceType === SCHEDULE_SOURCE_TYPE && trustedScheduleDelivery !== null
+      ? trustedScheduleDelivery
       : null;
     const dataBoundary = kind === 'host' && trustedDataBoundary !== null
       ? trustedDataBoundary
@@ -2516,6 +2579,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
           kind,
           name: typeof safeInput?.origin?.sender?.name === 'string' ? safeInput.origin.sender.name : null,
           ...(sourceType !== null ? { sourceType } : {}),
+          ...(scheduleDelivery !== null ? { scheduleDelivery } : {}),
         },
         ...(dataBoundary !== null ? { dataBoundary } : {}),
         replyTo: typeof safeInput?.origin?.replyTo === 'string' ? safeInput.origin.replyTo : null,
@@ -2743,10 +2807,11 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     }
   }
 
-  /** Bot 执行内容摘要：模型选择 + 启用的能力（含配置与凭证值），不含展示名称与 revision。 */
-  function botExecutionFingerprint(selection, capabilities, credentials, cwd) {
+  /** Bot 执行内容摘要：模型选择 + 启用的能力（含版本、内容摘要、配置与凭证值），不含展示名称与 revision。 */
+  function botExecutionFingerprint(selection, capabilities, credentials, cwd, digests = null) {
     const entries = (capabilities ?? []).filter((capability) => capability.enabled).map((capability) => [
       capability.installationId, capability.kind, capability.target, capability.targetVersion,
+      resolveCapabilityDigest(capability, digests),
       capability.effectiveConfig ?? null,
       (capability.target === 'host' ? capability.credentialRefs ?? [] : []).map((ref) => [ref, credentials?.[ref] ?? null]),
     ]);
@@ -2787,6 +2852,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     selfSoulQueue.delete(botId);
     await schedules.deleteBot(bot);
     await browserSetup.releaseBot(botId);
+    await nativeCua?.release(botId);
     try { googleSetup?.forgetBot(botId); } catch { /* ignore */ }
     host.deleteBot({ botId });
     replyGenerations.delete(botId);
@@ -2854,11 +2920,61 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     await mcpDispatch.abortAll();
   }
 
+  async function restoreTurnsInternal() {
+    cancellationsRecovered = false;
+    await waits.recoverCancellations();
+    // 崩溃时丢失内存停止 gate：持久 stopPending 标记的 Bot 先补完未完成停止
+    // （user_stop 标记 + 主会话取消标记，quiesce=false 不隐式 resume 调度器），
+    // 绝不自动恢复漏取消工作。任一 Bot 恢复失败即向外传播
+    // TURN_RECOVERY_REQUIRED——gate 与 stopping 保留，绝不伪装成功后继续 resume。
+    for (const bot of await turns.pendingStops()) {
+      // 恢复期间 gate 已由 pendingStops arm：置 stopping 让该 Bot 可见在停，
+      // 恢复失败即向外传播——绝不置 stopped 伪装成功后继续恢复调度。
+      try { live.setBotControl?.(bot.botId, 'stopping'); } catch { /* live 缺席 */ }
+      try {
+        await turns.cancelQueued(bot, turns.stopEpoch(bot.botId) - 1);
+        await waits.cancelBot(bot.botId, turns.stopEpoch(bot.botId) - 1, CTX);
+        await mcpDispatch.stopBot(bot.botId, turns.stopEpoch(bot.botId) - 1, { offline: true });
+        if (decisions.interruptBotWork) {
+          // 已有 pending.interruption 的 scope 沿用其已捕获 through 边界（宕机后
+          // 新到消息不被这次补停吞掉），由 work lane 的幂等标记保证。
+          await decisions.interruptBotWork(bot.botId, { reason: 'user_stop', quiesce: false });
+        }
+        const conversation = await getPrimaryConversation(harness, bot, {}, CTX);
+        if (conversation) {
+          const inspection = await harness.inspect(CTX);
+          for (const submission of inspection.submissions) {
+            if (submission.conversationId === conversation.id) {
+              await harness.abortSubmission(submission.id, CTX, conversation.id).catch(() => {});
+            }
+          }
+          for (const task of inspection.tasks) {
+            if (task.record.conversationId === conversation.id) {
+              await harness.abortTask(task.record.id, CTX).catch(() => {});
+            }
+          }
+        }
+        await turns.settleStop(bot.botId);
+      } catch (err) {
+        // 停止恢复失败必须可见且阻断调度恢复：gate 与 stopping 保留，
+        // 错误码沿用恢复类（调用方按 TURN_RECOVERY_REQUIRED 处理恢复前状态）。
+        const failure = errWithCode(
+          `pending stop recovery failed for bot ${bot.botId}: ${err?.message ?? 'unknown'}`,
+          'TURN_RECOVERY_REQUIRED');
+        failure.cause = err;
+        throw failure;
+      }
+    }
+    const restored = await turns.restoreTurns();
+    cancellationsRecovered = true;
+    return restored;
+  }
+
   function setCenterOnline(value) {
     if (!value) {
       webhooks.pause();
       taskConsumer?.pause();
-      // 仅真实断线走这里：关闭准入、中止执行、卸载能力。
+      // 仅真实断线走这里：关闭准入、中止执行、真实卸载能力（绝不保留半死实例）。
       ++epoch;
       centerOnline = false;
       appliedRevision = null;
@@ -2868,8 +2984,13 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       botAdmissions.suspend();
       plugins.suspend();
       plugins.abortActions();
+      schedules.notifyOffline();
       learning.notifyOffline();
-      return serial(async () => { await abortConversations(); await botAdmissions.drain(); await plugins.quiesce(); });
+      return serial(async () => {
+        await abortConversations();
+        await botAdmissions.drain();
+        await plugins.quiesce();
+      });
     }
     const generation = epoch;
     return serial(async () => {
@@ -2902,6 +3023,9 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         return activation;
       } catch (err) {
         centerOnline = false;
+        appliedRevision = null;
+        botFingerprints.clear();
+        botAppliedRevision.clear();
         setOnline(false);
         botAdmissions.suspend();
         plugins.suspend();
@@ -2924,6 +3048,8 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         const valid = snapshot?.protocol === 1 && snapshot.deviceId === host.deviceId &&
           Number.isSafeInteger(snapshot.revision) && snapshot.revision >= highestRevision;
         if (valid) {
+          updateOperations(snapshot.connectorTools);
+          void Promise.resolve(learning.applyLearningSnapshot?.(snapshot)).catch(() => {});
           const credentials = snapshot.credentials ?? {};
           const desired = new Map((snapshot.bots ?? []).map((bot) => [bot.botId, bot]));
           for (const record of host.listBots()) {
@@ -3007,7 +3133,11 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       setBotModels(nextModels);
       let current = record;
       if (cwdChange) current = await applyBotCwd(record, desiredCwd);
-      const applied = await plugins.applyBot(current, capabilities, { deviceId: host.deviceId, credentials });
+      const applied = await plugins.applyBot(current, capabilities, {
+        deviceId: host.deviceId,
+        credentials,
+        digests: deployment.digests ?? null,
+      });
       await refreshBotProfiles(current);
       if (applied.capabilityErrors.length === 0) return { status: 'applied', error: null, capabilityErrors: [] };
       // 只有“目标版本未装且部署仍在进行中”才算等待；无计划或部署已失败一律报 failed，不得永久 waiting-idle。
@@ -3036,6 +3166,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     const deployment = {
       planned: new Set(options?.deployment?.planned ?? []),
       failed: new Set(options?.deployment?.failed ?? []),
+      digests: options?.deployment?.digests ?? null,
     };
     return serial(async () => {
       if (isMaintenance()) return {
@@ -3049,6 +3180,8 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         throw errWithCode('invalid or stale center snapshot', 'INVALID_ARGUMENT');
       }
       highestRevision = snapshot.revision;
+      updateOperations(snapshot.connectorTools);
+      await learning.applyLearningSnapshot?.(snapshot);
       // 模型注册表只在执行字段变化时重建；Bot 选择不在此处发布。
       const nextRegistryKey = centerRegistryKey(snapshot);
       if (nextRegistryKey !== registryKey) {
@@ -3096,7 +3229,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         const desiredCwd = target?.cwd ?? undefined;
         const receipt = { botId, desiredRevision: snapshot.revision,
           appliedRevision: botAppliedRevision.get(botId) ?? null, status: 'pending', error: null };
-        const fingerprint = botExecutionFingerprint(selection, capabilities, credentials, desiredCwd ?? record.cwd);
+        const fingerprint = botExecutionFingerprint(selection, capabilities, credentials, desiredCwd ?? record.cwd, deployment.digests);
         if (plugins.isActive() && botFingerprints.get(botId) === fingerprint &&
             (plugins.getDegradedCapabilities?.(botId)?.length ?? 0) === 0) {
           botAppliedRevision.set(botId, snapshot.revision);
@@ -3157,32 +3290,6 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     });
   }
 
-  function withCapabilityActivation(installationId, publish) {
-    return serial(async () => {
-      const generation = epoch;
-      if (isMaintenance() || !centerRuntime.getClient()) return false;
-      const initial = await harness.inspect(CTX);
-      if (generation !== epoch || !centerRuntime.getClient() || initial.tasks.length || initial.submissions.length || plugins.hasActiveExecutions()) return false;
-      const wasOnline = centerOnline;
-      centerOnline = false;
-      botAdmissions.suspend();
-      plugins.suspend();
-      await botAdmissions.drain();
-      const inspection = await harness.inspect(CTX);
-      if (generation !== epoch || !centerRuntime.getClient() || inspection.tasks.length || inspection.submissions.length || plugins.hasActiveExecutions()) {
-        if (wasOnline && generation === epoch && centerRuntime.getClient()) { plugins.resumeAdmissions(); centerOnline = true; botAdmissions.resume(); }
-        return false;
-      }
-      setOnline(false);
-      await plugins.quiesce();
-      appliedRevision = null;
-      botFingerprints.clear();
-      botAppliedRevision.clear();
-      await publish();
-      return true;
-    });
-  }
-
   const runtime = {
     async prepareUpdate({ stopActive = false } = {}) {
       setMaintenance(true);
@@ -3190,42 +3297,80 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       taskConsumer?.pause();
       learning.suspend();
       botAdmissions.suspend();
-      await botAdmissions.drain();
-      await learning.drainAdmissions();
-      if (stopActive) {
-        for (const bot of host.listBots()) {
-          await stopBotWork(bot, bot.botId);
-          await learning.cancelBot(bot.botId);
+      return serial(async () => {
+        await botAdmissions.drain();
+        await learning.drainAdmissions();
+        if (stopActive) {
+          for (const bot of host.listBots()) {
+            await stopBotWork(bot, bot.botId);
+            await learning.cancelBot(bot.botId);
+          }
+          // 真正销毁插件绑定后关闭在线门禁：取消强制升级绝不用过时授权提前放开，
+          // 由 HostService 完整刷新路径获取最新快照并恢复未完 pin 后再重新上线。
+          centerOnline = false;
+          setOnline(false);
+          plugins.suspend();
+          plugins.abortActions();
+          appliedRevision = null;
+          botFingerprints.clear();
+          botAppliedRevision.clear();
+          await plugins.quiesce();
+          await learning.waitForJobs();
         }
-        plugins.abortActions();
-        await plugins.quiesce();
-        await learning.waitForJobs();
-      }
-      let activeCount = 0;
-      for (const bot of host.listBots()) if (learning.isActive(bot.botId) || !(await botIsIdle(bot))) activeCount++;
-      return { ready: activeCount === 0, activeCount, maintenance: true };
+        let activeCount = 0;
+        for (const bot of host.listBots()) if (learning.isActive(bot.botId) || !(await botIsIdle(bot))) activeCount++;
+        return { ready: activeCount === 0, activeCount, maintenance: true };
+      });
     },
     async cancelUpdate() {
-      setMaintenance(false);
-      if (centerOnline && !closing) {
-        botAdmissions.resume();
-        plugins.resumeAdmissions();
-        learning.resume();
-        schedules.notifyOnline();
-        waits.reconcile().catch(() => {});
-        await mcpDispatch.resumeTracking().catch(() => {});
-        webhooks.wake();
-        taskConsumer?.resume();
-        await turns.nudgeAll();
-      }
-      return { maintenance: false };
+      return serial(async () => {
+        setMaintenance(false);
+        // 仅未销毁插件的普通暂停（stopActive:false）直接放行；
+        // stopActive:true 已置 centerOnline=false 且销毁绑定，等待 HostService 完整刷新恢复。
+        if (centerOnline && !closing && plugins.isActive()) {
+          plugins.resumeAdmissions();
+          botAdmissions.resume();
+          learning.resume();
+          schedules.notifyOnline();
+          waits.reconcile().catch(() => {});
+          await mcpDispatch.resumeTracking().catch(() => {});
+          webhooks.wake();
+          taskConsumer?.resume();
+          await turns.nudgeAll();
+        }
+        return { maintenance: false };
+      });
     },
     getUpdateState: () => ({ maintenance: isMaintenance() }),
-    applyCenterSnapshot, setCenterOnline, withCapabilityActivation, revokeCenterCapabilities,
+    applyCenterSnapshot, setCenterOnline, revokeCenterCapabilities,
     callCapabilityAction: (id, action, request) => plugins.action(id, action, request),
     getCurrentDevice: collaboration.getCurrentDevice,
     createBot: createRuntimeBot,
     getBot: (botId) => requireBot(botId),
+    // Only the authenticated user control surface can change this grant. Never
+    // retarget a queued operation or an ongoing turn to another desktop.
+    setBotComputerUseMode: ({ botId, mode }) => botAdmissions.tryAdmit(botId, async () => {
+      const bot = await requireBot(botId);
+      if (bot.archivedAt) throw errWithCode('bot is archived and read-only', 'BOT_ARCHIVED');
+      if (mode === 'native' && (!nativeCua || getProactiveAssistantConfig(botId)?.role === 'dedicated')) {
+        throw errWithCode('Native Computer Use is unavailable for this Bot', 'CONTROL_UNAVAILABLE');
+      }
+      if (bot.computerUseMode === mode) return bot;
+      if (turns.stopped(botId) || learning.isActive(botId) || await turns.queuedCount(bot) ||
+          await turns.hasActivePin(botId) || !(await botIsIdle(bot))) {
+        throw errWithCode('bot has active or queued work', 'RUNTIME_BUSY');
+      }
+      await nativeCua?.release(botId);
+      const updated = host.setBotComputerUseMode({ botId, mode });
+      try {
+        await refreshBotProfiles(updated);
+      } catch (error) {
+        // A failed refresh must never leave a new real-desktop grant behind.
+        if (mode === 'native') host.setBotComputerUseMode({ botId, mode: 'shower' });
+        throw error;
+      }
+      return updated;
+    }),
     assertModelSelectionAllowed: async (botId, modelRef) => {
       await requireBot(botId);
       if (modelRef != null) parseModelRef(modelRef);
@@ -3275,6 +3420,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       await learning.cancelBot(botId);
       await waits.cancelBot(botId, Number.MAX_SAFE_INTEGER, CTX);
       await schedules.pauseBot(bot);
+      await nativeCua?.release(botId);
       const updated = host.archiveBot({ botId });
       if (onBotsSync) await onBotsSync();
       else scheduleBotsSync();
@@ -3299,6 +3445,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       selfSoulQueue.delete(botId);
       await schedules.deleteBot(bot);
       await browserSetup.releaseBot(botId);
+      await nativeCua?.release(botId);
       try { googleSetup?.forgetBot(botId); } catch { /* ignore */ }
       const res = host.deleteBot({ botId });
       replyGenerations.delete(botId);
@@ -3386,6 +3533,9 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
       if (isPlainObject(input) && (input.continuationTurn !== undefined || input.continuationWaitId !== undefined)) {
         throw errWithCode('wait continuation metadata is not allowed on public submit', 'INVALID_ARGUMENT');
       }
+      if (isPlainObject(input) && input.scheduleDelivery !== undefined) {
+        throw errWithCode('scheduleDelivery is not allowed on public submit', 'INVALID_ARGUMENT');
+      }
       // 停止代次必须在任何 await/排队前捕获：受理晚于停止的在飞 submit 以旧代次
       // 持久化并在同事务内作废为 cancelled 回执；停止后受理的新代次输入允许新运行。
       return submitPrimary(botId, input, turns.stopEpoch(botId));
@@ -3407,8 +3557,9 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
 
     submitScheduled(botId, input) {
       assertNonBlank(botId, 'botId');
-      if (!isPlainObject(input) || Object.keys(input).some((key) => !['requestId', 'text', 'stopEpoch', 'title'].includes(key)) ||
+      if (!isPlainObject(input) || Object.keys(input).some((key) => !['requestId', 'text', 'stopEpoch', 'title', 'delivery'].includes(key)) ||
           (input.title !== undefined && typeof input.title !== 'string') ||
+          (input.delivery !== undefined && !isAllowedScheduleDelivery(input.delivery)) ||
           !Number.isSafeInteger(input.stopEpoch) || input.stopEpoch < 0 || input.stopEpoch > turns.stopEpoch(botId)) {
         throw errWithCode('invalid schedule handoff', 'INVALID_ARGUMENT');
       }
@@ -3424,7 +3575,10 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
         requestId: input.requestId,
         text: input.text,
         origin: { sender: { kind: 'host', name: scheduleName }, replyTo: null },
-      }, input.stopEpoch, { trustedSourceType: 'schedule' });
+      }, input.stopEpoch, {
+        trustedSourceType: 'schedule',
+        ...(input.delivery !== undefined ? { trustedScheduleDelivery: input.delivery } : {}),
+      });
     },
 
     submitTaskDispatch: async (botId, input, capturedStopEpoch = turns.stopEpoch(botId)) => {
@@ -4148,61 +4302,13 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     getShowerStatus: showerRuntime.getShowerStatus,
     createShowerSession: showerRuntime.createShowerSession,
     getShowerFrame: showerRuntime.getShowerFrame,
+    watchShower: showerRuntime.watchShower,
     sendShowerInput: showerRuntime.sendShowerInput,
     takeoverShower: showerRuntime.takeoverShower,
     releaseShowerSession: showerRuntime.releaseShowerSession,
 
-    // 冷启动：service 在全局 resume 前调用一次，恢复被钉住的旧 set。
-    // 可恢复的准入无法恢复时保持调度暂停并抛错（绝不缺定义地 resume）。
-    restoreTurns: async () => {
-      cancellationsRecovered = false;
-      await waits.recoverCancellations();
-      // 崩溃时丢失内存停止 gate：持久 stopPending 标记的 Bot 先补完未完成停止
-      // （user_stop 标记 + 主会话取消标记，quiesce=false 不隐式 resume 调度器），
-      // 绝不自动恢复漏取消工作。任一 Bot 恢复失败即向外传播
-      // TURN_RECOVERY_REQUIRED——gate 与 stopping 保留，绝不伪装成功后继续 resume。
-      for (const bot of await turns.pendingStops()) {
-        // 恢复期间 gate 已由 pendingStops arm：置 stopping 让该 Bot 可见在停，
-        // 恢复失败即向外传播——绝不置 stopped 伪装成功后继续恢复调度。
-        try { live.setBotControl?.(bot.botId, 'stopping'); } catch { /* live 缺席 */ }
-        try {
-          await turns.cancelQueued(bot, turns.stopEpoch(bot.botId) - 1);
-          await waits.cancelBot(bot.botId, turns.stopEpoch(bot.botId) - 1, CTX);
-          await mcpDispatch.stopBot(bot.botId, turns.stopEpoch(bot.botId) - 1, { offline: true });
-          if (decisions.interruptBotWork) {
-            // 已有 pending.interruption 的 scope 沿用其已捕获 through 边界（宕机后
-            // 新到消息不被这次补停吞掉），由 work lane 的幂等标记保证。
-            await decisions.interruptBotWork(bot.botId, { reason: 'user_stop', quiesce: false });
-          }
-          const conversation = await getPrimaryConversation(harness, bot, {}, CTX);
-          if (conversation) {
-            const inspection = await harness.inspect(CTX);
-            for (const submission of inspection.submissions) {
-              if (submission.conversationId === conversation.id) {
-                await harness.abortSubmission(submission.id, CTX, conversation.id).catch(() => {});
-              }
-            }
-            for (const task of inspection.tasks) {
-              if (task.record.conversationId === conversation.id) {
-                await harness.abortTask(task.record.id, CTX).catch(() => {});
-              }
-            }
-          }
-          await turns.settleStop(bot.botId);
-        } catch (err) {
-          // 停止恢复失败必须可见且阻断调度恢复：gate 与 stopping 保留，
-          // 错误码沿用恢复类（调用方按 TURN_RECOVERY_REQUIRED 处理恢复前状态）。
-          const failure = errWithCode(
-            `pending stop recovery failed for bot ${bot.botId}: ${err?.message ?? 'unknown'}`,
-            'TURN_RECOVERY_REQUIRED');
-          failure.cause = err;
-          throw failure;
-        }
-      }
-      const restored = await turns.restoreTurns();
-      cancellationsRecovered = true;
-      return restored;
-    },
+    // 冷启动及断线重连恢复：在全局 resume / 放行准入前恢复被钉住的旧 set，经 serial 串行避免与断线/快照交错。
+    restoreTurns: () => serial(() => restoreTurnsInternal()),
 
     resume() {
       if (!cancellationsRecovered) throw errWithCode('wait cancellation recovery is incomplete', 'TURN_RECOVERY_REQUIRED');
@@ -4413,7 +4519,7 @@ function createRuntime({ host, harness, models, defaultModel, dataRoot, releaseO
     },
     listDirectoryBots: () => directoryBotsCache,
   });
-  const lifecycleMethods = new Set(['initializeBots', 'applyCenterSnapshot', 'setCenterOnline', 'withCapabilityActivation', 'revokeCenterCapabilities', 'restoreTurns', 'prepareUpdate', 'cancelUpdate', 'getUpdateState', 'notifyWebhookReady', 'notifyTaskReady', 'notifyTasksChanged', 'notifyBotDirectoryChanged', 'notifyCenterCapabilities', 'close']);
+  const lifecycleMethods = new Set(['initializeBots', 'applyCenterSnapshot', 'setCenterOnline', 'revokeCenterCapabilities', 'restoreTurns', 'prepareUpdate', 'cancelUpdate', 'getUpdateState', 'notifyWebhookReady', 'notifyTaskReady', 'notifyTasksChanged', 'notifyBotDirectoryChanged', 'notifyCenterCapabilities', 'close']);
   // 离线/恢复暂停只放行本地已鉴权动作：持久 enqueue、被动回执/状态与取消。
   // 这些路径只用 Harness snapshot/commit/abortTask，不隐式 resume 调度器；
   // 模型、工具、问卷等执行路径仍受 Center 门禁（运行时本就对 SDK 抛离线错）。

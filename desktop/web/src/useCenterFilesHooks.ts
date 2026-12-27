@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import type {
   CenterFileResolveItem,
   CenterFileUploadProgress,
@@ -39,7 +40,7 @@ export function useMainDropZone(options: {
   onDropEventRef.current = onDropEvent;
 
   useEffect(() => {
-    if (!active) {
+    if (!active || !isTauri()) {
       setDropHover(false);
       unregisterMainDropZone(ownerId);
       return;
@@ -89,6 +90,145 @@ export function useMainDropZone(options: {
       unregisterMainDropZone(ownerId);
     };
   }, [active, containerRef, ownerId, target]);
+
+  return { dropHover };
+}
+
+function hasDraggedFiles(dt: DataTransfer | null | undefined): boolean {
+  if (!dt) return false;
+  return Array.from(dt.types ?? []).includes('Files');
+}
+
+function extractDroppedFiles(dt: DataTransfer | null | undefined): { files: File[]; skipped: string[] } {
+  if (!dt) return { files: [], skipped: [] };
+  const files: File[] = [];
+  const skipped: string[] = [];
+  const items = dt.items ? Array.from(dt.items) : [];
+  if (items.length > 0) {
+    for (const item of items) {
+      if (item.kind !== 'file') continue;
+      const entry = (
+        item as DataTransferItem & {
+          webkitGetAsEntry?: () => { isDirectory?: boolean; name?: string } | null;
+        }
+      ).webkitGetAsEntry?.();
+      if (entry?.isDirectory) {
+        if (entry.name) skipped.push(entry.name);
+        continue;
+      }
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+    if (files.length > 0 || skipped.length > 0) {
+      return { files, skipped };
+    }
+  }
+  return { files: Array.from(dt.files ?? []), skipped: [] };
+}
+
+/**
+ * Browser-native HTML5 drag-and-drop zone for web chat mode.
+ * Uses DOM drag events only (zero Tauri IPC/listeners/polling) and keeps a
+ * bubble-phase window guard while active so unhandled file drops never navigate away.
+ */
+export function useWebFileDropZone(options: {
+  container: HTMLElement | null;
+  active: boolean;
+  preventWindowNavigation?: boolean;
+  onDropFiles?: (files: File[], skipped: string[]) => void;
+}): { dropHover: boolean } {
+  const { container, active, preventWindowNavigation = false, onDropFiles } = options;
+  const [dropHover, setDropHover] = useState(false);
+  const onDropFilesRef = useRef(onDropFiles);
+  onDropFilesRef.current = onDropFiles;
+
+  useEffect(() => {
+    if (!preventWindowNavigation || typeof window === 'undefined') return;
+    const onWindowDragOver = (event: DragEvent) => {
+      if (event.defaultPrevented || !hasDraggedFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+    };
+    const onWindowDrop = (event: DragEvent) => {
+      if (event.defaultPrevented || !hasDraggedFiles(event.dataTransfer)) return;
+      event.preventDefault();
+    };
+    window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('drop', onWindowDrop);
+    return () => {
+      window.removeEventListener('dragover', onWindowDragOver);
+      window.removeEventListener('drop', onWindowDrop);
+    };
+  }, [preventWindowNavigation]);
+
+  useEffect(() => {
+    if (!active || !container || typeof window === 'undefined') {
+      setDropHover(false);
+      return;
+    }
+
+    let dragDepth = 0;
+    const resetHover = () => {
+      dragDepth = 0;
+      setDropHover(false);
+    };
+    const onDragEnter = (event: DragEvent) => {
+      if (event.defaultPrevented || !hasDraggedFiles(event.dataTransfer) || hasBlockingModal()) return;
+      event.preventDefault();
+      dragDepth += 1;
+      setDropHover(true);
+    };
+    const onDragOver = (event: DragEvent) => {
+      if (event.defaultPrevented || !hasDraggedFiles(event.dataTransfer)) return;
+      if (hasBlockingModal()) {
+        resetHover();
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      if (dragDepth === 0) {
+        dragDepth = 1;
+        setDropHover(true);
+      }
+    };
+    const onDragLeave = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return;
+      const nextTarget = event.relatedTarget;
+      if (nextTarget === null || (nextTarget instanceof Node && !container.contains(nextTarget))) {
+        resetHover();
+        return;
+      }
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) setDropHover(false);
+    };
+    const onDrop = (event: DragEvent) => {
+      if (event.defaultPrevented || !hasDraggedFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      resetHover();
+      if (hasBlockingModal()) return;
+      const { files, skipped } = extractDroppedFiles(event.dataTransfer);
+      if (files.length > 0 || skipped.length > 0) {
+        onDropFilesRef.current?.(files, skipped);
+      }
+    };
+
+    container.addEventListener('dragenter', onDragEnter);
+    container.addEventListener('dragover', onDragOver);
+    container.addEventListener('dragleave', onDragLeave);
+    container.addEventListener('drop', onDrop);
+    window.addEventListener('dragend', resetHover);
+    window.addEventListener('blur', resetHover);
+
+    return () => {
+      resetHover();
+      container.removeEventListener('dragenter', onDragEnter);
+      container.removeEventListener('dragover', onDragOver);
+      container.removeEventListener('dragleave', onDragLeave);
+      container.removeEventListener('drop', onDrop);
+      window.removeEventListener('dragend', resetHover);
+      window.removeEventListener('blur', resetHover);
+    };
+  }, [active, container]);
 
   return { dropHover };
 }
@@ -198,6 +338,7 @@ export function useUploadProgressStripState(active: boolean): {
 } {
   const [items, setItems] = useState<CenterFileUploadProgress[]>([]);
   const timersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const mountedRef = useRef(true);
 
   const clearTimer = useCallback((taskId: string) => {
     const t = timersRef.current.get(taskId);
@@ -217,6 +358,7 @@ export function useUploadProgressStripState(active: boolean): {
 
   const upsert = useCallback(
     (progress: CenterFileUploadProgress) => {
+      if (!mountedRef.current) return;
       setItems((prev) => {
         const idx = prev.findIndex((item) => item.taskId === progress.taskId);
         if (idx === -1) return [...prev, progress];
@@ -239,13 +381,15 @@ export function useUploadProgressStripState(active: boolean): {
   );
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !isTauri()) return;
     return subscribeDesktopFileUploadProgress(upsert);
   }, [active, upsert]);
 
   useEffect(() => {
+    mountedRef.current = true;
     const timers = timersRef.current;
     return () => {
+      mountedRef.current = false;
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
     };

@@ -35,10 +35,18 @@
 }
 
 :is(.cf-panel, .cf-modal-content) svg { flex: none; }
-:is(.cf-panel, .cf-modal-content) :is(summary, [tabindex], input, select):focus-visible,
+:is(.cf-panel, .cf-modal-content) :is(summary, select, input[type="checkbox"], input[type="radio"]):focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+:is(.cf-panel, .cf-modal-content) input:not([type="checkbox"], [type="radio"], [type="search"]):focus,
+:is(.cf-panel, .cf-modal-content) input:not([type="checkbox"], [type="radio"], [type="search"]):focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
+}
 .cf-search-box:focus-within {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+  box-shadow: inset 0 0 0 1px var(--signal-primary), var(--focus-field-ring);
 }
 
 .cf-panel-header,
@@ -156,6 +164,8 @@
   color: var(--ink-primary);
   font: inherit;
 }
+.cf-search-box input[type="search"]:focus,
+.cf-search-box input[type="search"]:focus-visible { outline: none; box-shadow: none; }
 .cf-search-box input::placeholder { color: var(--ink-tertiary); opacity: 1; }
 .cf-search-box input::-webkit-search-cancel-button { -webkit-appearance: none; }
 .cf-view-options { margin-inline-start: auto; gap: var(--space-1); }

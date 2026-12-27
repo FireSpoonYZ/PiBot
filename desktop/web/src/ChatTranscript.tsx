@@ -12,9 +12,10 @@ import type {
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowDown, Code2, Copy, Pencil, Quote } from 'lucide-react';
-import type { BotLiveState, BotRecord, LiveTool } from '../../../host-core/index.js';
+import type { BotDirectoryEntry, BotLiveState, BotRecord, LiveTool } from '../../../host-core/index.js';
 import { GOOGLE_APPROVAL_PRESENTATION_KIND } from '../../../center-contract/google-workspace.js';
 import { Markdown } from '../../../web/src/Markdown';
+import { classifyMarkdownLink } from '../../../web/src/markdownLink';
 import { chatScrollMetrics, hasIncomingChatContent, type ChatScrollMetrics } from '../../../web/src/hub/chatScrollLogic';
 import { useReplyHandoff } from '../../../web/src/useReplyHandoff';
 import { ChatHistoryStart } from '../../../web/src/ChatHistoryStart';
@@ -70,7 +71,6 @@ import {
   useViewportInsetEffect,
 } from '../../../web/src/components/ui/Overlay';
 import {
-  GrokBotEmptyHero,
   GrokBotFailureRow,
   GrokBotWorkingSlot,
   resolveBotAvatarPreset,
@@ -122,7 +122,7 @@ export interface ChatTranscriptProps {
   liveRecovering?: boolean;
   /** 已知最新重置边界（pi.reset id）；用于立即屏蔽 <= 此值的旧合并条目与旧失败投影。 */
   clearedThroughEntryId?: number;
-  bot: BotRecord;
+  bot: BotRecord & Pick<BotDirectoryEntry, 'avatar'>;
   /** 统一工作状态（含本地乐观发送/停止投影），由 BotChats 唯一口径计算后传入；
    *  缺省（预览等无父级场景）按 idle 处理，不在此处二次推导。 */
   activity?: BotActivity | null;
@@ -134,8 +134,6 @@ export interface ChatTranscriptProps {
   /** 与 BotChats 持久化头像键一致（local:local:botId / remote:profileId:deviceId:botId）；
    *  缺省回退 deviceId:botId，仅供无持久化上下文的预览使用。 */
   avatarKey?: string;
-  /** 目录侧设备平台徽标；BotRecord 无此字段，由 BotChats 从 devices 目录传入。 */
-  devicePlatform?: string;
   /** 会话内搜索关键字；高亮匹配项并保留完整上下文。 */
   search: string;
   /** 是否打开上下文保留式会话内查找条。 */
@@ -171,7 +169,6 @@ export interface ChatTranscriptProps {
   onLoadMore?: () => void;
   onRetry?: () => void;
   onOpenLearnedSkills?: () => void;
-  emptyActions?: ReactNode;
   knownBots?: readonly KnownBotSummary[];
   /** 仅空闲且在线未归档时允许编辑历史消息；忙碌时严格禁止。 */
   canEditTurns?: boolean;
@@ -182,6 +179,8 @@ export interface ChatTranscriptProps {
   onAnswerTaskPrompt?: (taskId: string, answer: string) => Promise<void> | void;
   filesTransport?: CenterFilesTransport | null;
   onQuoteFileInChat?: (file: CenterFileRecord) => void;
+  /** 纯浏览器网页聊天模式：Markdown 外链仅放行安全 HTTPS（noopener,noreferrer），不调用 Tauri 原生。 */
+  webChat?: boolean;
 }
 
 const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
@@ -373,7 +372,6 @@ export function ChatTranscript({
   isUploading = false,
   transientEvent = null,
   avatarKey,
-  devicePlatform,
   search,
   findOpen = false,
   onSearchChange,
@@ -400,7 +398,6 @@ export function ChatTranscript({
   onLoadMore,
   onRetry,
   onOpenLearnedSkills,
-  emptyActions,
   knownBots,
   canEditTurns = false,
   editingEntryId = null,
@@ -410,6 +407,7 @@ export function ChatTranscript({
   onAnswerTaskPrompt,
   filesTransport = null,
   onQuoteFileInChat,
+  webChat = false,
 }: ChatTranscriptProps) {
   const t = useText();
   const notice = useNotice();
@@ -437,13 +435,25 @@ export function ChatTranscript({
   // 工作槽覆盖排队/准备/停止中/压缩阶段：Host 原生 isBusy 之外的统一口径由父级 activity 提供。
   const slotBusy = isBusy || (effectiveLive !== null && activity !== null && isBotActivityBusy(activity));
 
-  // 桌面端无 mobile 桥：Markdown 链接统一走 desktop_open_center 原生命令（仅放行 HTTPS），失败可见化。
+  // 桌面端无 mobile 桥：Markdown 链接走 desktop_open_center 原生命令（仅放行 HTTPS）；
+  // 网页端复用 classifyMarkdownLink 核验安全 HTTPS 并以 noopener,noreferrer 打开，不调原生。
   const openLink = useCallback((href: string) => {
     setLinkError('');
+    if (webChat) {
+      const link = classifyMarkdownLink(href);
+      if (!link || link.kind !== 'web') {
+        setLinkError(t('仅支持打开安全的 HTTPS 链接。', 'Only safe HTTPS links can be opened.'));
+        return;
+      }
+      if (typeof window !== 'undefined') {
+        window.open(link.href, '_blank', 'noopener,noreferrer');
+      }
+      return;
+    }
     return invoke('desktop_open_center', { url: href }).catch((e: unknown) => {
       setLinkError(e instanceof Error ? e.message : String(e));
     });
-  }, []);
+  }, [t, webChat]);
 
   // LiveGeneration.attribution（同 id 的 raw data.attribution 已由 raw 覆盖）；
   // 仍在生成的活轮用它标记协作来源/方向，不混同普通用户答案。
@@ -691,7 +701,7 @@ export function ChatTranscript({
     return false;
   }, [interactionDisabled, liveStale, liveActive, effectiveLive?.tools]);
   const effectiveAwaitingSecurityApproval = Boolean(
-    !interactionDisabled && (awaitingSecurityApproval || hasPendingSecurityApprovalTool),
+    !webChat && !interactionDisabled && (awaitingSecurityApproval || hasPendingSecurityApprovalTool),
   );
   const admissionError = useMemo(() => {
     const adm = effectiveLive?.turnAdmission;
@@ -956,8 +966,7 @@ export function ChatTranscript({
     return { ...googleContext, botId: googleContext.botId ?? bot.botId };
   }, [googleContext, bot.botId]);
 
-  const avatarPreset = resolveBotAvatarPreset(botKey, bot.role, bot.isPrimary);
-  const platformBadge = devicePlatform || 'host';
+  const avatarPreset = (webChat && bot.avatar) || resolveBotAvatarPreset(botKey, bot.role, bot.isPrimary);
   const editingTargetIdx =
     typeof editingEntryId === 'number'
       ? visibleTurns.findIndex((item) => item.role === 'user' && item.entryId === editingEntryId)
@@ -1176,10 +1185,10 @@ export function ChatTranscript({
     );
   };
 
-  const showHistoryStart = visibleTurns.length === 0 && !displayGeneratingText &&
+  const showHistoryLoading = loading && visibleTurns.length === 0 && !displayGeneratingText &&
     !hasMore && !error && !disabled && !livePaused && !liveRecovering &&
     !slotBusy && !submissionPending && !isUploading && !awaitingAnswer && !effectiveAwaitingSecurityApproval &&
-    !slotFailure && !admissionError && (loading || (!latestTurn && !searchQuery));
+    !slotFailure && !admissionError;
 
   return (
     <>
@@ -1210,23 +1219,8 @@ export function ChatTranscript({
               </div>
             ) : null}
 
-            {showHistoryStart ? (
-              <ChatHistoryStart loading={loading}>
-                <div className="desktop-transcript-empty bot-chat-empty">
-                  <GrokBotEmptyHero
-                    botKey={botKey}
-                    preset={avatarPreset}
-                    roleName={bot.role}
-                    isPrimary={bot.isPrimary}
-                    starBadge={bot.isPrimary}
-                    platformBadge={platformBadge}
-                    size={84}
-                  />
-                  <h2>{bot.role}</h2>
-                  <p>{bot.description || t('开始一段新的对话。', 'Start a new conversation.')}</p>
-                  {emptyActions ? <div className="desktop-transcript-empty-actions">{emptyActions}</div> : null}
-                </div>
-              </ChatHistoryStart>
+            {showHistoryLoading ? (
+              <ChatHistoryStart loading={loading} />
             ) : (
               displayGroups.map((group) => {
                 if (group.kind === 'schedule-fold-group') {
@@ -1274,8 +1268,8 @@ export function ChatTranscript({
                 isBusy={livePaused ? false : slotBusy}
                 isRecovering={livePaused && liveRecovering}
                 activity={livePaused || liveStale ? undefined : (activity ?? undefined)}
-                learning={livePaused ? null : (effectiveLive?.learning ?? null)}
-                onOpenLearnedSkills={onOpenLearnedSkills}
+                learning={webChat || livePaused ? null : (effectiveLive?.learning ?? null)}
+                onOpenLearnedSkills={webChat ? undefined : onOpenLearnedSkills}
                 isStreaming={livePaused ? false : Boolean(displayGeneratingText)}
                 activeTool={livePaused ? null : activeLiveTool}
                 activeToolName={livePaused ? null : activeLiveToolName}

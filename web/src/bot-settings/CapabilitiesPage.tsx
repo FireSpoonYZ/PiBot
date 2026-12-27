@@ -16,6 +16,7 @@ import { openCenterManagement } from '../native';
 import { useNotice } from '../notice';
 import { GoogleCapabilitySection } from '../google/GoogleCapabilitySection';
 import { BotMemorySection } from '../memory/BotMemorySection';
+import { ComputerUseSection } from './ComputerUseSection';
 import { ErrorNotice, errorText, useText } from '../ui';
 import {
   Badge,
@@ -38,6 +39,7 @@ export interface CapabilitiesPageProps {
   deviceId: string;
   botId: string;
   botName?: string;
+  hostPlatform?: string;
   mode?: 'tools' | 'all';
   onOpenBrowser?: () => void;
   onClose?: () => void;
@@ -61,6 +63,7 @@ export function CapabilitiesPage({
   deviceId,
   botId,
   botName,
+  hostPlatform,
   mode = 'tools',
   onOpenBrowser,
   onClose,
@@ -444,6 +447,7 @@ export function CapabilitiesPage({
       <ErrorNotice error={state.error} onDismiss={modeEntries.length ? () => state.setError('') : undefined} />
       {editingEntry ? renderEditor(editingEntry) : (
         <>
+          <ComputerUseSection api={api} identity={identity} botId={botId} hostPlatform={hostPlatform} />
           {memorySection}
           <section className="bs-cap-tools">{renderList()}</section>
           {googleSection}

@@ -16,15 +16,7 @@ export {
   useCoarsePointer as useIsCoarsePointer,
 } from '../useCoarsePointer';
 
-export type HubSettingsPage =
-  | 'overview'
-  | 'connection'
-  | 'devices'
-  | 'manual'
-  | 'updates'
-  | 'permissions'
-  | 'clipboard'
-  | 'advanced';
+export type { SettingsSubPage as HubSettingsPage } from '../hub/navigationLogic';
 export type MobileHubScreen = HubScreen | 'bot-skills' | 'settings-center-admin';
 export type { CenterAdminTab } from '../center-admin/types';
 
@@ -91,16 +83,6 @@ export interface HubContextMenuState {
   y: number;
   bot?: UnifiedBotItem;
   room?: ScopeConversation;
-}
-
-export interface HubListEntry {
-  key: string;
-  pinKey: string;
-  pinned: boolean;
-  pinIndex: number;
-  bot?: UnifiedBotItem;
-  room?: ScopeConversation;
-  sortMs: number;
 }
 
 export interface CreateBotAttempt {

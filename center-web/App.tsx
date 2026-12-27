@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { Loader2, LogOut, Monitor, Moon, RefreshCw, Sun, WifiOff } from 'lucide-react';
+import { Loader2, LogOut, MessagesSquare, Monitor, Moon, RefreshCw, Sun, WifiOff } from 'lucide-react';
 import { CenterAdminPanel, clearCenterAdminCache, type CenterAdminTab, type CenterTransport } from '../web/src/center-admin';
 import { getCenterAdminScopeKey } from '../web/src/center-admin/cache';
 import { clearPendingGoogleFlow } from '../web/src/center-admin/GoogleTab';
@@ -13,6 +13,12 @@ import type { SetupStatus } from './api';
 import { QrCode } from './components/QrCode';
 import Login from './pages/Login';
 import Setup from './pages/Setup';
+import { createChatClient, type WebChatClient } from './chat/transport';
+import { useChatDirectory } from './chat/useChatDirectory';
+import { useReplyNotifications } from './chat/ReplyNotifications';
+
+const ChatPage = lazy(() => import('./chat/ChatPage'));
+const RideApproval = lazy(() => import('./pages/RideApproval'));
 
 type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -29,6 +35,7 @@ function getInitialTheme(): ThemeMode {
 function pathToTab(pathname: string): CenterAdminTab {
   if (pathname.startsWith('/devices')) return 'devices';
   if (pathname.startsWith('/capabilities')) return 'capabilities';
+  if (pathname.startsWith('/connectors')) return 'connectors';
   if (pathname.startsWith('/google')) return 'google';
   if (pathname.startsWith('/vault')) return 'vault';
   if (pathname.startsWith('/webhooks') || pathname.startsWith('/ops')) return 'webhooks';
@@ -41,6 +48,7 @@ interface Workspace {
   key: number;
   version?: string;
   transport: CenterTransport;
+  chat: WebChatClient | null;
   filesTransport: CenterFilesTransport;
 }
 
@@ -51,20 +59,12 @@ function ReadyShell({
   workspace,
   interrupted,
   onRetry,
-  theme,
-  themeLabel,
-  themeShortLabel,
-  onCycleTheme,
-  onLogout,
+  actions,
 }: {
   workspace: Workspace;
   interrupted: boolean;
   onRetry: () => void;
-  theme: ThemeMode;
-  themeLabel: string;
-  themeShortLabel: string;
-  onCycleTheme: () => void;
-  onLogout: () => void;
+  actions: ReactNode;
 }) {
   const t = useText();
   const location = useLocation();
@@ -80,7 +80,39 @@ function ReadyShell({
     [location.pathname, navigate],
   );
 
-  const logoutLabel = t('退出登录', 'Sign out');
+  const directory = useChatDirectory(workspace.chat, workspace.transport, interrupted, onRetry);
+  const notificationButton = useReplyNotifications(directory.bots, directory.onSelect);
+  const backLabel = t('返回聊天', 'Back to chats');
+
+  if (location.pathname === '/') {
+    const openAdmin = (tab: CenterAdminTab = 'providers') => handleTabChange(tab);
+    if (!workspace.chat) {
+      return (
+        <main className="cw-auth-page">
+          <div className="cw-auth-card cw-auth-card--centered">
+            <p role="alert">{t('请使用支持 HTTPS 的新版浏览器打开聊天。', 'Open chat over HTTPS in a current browser.')}</p>
+            <button className="cw-btn cw-btn--primary" type="button" onClick={() => openAdmin()}>
+              {t('管理设置', 'Admin settings')}
+            </button>
+            {actions}
+          </div>
+        </main>
+      );
+    }
+    return (
+      <Suspense fallback={<main className="cw-auth-page" role="status">{t('加载对话…', 'Loading chats…')}</main>}>
+        <ChatPage
+          {...directory}
+          api={workspace.chat.api}
+          centerTransport={workspace.transport}
+          filesTransport={workspace.filesTransport}
+          interrupted={interrupted}
+          onAdmin={openAdmin}
+          actions={<>{notificationButton}{actions}</>}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="cw-shell">
@@ -97,32 +129,12 @@ function ReadyShell({
             ) : <span>{t('PiBot 中心管理', 'PiBot Center Admin')}</span>}
           </div>
           <div className="cw-topbar-actions">
-            <button
-              type="button"
-              className="cw-icon-btn"
-              onClick={onCycleTheme}
-              aria-label={themeLabel}
-              title={themeLabel}
-            >
-              {theme === 'system' ? (
-                <Monitor size={19} aria-hidden="true" />
-              ) : theme === 'dark' ? (
-                <Moon size={19} aria-hidden="true" />
-              ) : (
-                <Sun size={19} aria-hidden="true" />
-              )}
-              <span className="cw-topbar-label">{themeShortLabel}</span>
+            <button type="button" className="cw-icon-btn" onClick={() => navigate('/')}
+              aria-label={backLabel} title={backLabel}>
+              <MessagesSquare size={19} aria-hidden="true" />
+              <span className="cw-topbar-label">{backLabel}</span>
             </button>
-            <button
-              type="button"
-              className="cw-icon-btn"
-              aria-label={logoutLabel}
-              title={logoutLabel}
-              onClick={onLogout}
-            >
-              <LogOut size={19} aria-hidden="true" />
-              <span className="cw-topbar-label">{logoutLabel}</span>
-            </button>
+            {actions}
           </div>
         </div>
       </header>
@@ -183,6 +195,7 @@ export default function App() {
   const show = useCallback((next: Screen) => {
     const previous = stateRef.current;
     if (typeof previous === 'object' && (typeof next !== 'object' || previous.workspace !== next.workspace)) {
+      previous.workspace.chat?.dispose();
       const scope = getCenterAdminScopeKey(previous.workspace.transport);
       clearCenterAdminCache(scope);
       clearPendingGoogleFlow(scope);
@@ -200,6 +213,7 @@ export default function App() {
     const current = stateRef.current;
     if (typeof current !== 'object' || current.interrupted) return;
     cancelProbe();
+    current.workspace.chat?.api.setTransportConnected(false);
     show({ ...current, interrupted: true });
   }, [cancelProbe, show]);
 
@@ -242,15 +256,19 @@ export default function App() {
         throw error;
       }
     };
+    const transport: CenterTransport = {
+      request: <T,>(...args: Parameters<CenterTransport['request']>) => request(() => {
+        client.setCsrfToken(webTransport.getCsrfToken());
+        return client.request<T>(...args);
+      }, args[0] === 'GET'),
+    };
     return {
       key,
       version,
-      transport: {
-        request: <T,>(...args: Parameters<CenterTransport['request']>) => request(() => {
-          client.setCsrfToken(webTransport.getCsrfToken());
-          return client.request<T>(...args);
-        }, args[0] === 'GET'),
-      },
+      transport,
+      chat: typeof globalThis.crypto?.randomUUID === 'function'
+        ? createChatClient(transport, requireConnection, reason => { if (current()) revoke(reason); })
+        : null,
       filesTransport: {
         ...files,
         list: params => request(() => files.list(params)),
@@ -338,6 +356,8 @@ export default function App() {
     };
   }, [cancelProbe, interrupt, refresh, revoke]);
 
+  const retry = useCallback(() => void refresh(), [refresh]);
+
   const handleLogout = useCallback(async () => {
     cancelProbe();
     show('loading');
@@ -420,18 +440,69 @@ export default function App() {
     );
   }
 
+  const logoutLabel = t('退出登录', 'Sign out');
+  const shellActions = (
+    <>
+      <button
+        type="button"
+        className="cw-icon-btn"
+        onClick={cycleTheme}
+        aria-label={themeLabel}
+        title={themeLabel}
+      >
+        {theme === 'system' ? (
+          <Monitor size={19} aria-hidden="true" />
+        ) : theme === 'dark' ? (
+          <Moon size={19} aria-hidden="true" />
+        ) : (
+          <Sun size={19} aria-hidden="true" />
+        )}
+        <span className="cw-topbar-label">{themeShortLabel}</span>
+      </button>
+      <button
+        type="button"
+        className="cw-icon-btn"
+        aria-label={logoutLabel}
+        title={logoutLabel}
+        onClick={handleLogout}
+      >
+        <LogOut size={19} aria-hidden="true" />
+        <span className="cw-topbar-label">{logoutLabel}</span>
+      </button>
+    </>
+  );
+
+  const loginElement = (
+    <Login
+      onSuccess={() => {
+        if (stateRef.current !== 'anonymous') return;
+        cancelProbe();
+        void refresh();
+      }}
+    />
+  );
+
   const readyElement = state === 'anonymous' ? null : (
     <NoticeProvider key={state.workspace.key}>
       <ReadyShell
         workspace={state.workspace}
         interrupted={state.interrupted}
-        onRetry={() => void refresh()}
-        theme={theme}
-        themeLabel={themeLabel}
-        themeShortLabel={themeShortLabel}
-        onCycleTheme={cycleTheme}
-        onLogout={handleLogout}
+        onRetry={retry}
+        actions={shellActions}
       />
+    </NoticeProvider>
+  );
+
+  const rideElement = state === 'anonymous' ? null : (
+    <NoticeProvider key={state.workspace.key}>
+      <Suspense fallback={<main className="cw-auth-page" role="status">{t('加载打车确认…', 'Loading ride approval…')}</main>}>
+        <RideApproval
+          transport={state.workspace.transport}
+          interrupted={state.interrupted}
+          onRetry={retry}
+          actions={shellActions}
+        />
+      </Suspense>
     </NoticeProvider>
   );
 
@@ -439,16 +510,15 @@ export default function App() {
     <BrowserRouter>
       {state === 'anonymous' ? (
         <Routes>
-          <Route path="/login" element={<Login onSuccess={() => {
-            if (stateRef.current !== 'anonymous') return;
-            cancelProbe();
-            void refresh();
-          }} />} />
+          <Route path="/login" element={loginElement} />
+          <Route path="/ride/:proposalId" element={loginElement} />
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
       ) : (
         <Routes>
-          <Route path="/login" element={<Navigate to="/providers" replace />} />
+          <Route path="/" element={readyElement} />
+          <Route path="/ride/:proposalId" element={rideElement} />
+          <Route path="/login" element={<Navigate to="/" replace />} />
           <Route path="/models" element={<Navigate to="/providers" replace />} />
           <Route path="/providers/:providerId/models" element={<Navigate to="/providers" replace />} />
           <Route path="/capabilities/:installationId" element={<Navigate to="/capabilities" replace />} />
@@ -457,13 +527,14 @@ export default function App() {
           <Route path="/providers" element={readyElement} />
           <Route path="/devices" element={readyElement} />
           <Route path="/capabilities" element={readyElement} />
+          <Route path="/connectors" element={readyElement} />
           <Route path="/google" element={readyElement} />
           <Route path="/google/*" element={<Navigate to="/google" replace />} />
           <Route path="/vault" element={readyElement} />
           <Route path="/webhooks" element={readyElement} />
           <Route path="/files" element={readyElement} />
           <Route path="/releases" element={readyElement} />
-          <Route path="*" element={<Navigate to="/providers" replace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       )}
     </BrowserRouter>

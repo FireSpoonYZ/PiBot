@@ -171,16 +171,14 @@ namespace ELauncher.Shower
     /// <summary>Local JavaScriptSerializer helpers; the host keeps its own Wire.cs and is not referenced here.</summary>
     internal static class AgentJson
     {
-        private static readonly JavaScriptSerializer Serializer = CreateSerializer();
-
         public static Dictionary<string, object> ParseObject(string text)
         {
-            return Serializer.DeserializeObject(text) as Dictionary<string, object>;
+            return CreateSerializer().DeserializeObject(text) as Dictionary<string, object>;
         }
 
         public static string Serialize(object value)
         {
-            return Serializer.Serialize(value);
+            return CreateSerializer().Serialize(value);
         }
 
         public static object Get(Dictionary<string, object> obj, string key)
@@ -330,7 +328,7 @@ namespace ELauncher.Shower
         private string cuaDriverPath;
         // A driver kill that could not be confirmed poisons the session: no further input may run while
         // a possibly-live driver still owns the keyboard and mouse.
-        private bool cuaDoomed;
+        private volatile bool cuaDoomed;
         private bool stopping;
 
         public AgentLoop(PipeStream pipe, int sessionId)
@@ -447,6 +445,13 @@ namespace ELauncher.Shower
             }
             if (!CheckCommonFields(id, parameters)) return;
             var operation = new AgentRequest(id, method, parameters);
+            if (method == "frame" && AgentJson.Get(parameters, "video") is Dictionary<string, object>)
+            {
+                // Capture and encode run on AgentVideo's own thread. Waiting for
+                // its next picture must not occupy the input worker.
+                ThreadPool.QueueUserWorkItem(delegate { ExecuteChecked(operation); });
+                return;
+            }
             bool full;
             lock (queueLock)
             {
@@ -547,18 +552,7 @@ namespace ELauncher.Shower
                 }
                 try
                 {
-                    if (operation.Cancel.Cancelled)
-                    {
-                        SendError(operation.Id, new AgentFailure(CodeCancelled, "operation cancelled before it started", "not-sent"));
-                        continue;
-                    }
-                    Execute(operation);
-                }
-                catch (Exception ex)
-                {
-                    SendError(operation.Id, operation.Method == "secretInput"
-                        ? new AgentFailure(CodeBackendFailed, "Secret input failed", "unconfirmed")
-                        : new AgentFailure(CodeBackendFailed, "agent operation failed: " + ex.Message));
+                    ExecuteChecked(operation);
                 }
                 finally
                 {
@@ -567,6 +561,25 @@ namespace ELauncher.Shower
                         if (object.ReferenceEquals(current, operation)) current = null;
                     }
                 }
+            }
+        }
+
+        private void ExecuteChecked(AgentRequest operation)
+        {
+            try
+            {
+                if (operation.Cancel.Cancelled)
+                {
+                    SendError(operation.Id, new AgentFailure(CodeCancelled, "operation cancelled before it started", "not-sent"));
+                    return;
+                }
+                Execute(operation);
+            }
+            catch (Exception ex)
+            {
+                SendError(operation.Id, operation.Method == "secretInput"
+                    ? new AgentFailure(CodeBackendFailed, "Secret input failed", "unconfirmed")
+                    : new AgentFailure(CodeBackendFailed, "agent operation failed: " + ex.Message));
             }
         }
 
@@ -606,7 +619,7 @@ namespace ELauncher.Shower
         private void ExecuteFrame(AgentRequest request)
         {
             string unknown;
-            if (AgentJson.HasUnexpectedField(request.Parameters, WithCommon("limits"), out unknown))
+            if (AgentJson.HasUnexpectedField(request.Parameters, WithCommon("limits", "video"), out unknown))
             {
                 SendError(request.Id, new AgentFailure(CodeInvalidArgument, "unknown frame field: " + unknown));
                 return;
@@ -618,7 +631,10 @@ namespace ELauncher.Shower
                 SendError(request.Id, failure);
                 return;
             }
-            Dictionary<string, object> frame = AgentCapture.Capture(limits, request.Cancel, out failure);
+            Dictionary<string, object> video;
+            Dictionary<string, object> frame = AgentJson.TryGetObject(AgentJson.Get(request.Parameters, "video"), out video)
+                ? AgentVideo.Read(video, sessionId, out failure)
+                : AgentCapture.Capture(limits, request.Cancel, out failure);
             if (frame == null)
             {
                 SendError(request.Id, failure ?? new AgentFailure(CodeBackendFailed, "screen capture failed"));
@@ -642,7 +658,7 @@ namespace ELauncher.Shower
                 return;
             }
             AgentFailure failure;
-            Dictionary<string, object> result = AgentInput.Execute(input, request.Cancel, out failure);
+            Dictionary<string, object> result = AgentInput.Execute(input, AgentJson.Get(request.Parameters, "source") as string, request.Cancel, out failure);
             if (result == null)
             {
                 SendError(request.Id, failure ?? new AgentFailure(CodeBackendFailed, "input injection failed"));

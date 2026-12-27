@@ -32,7 +32,6 @@ const DEFAULT_SKIP_SELECTOR = [
   '.bot-dm-fold-trigger',
   '.bot-chat-empty-overlay',
   '.desktop-transcript-pager',
-  '.desktop-transcript-empty',
   '.sand-activity-slot',
   '[data-find-skip="true"]',
 ].join(', ');

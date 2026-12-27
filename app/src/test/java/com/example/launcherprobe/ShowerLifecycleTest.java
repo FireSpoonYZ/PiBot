@@ -4,6 +4,7 @@ import static org.junit.Assert.*;
 
 import android.os.Binder;
 import android.view.Display;
+import android.view.MotionEvent;
 import com.ai.assistance.shower.IShowerService;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
@@ -21,6 +22,87 @@ import org.robolectric.shadows.ShadowDisplayManager;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, manifest = Config.NONE)
 public class ShowerLifecycleTest {
+    @Test public void appPickerWillNotRunOnTheDefaultDisplay() {
+        android.os.Bundle extra = new android.os.Bundle();
+        extra.putBinder("shower_home_capability", new Binder());
+        var intent = new android.content.Intent().putExtra("shower_display_id", Display.DEFAULT_DISPLAY)
+                .putExtra("shower_home_capability_bundle", extra);
+        try (var activity = org.robolectric.Robolectric.buildActivity(ShowerHomeActivity.class, intent)) {
+            activity.create();
+            assertTrue(activity.get().isFinishing());
+        }
+    }
+
+    @Test public void remotePointerIsScopedToCurrentDisplayGestureAndGeometry() throws Exception {
+        var context = RuntimeEnvironment.getApplication();
+        ShowerManager manager = new ShowerManager(context);
+        ShowerController controller = new ShowerController(context, manager);
+        Binder binder = new Binder();
+        int[] size = {720, 1280};
+        var actions = new java.util.ArrayList<Integer>();
+        var secondary = new java.util.ArrayList<Integer>();
+        var longPresses = new AtomicInteger();
+        IShowerService service = (IShowerService) Proxy.newProxyInstance(
+                IShowerService.class.getClassLoader(), new Class<?>[]{IShowerService.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("asBinder")) return binder;
+                    if (method.getName().equals("ensureDisplay")) return 21;
+                    assertEquals(21, args[0]);
+                    return switch (method.getName()) {
+                        case "hasDisplay", "touchDisplay", "attachClient", "destroyDisplay" -> true;
+                        case "getDisplaySize" -> size;
+                        case "nextVideo" -> {
+                            assertArrayEquals(new Object[]{21, 12, 17, 2050, true}, args);
+                            yield null;
+                        }
+                        case "swipe" -> {
+                            assertEquals(args[1], args[3]);
+                            assertEquals(args[2], args[4]);
+                            assertEquals((long) android.view.ViewConfiguration.getTapTimeout()
+                                    + android.view.ViewConfiguration.getLongPressTimeout(), args[5]);
+                            longPresses.incrementAndGet();
+                            yield true;
+                        }
+                        case "injectKeyWithMeta" -> {
+                            secondary.add((Integer) args[1]);
+                            yield true;
+                        }
+                        case "injectTouch" -> {
+                            assertEquals(false, args[2]);
+                            MotionEvent event = (MotionEvent) args[1];
+                            assertTrue(event.getX() >= 0 && event.getX() < size[0]);
+                            actions.add(event.getActionMasked());
+                            yield true;
+                        }
+                        default -> throw new AssertionError(method.getName());
+                    };
+                });
+        Field serviceField = ShowerManager.class.getDeclaredField("service");
+        serviceField.setAccessible(true);
+        serviceField.set(manager, service);
+        controller.create(720, 1280, 320, 500);
+        controller.adoptSurfaceSession("screen");
+        JSONObject event = new JSONObject().put("button", "left").put("width", 720).put("height", 1280)
+                .put("x", 700).put("y", 20).put("gestureId", "a");
+        assertTrue(controller.nextVideo("screen", 12, 17, 2050, true).getBoolean("pending"));
+        for (String button : new String[]{"right", "middle", "back"}) {
+            controller.pointer(event.put("button", button).put("phase", "down"));
+            controller.pointer(event.put("phase", "cancel"));
+            controller.pointer(event.put("phase", "down"));
+            controller.pointer(event.put("phase", "up"));
+        }
+        assertEquals(1, longPresses.get());
+        assertEquals(java.util.List.of(android.view.KeyEvent.KEYCODE_HOME, android.view.KeyEvent.KEYCODE_BACK), secondary);
+        controller.pointer(event.put("button", "left").put("phase", "down"));
+        controller.pointer(event.put("phase", "move"));
+        assertThrows(ShowerSurfaceBridge.Failure.class, () -> controller.pointer(event.put("gestureId", "b")));
+        size[0] = 640;
+        assertThrows(ShowerSurfaceBridge.Failure.class, () -> controller.pointer(event.put("gestureId", "a").put("phase", "up")));
+        controller.pointer(event.put("phase", "cancel"));
+        assertEquals(java.util.List.of(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL), actions);
+        controller.release();
+    }
+
     @Test public void defaultCreateUsesCurrentFullDefaultDisplayMetricsInLandscape() throws Exception {
         ShadowDisplayManager.changeDisplay(Display.DEFAULT_DISPLAY,
                 "w1920dp-h822dp-land-xhdpi");

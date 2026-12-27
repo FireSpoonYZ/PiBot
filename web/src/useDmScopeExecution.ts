@@ -768,7 +768,7 @@ function useDmMemberPrimarySource({
             void drainRawHistory(false);
             return;
           }
-          if (frame.type === 'browser-frame') return;
+          if (frame.type === 'browser-frame' || frame.type === 'shower-frame' || frame.type === 'shower-input-error') return;
           if ('scopeId' in frame && typeof frame.scopeId === 'string') return;
 
           clearOfflineUnavailable(localScopeId, localMemberKey, localSess);

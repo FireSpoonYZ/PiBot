@@ -84,7 +84,6 @@ export async function registerAuth(app, { sessionKey, ownerPasswordHash, onOwner
     if (!timingSafeEqual(actual, expected)) return reply.code(401).send({ error: { code: 'UNAUTHENTICATED', message: 'Invalid credentials' } });
     req.session.regenerate();
     req.session.set('owner', true);
-    req.session.set('passwordVerified', true);
     req.session.set('ownerSessionId', randomBytes(16).toString('base64url'));
     return { authenticated: true, csrfToken: reply.generateCsrf(), sessionVersion: sessionVersion(req.session) };
   });

@@ -230,6 +230,11 @@ public class BotHostUiBridgeCapacityAndEventsTest {
                 assertTrue("hostFrame #" + i + " should be admitted within 32-frame cap", admitted);
             }
 
+            JSONObject picture = BotHostUiProtocol.object("frame", BotHostUiProtocol.object("type", "shower-frame"));
+            assertTrue((Boolean) admitEvent.invoke(client, session, BotHostUiProtocol.EVENT_CLIENT_FRAME, picture));
+            assertFalse(BotHostUiProtocol.isShowerPicture(BotHostUiProtocol.EVENT_CLIENT_FRAME,
+                    BotHostUiProtocol.object("frame", BotHostUiProtocol.object("type", "shower-input-error"))));
+
             // Overflowing center-change events are silently dropped without failing the session.
             for (String name : new String[]{
                     BotHostProcess.CENTER_EVENT_TASKS_CHANGED,
@@ -304,6 +309,47 @@ public class BotHostUiBridgeCapacityAndEventsTest {
         } finally {
             healthyClient.close();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
+    }
+
+    @Test
+    public void androidClientForwardsShowerObservationsToTheBroker() throws Exception {
+        var app = RuntimeEnvironment.getApplication();
+        var client = BotHostProcess.createForTest(app, new JSONObject()
+                .put("type", "init").put("mode", "client").put("protocol", 1), null);
+        Field ready = BotHostProcess.class.getDeclaredField("ready");
+        ready.setAccessible(true);
+        ready.set(client, new JSONObject());
+        // Capture the serialized line without starting a Node process or using a real profile.
+        var sent = new AtomicReference<JSONObject>();
+        Field output = BotHostProcess.class.getDeclaredField("outQueue");
+        output.setAccessible(true);
+        output.set(client, new java.util.concurrent.ArrayBlockingQueue<Object>(1) {
+            @Override public boolean offer(Object frame, long timeout, java.util.concurrent.TimeUnit unit) {
+                try {
+                    Field bytes = frame.getClass().getDeclaredField("bytes");
+                    bytes.setAccessible(true);
+                    sent.set(new JSONObject(new String((byte[]) bytes.get(frame), StandardCharsets.UTF_8)));
+                    Method release = frame.getClass().getDeclaredMethod("release");
+                    release.setAccessible(true);
+                    release.invoke(frame);
+                    return true;
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            }
+        });
+        String id = java.util.UUID.randomUUID().toString();
+        JSONObject target = new JSONObject().put("kind", "shower").put("botId", "bot")
+                .put("sessionId", "screen").put("viewId", id).put("codec", "h264").put("fps", 30);
+        assertEquals(id, client.observe(id, new JSONObject().put("targetDeviceId", "device")
+                .put("target", target), frame -> {}, e -> fail(e.toString())));
+        assertEquals("observe", sent.get().getString("type"));
+        assertEquals(target.toString(), sent.get().getJSONObject("target").getJSONObject("target").toString());
+        for (int i = 0; i < 8; i++) {
+            String next = java.util.UUID.randomUUID().toString();
+            assertEquals(next, client.observe(next, new JSONObject().put("targetDeviceId", "device")
+                    .put("target", target.put("viewId", next)), frame -> {}, e -> fail(e.toString())));
         }
     }
 
@@ -433,13 +479,23 @@ public class BotHostUiBridgeCapacityAndEventsTest {
                     .put("nodeVersion", "v24.18.0")
                     .put("platform", "android")
                     .put("arch", "arm64");
+            List<Boolean> scheduleConnections = new ArrayList<>();
             BotHostProcess hostProcess = BotHostProcess.createForTest(app, hostInit, new BotHostProcess.Listener() {
+                @Override public void onScheduleConnection(BotHostProcess p, boolean online) {
+                    scheduleConnections.add(online);
+                }
                 @Override public void onReady(BotHostProcess p, JSONObject ready) { }
                 @Override public void onNativeFrame(BotHostProcess p, JSONObject frame) { }
                 @Override public void onCenterEvent(BotHostProcess p, String event) { hostEvents.incrementAndGet(); }
                 @Override public void onExit(BotHostProcess p, int exitCode, boolean graceful) { }
             });
+            JSONObject connection = new JSONObject().put("type", "schedule_connection");
+            hostProcess.handleMessageForTest(connection.put("online", false));
             hostProcess.handleMessageForTest(hostReady);
+            hostProcess.handleMessageForTest(connection.put("online", "false"));
+            hostProcess.handleMessageForTest(connection.put("online", false));
+            hostProcess.handleMessageForTest(connection.put("online", true));
+            assertEquals(Arrays.asList(false, true), scheduleConnections);
             hostProcess.handleMessageForTest(tasksEvent);
             hostProcess.handleMessageForTest(dirEvent);
             hostProcess.handleMessageForTest(capsEvent);

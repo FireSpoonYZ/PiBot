@@ -35,7 +35,8 @@ final class ClientUpdateNotifications {
         if (manager.getNotificationChannel(CHANNEL).getImportance() == NotificationManager.IMPORTANCE_NONE) return;
         Intent intent = new Intent(context, TauriMainActivity.class).setAction(ACTION_OPEN)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open = PendingIntent.getActivity(context, 0, intent,
+                PendingIntent.FLAG_IMMUTABLE, MainDisplay.options());
         try {
             manager.notify(NOTIFICATION_ID, new Notification.Builder(context, CHANNEL)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)

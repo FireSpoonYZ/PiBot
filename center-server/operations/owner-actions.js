@@ -27,6 +27,8 @@ const reusableActions = new Set([
   'PUT /api/memory-policy',
   'GET /api/devices/:deviceId/bots/:botId/memory-policy',
   'PUT /api/devices/:deviceId/bots/:botId/memory-policy',
+  'GET /api/learning-policy',
+  'PUT /api/learning-policy',
   'POST /api/devices/:deviceId/bots/:botId/skills',
   'POST /api/devices/:deviceId/bots/:botId/skill-reviews',
   'POST /api/devices/:deviceId/bots/:botId/learning',

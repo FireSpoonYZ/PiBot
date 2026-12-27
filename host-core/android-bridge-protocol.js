@@ -6,7 +6,7 @@
 // BridgeCommandError which the runtime answers with an error frame.
 import path from 'node:path';
 import { messageError, assertId } from './message-protocol.js';
-import { CONTROL_ERROR_CODES, CONTROL_OUTCOMES } from './remote-control-protocol.js';
+import { CONTROL_ERROR_CODES, CONTROL_OUTCOMES, normalizePhoneCall } from './remote-control-protocol.js';
 import { SHOWER_ERROR_CODES, normalizeShowerSecretTarget, assertShowerSecretText } from './shower-protocol.js';
 import { normalizeHostSettings } from './host-settings.js';
 import { normalizeDeviceName } from './device-metadata.js';
@@ -136,6 +136,7 @@ export const BRIDGE_CLIENT_OPERATIONS = new Set([
   'global_task_changes',
   'rename_device',
   'call',
+  'shower_send',
   'settings_get',
   'settings_set',
   'service_status',
@@ -436,6 +437,7 @@ const SHOWER_SURFACE_ACTIONS = new Map([
   ['status', null],
   ['ensure', 'options'],
   ['frame', 'limits'],
+  ['nextVideo', 'options'],
   ['input', 'input'],
   ['secretInput', null],
   ['launch', 'target'],
@@ -469,7 +471,7 @@ const BOT_BROWSER_TASK_ID_RE = /^(human|agent):[0-9a-fA-F-]{8,64}$/;
 function normalizeShowerSurfaceArguments(value) {
   const action = value.action;
   if (typeof action !== 'string' || !SHOWER_SURFACE_ACTIONS.has(action)) {
-    throw invalid('INVALID_ARGUMENT', 'shower_surface action must be status, ensure, frame, input, secretInput, launch or release');
+    throw invalid('INVALID_ARGUMENT', 'shower_surface action must be status, ensure, frame, nextVideo, input, secretInput, launch or release');
   }
   if (!SHOWER_SURFACE_SOURCES.has(value.source)) {
     throw invalid('INVALID_ARGUMENT', "shower_surface source must be 'agent' or 'human'");
@@ -610,11 +612,20 @@ function normalizeNativeTaskId(value, tool) {
  * native_call context. Caller metadata only, no arbitrary fields. taskId is
  * a Durable numeric Id<'task'>; only the private shower_surface and bot_browser
  * entries may carry synthetic task ids instead. kind is primary|room|dm
- * with scope relation (primary has no scope, work kinds require one). Only the
- * six private native tools are allowed.
+ * with scope relation (primary has no scope, work kinds require one). The
+ * Bot entries below use that shape; Center phone calls have no local Bot or task.
  */
 export function normalizeNativeRequest(request) {
   if (!isPlainObject(request)) throw invalid('INVALID_ARGUMENT', 'native request must be an object');
+  if (request.tool === 'phone_apps') {
+    const actor = request.actor;
+    if (!isPlainObject(actor) || actor.kind !== 'center' || request.taskId !== undefined) {
+      throw invalid('INVALID_ARGUMENT', 'phone apps require a Center actor');
+    }
+    rejectUnknownFields(actor, new Set(['kind', 'deviceId']), 'phone actor');
+    assertId(actor.deviceId, 'actor.deviceId');
+    return { context: actor, tool: request.tool, arguments: normalizePhoneCall(request.arguments) };
+  }
   if (typeof request.tool !== 'string' || !NATIVE_TOOLS.has(request.tool)) {
     throw invalid('INVALID_ARGUMENT', 'native tool must be one of android_apps, android_shower, android_speak, schedule_task, shower_surface, bot_browser');
   }

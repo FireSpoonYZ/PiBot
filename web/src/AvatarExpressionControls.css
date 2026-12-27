@@ -71,7 +71,7 @@
 }
 .avatar-expr-stage.is-compact .avatar-expr-pet-btn { min-height: 152px; }
 .avatar-expr-pet-btn:disabled { opacity: 1; cursor: default; }
-.avatar-expr-pet-btn:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: -2px; border-radius: var(--radius-control); }
+.avatar-expr-pet-btn:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: -2px; border-radius: var(--radius-control); }
 .avatar-expr-pet-btn .sand-grok-bot-mark,
 .avatar-expr-thumb .grok-bot-avatar {
   position: relative;
@@ -145,7 +145,7 @@
 .avatar-expr-choice.is-selected { border-color: var(--signal-primary-border); background: var(--signal-primary-soft); color: var(--signal-primary); font-weight: var(--weight-semibold); }
 .avatar-expr-choice.is-selected .avatar-expr-choice-glyph { color: inherit; }
 .avatar-expr-choice:disabled { opacity: .55; cursor: not-allowed; }
-.avatar-expr-choice:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: 2px; }
+.avatar-expr-choice:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .avatar-expr-choice:hover:not(:disabled):not(.is-selected) { background: var(--color-hover); }
 }

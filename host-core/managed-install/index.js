@@ -52,7 +52,7 @@ export function openManagedInstaller({ dataRoot, npmPath, fetchArtifact, report,
   const versionsDir = (id) => path.join(instance(id), 'versions');
   const dataDir = (id) => path.join(instance(id), 'data');
 
-  const normalizeDigest = (value) => value ?? null;
+  const normalizeDigest = (value) => (typeof value === 'string' && value ? value : null);
 
   function capability(id, packageRoot, { version, manifest = null, planId = null, digest: artifactDigest = null, artifactRef = null }) {
     return { installationId: id, version, packageRoot, dataDir: dataDir(id), manifest, planId, digest: artifactDigest, artifactRef };
@@ -60,6 +60,7 @@ export function openManagedInstaller({ dataRoot, npmPath, fetchArtifact, report,
 
   /** 按精确版本/digest 查找已就绪版本目录；目录名与查找键解耦，旧 planId 命名目录仍可命中。 */
   async function findReadyVersion(id, { version, digest: wantedDigest }) {
+    const normalizedWanted = normalizeDigest(wantedDigest);
     let names = [];
     try { names = await readdir(versionsDir(id)); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -68,7 +69,7 @@ export function openManagedInstaller({ dataRoot, npmPath, fetchArtifact, report,
       const file = path.join(versionsDir(id), name);
       const state = await readJsonOrNull(file);
       if (!state || state.status !== 'ready' || state.version !== version) continue;
-      if (wantedDigest && normalizeDigest(state.digest) !== normalizeDigest(wantedDigest)) continue;
+      if (normalizedWanted && normalizeDigest(state.digest) !== normalizedWanted) continue;
       const dir = path.join(versionsDir(id), name.slice(0, -STATE_SUFFIX.length));
       try { await access(dir); }
       catch { continue; }
@@ -94,26 +95,39 @@ export function openManagedInstaller({ dataRoot, npmPath, fetchArtifact, report,
   }
 
   async function getInstalled(id, selector) {
+    const current = await readJsonOrNull(currentFile(id));
     if (selector?.version) {
-      const found = await findReadyVersion(id, selector);
+      const wantedDigest = normalizeDigest(selector.digest);
+      // 同版本优先核对当前指针（非 removed 且目录存在）：未传 digest 时避免 readdir 误中旧内容目录；
+      // 传入 digest 时只有完全匹配才命中，否则回退扫描 versions/ 取精确 (version, digest) 目录（如 pin 恢复）。
+      if (current && !current.removed && current.version === selector.version &&
+          current.packageRoot && (!wantedDigest || normalizeDigest(current.digest) === wantedDigest)) {
+        try {
+          await access(current.packageRoot);
+          return capability(id, current.packageRoot, {
+            version: current.version, manifest: current.manifest ?? null,
+            planId: current.planId ?? null, digest: normalizeDigest(current.digest),
+            artifactRef: current.artifactRef ?? null,
+          });
+        } catch { /* 当前目录丢失时回退扫描 versions/ */ }
+      }
+      const found = await findReadyVersion(id, { version: selector.version, digest: wantedDigest });
       if (!found) return null;
       // 旧版 state 未存 manifest：current 指针精确同一版本时借用其 manifest。
       let manifest = found.state.manifest ?? null;
       if (!manifest) {
-        const current = await readJsonOrNull(currentFile(id));
         if (current && !current.removed && current.version === found.state.version &&
             (!current.digest || !found.state.digest || normalizeDigest(current.digest) === normalizeDigest(found.state.digest))) {
           manifest = current.manifest ?? null;
         }
       }
       return capability(id, found.dir, { version: found.state.version, manifest,
-        planId: found.state.planId ?? null, digest: found.state.digest ?? null,
+        planId: found.state.planId ?? null, digest: normalizeDigest(found.state.digest),
         artifactRef: found.state.artifactRef ?? null });
     }
-    const current = await readJsonOrNull(currentFile(id));
     if (!current || current.removed) return null;
     return capability(id, current.packageRoot, { version: current.version, manifest: current.manifest ?? null,
-      planId: current.planId ?? null, digest: current.digest ?? null, artifactRef: current.artifactRef ?? null });
+      planId: current.planId ?? null, digest: normalizeDigest(current.digest), artifactRef: current.artifactRef ?? null });
   }
 
   /**
@@ -232,14 +246,20 @@ export function openManagedInstaller({ dataRoot, npmPath, fetchArtifact, report,
       const appliedPlan = await readJsonOrNull(currentFile(plan.installationId));
       if (appliedPlan?.planId === plan.planId) return await emit(plan.action === 'uninstall' ? 'removed' : 'applied');
       if (plan.action === 'disable' || plan.action === 'uninstall') {
-        await emit('waiting-idle');
-        const applied = await withActivation(plan.installationId, async () => {
+        const publishRemoval = async () => {
           const current = plan.action === 'disable' && prior
             ? { ...appliedPlan, planId: plan.planId, disabled: true }
             : { planId: plan.planId, removed: true, disabled: plan.action === 'disable' };
           await writeJson(currentFile(plan.installationId), current);
-        });
-        if (!applied) return receipt('waiting-idle');
+        };
+        if (withActivation) {
+          await emit('waiting-idle');
+          const applied = await withActivation(plan.installationId, publishRemoval);
+          if (!applied) return receipt('waiting-idle');
+        } else {
+          // Host 侧停用/卸载只原子发布本地安装状态：不设离线、不全局等待、不删在用旧目录。
+          await publishRemoval();
+        }
         if (plan.action === 'uninstall') actual = null;
         return await emit(plan.action === 'uninstall' ? 'removed' : 'applied');
       }
@@ -251,20 +271,20 @@ export function openManagedInstaller({ dataRoot, npmPath, fetchArtifact, report,
           manifest: plan.manifest ?? null, digest: normalizeDigest(plan.digest) ?? staged.state.digest ?? null,
           artifactRef: plan.artifactRef ?? staged.state.artifactRef ?? null,
         });
-        if (plan.kind !== 'plugin') await pruneOldVersions(plan.installationId, path.basename(staged.dir));
+        // 仅 Center 自托管 MCP（独占 withActivation 内）在发布时清理旧目录；
+        // Host 侧优先文件安全：旧目录可能仍被在途会话或 pin 恢复引用，发布时不删旧目录（暂留旧包会增加磁盘占用）。
+        if (withActivation && plan.kind !== 'plugin') await pruneOldVersions(plan.installationId, path.basename(staged.dir));
       };
-      if (plan.kind === 'plugin') {
-        // 原生插件版本目录不可变：直接发布可用性指针，不全局静默；
-        // 运行中实例继续持有旧根目录，回合准入在安全边界内再切换。
-        await emit('activating');
-        await publish();
-      } else {
+      if (withActivation && plan.kind !== 'plugin') {
         await emit('waiting-idle');
         const applied = await withActivation(plan.installationId, async () => {
           await emit('activating');
           await publish();
         });
         if (!applied) return receipt('waiting-idle');
+      } else {
+        await emit('activating');
+        await publish();
       }
       actual = plan.targetVersion;
       return await emit('applied');

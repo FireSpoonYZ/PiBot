@@ -448,7 +448,7 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
     nudge();
   }
 
-  async function computeRecall(contextRow, capture, api, callContext) {
+  async function computeRecall(contextRow, capture, api, callContext, onTurnNotice = null) {
     if (!canAutoRecallFor(capture.identity.botId)) return null;
     const banks = [{ bankId: contextRow.bankId, target: contextRow.target }];
     if (config.sharedMemory) {
@@ -460,6 +460,9 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
     const cacheKey = `${api.taskId}:${capture.queryKey}:${banks.map((b) => b.bankId).join(',')}:${epoch}`;
     const cached = store.getContext(contextRow.key)?.cache;
     if (cached && cached.key === cacheKey && typeof cached.at === 'number' && Date.now() - cached.at < RECALL_CACHE_TTL_MS) {
+      if (cached.outcome === 'unavailable') {
+        onTurnNotice?.({ code: 'MEMORY_RECALL_UNAVAILABLE', impact: 'recall_only' });
+      }
       return cached.message ? { message: cached.message, cacheKey, at: cached.at, contextKey: contextRow.key } : null;
     }
 
@@ -483,6 +486,7 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
     const at = Date.now();
     if (failure) {
       saveRecall(contextRow.key, { key: cacheKey, at, message: null, outcome: 'unavailable', errorCode: failure });
+      onTurnNotice?.({ code: 'MEMORY_RECALL_UNAVAILABLE', impact: 'recall_only' });
       return null;
     }
     if (!canAutoRecallFor(capture.identity.botId)) return null;
@@ -588,11 +592,11 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
    * 仅无状态轮次的临时 recall 注入：查询 Hindsight recall 与 mental models，
    * 在上下文预算内附加 ephemeral hindsightRecall 消息；autoRecall=false 时绝不触发网络查询或注入。
    */
-  async function injectEphemeralRecall(harness, request, { capture, contextRow }, api, callContext) {
+  async function injectEphemeralRecall(harness, request, { capture, contextRow }, api, callContext, onTurnNotice = null) {
     if (!canAutoRecallFor(capture.identity.botId)) return undefined;
     if (typeof capture.query !== 'string' || capture.query.length === 0) return undefined;
 
-    const recall = await computeRecall(contextRow, capture, api, callContext);
+    const recall = await computeRecall(contextRow, capture, api, callContext, onTurnNotice);
     assertOpen();
     callContext.abortSignal?.throwIfAborted();
     if (!canAutoRecallFor(capture.identity.botId)) return undefined;
@@ -614,20 +618,32 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
     return { messages: [...request.messages, { ...message, hindsightRecall: true }] };
   }
 
-  function beforeRequest(request, api, callContext) {
-    if (!config) return undefined;
+  function beforeRequest(request, api, callContext, options = null) {
+    if (!config) {
+      options?.markSkipped?.();
+      return undefined;
+    }
     // 准入跟踪：quiesce/fatal 期间拒绝放行 provider；已接纳的 hook 在返回前复查。
     return run(async () => {
-      if (!config) return undefined;
+      if (!config) {
+        options?.markSkipped?.();
+        return undefined;
+      }
       const harness = getHarness();
-      if (!harness) return undefined;
+      if (!harness) {
+        options?.markSkipped?.();
+        return undefined;
+      }
 
       const tracked = await trackRequestForRetain(api, callContext);
-      if (!tracked) return undefined;
+      if (!tracked) {
+        options?.markSkipped?.();
+        return undefined;
+      }
 
       // Retain source tracking above applies to all writable Bots; ephemeral autoRecall is stateless-only.
       if (!canAutoRecallFor(tracked.capture.identity.botId)) return undefined;
-      return injectEphemeralRecall(harness, request, tracked, api, callContext);
+      return injectEphemeralRecall(harness, request, tracked, api, callContext, options?.onTurnNotice ?? null);
     });
   }
 
@@ -724,5 +740,7 @@ export function createRuntimeHindsight({ host, getHarness, getWorkContexts, getW
     resume,
     quiesce,
     close,
+    isClosed: () => closing,
+    getFatalError: () => fatalError,
   };
 }

@@ -102,9 +102,13 @@ export function createBotManagementTools({ collaboration, memoRequestId, dataPri
       name: 'manage_bot_learning',
       deferred: true,
       description:
-        "Manage the target Bot's learning service. Actions: status (config, counters and " +
-        'active/last job), configure (settings plus expectedRevision CAS), learn/review/curate ' +
-        '(start a Host-driven background job and return its job receipt — the job is not finished ' +
+        "Manage the target Bot's learning service (never mutates Center global learning policy; use " +
+        'capability_learning_policy_get/capability_learning_policy_set for the global default). ' +
+        'Actions: status (effective/override/global auto-learning policy, settings, counters and ' +
+        'active/last job), configure (per-Bot settings plus expectedRevision CAS; config.review.enabled ' +
+        'accepts true/false/null to force on, force off, or follow Center global policy for automatic ' +
+        'memory review, skill extraction, and curator together), learn/review/curate ' +
+        '(start a Host-driven manual background job and return its job receipt — the job is not finished ' +
         'when the call returns; poll status for the outcome), cancel (jobId or the active job). ' +
         'learn/review/curate only work where the target Bot runs. learn accepts explicit sources ' +
         '(local paths or http(s) URLs); material tools never run in review/curate. Auxiliary model refs must already be usable on that Host.',
@@ -119,14 +123,14 @@ export function createBotManagementTools({ collaboration, memoRequestId, dataPri
         config: {
           type: 'object',
           additionalProperties: false,
-          description: 'Learning settings with CAS, including automatic review, review intervals, curator cadence, budget, reviewModelRef, and curatorModelRef. Null model refs follow the Bot model. Explicit refs must be configured and usable on this Host.',
+          description: 'Per-Bot learning settings with CAS, including auto-learning override (review.enabled: true/false/null for automatic review, skill extraction, and curator together), review intervals, curator cadence, budget, reviewModelRef, and curatorModelRef. Null model refs follow the Bot model. Explicit refs must be configured and usable on this Host.',
           properties: {
             reviewModelRef: { type: ['string', 'null'] },
             curatorModelRef: { type: ['string', 'null'] },
             review: {
               type: 'object', additionalProperties: false,
               properties: {
-                enabled: { type: 'boolean', description: 'Whether this Bot runs automatic idle reviews for memory and skills.' },
+                enabled: { type: ['boolean', 'null'], description: 'Per-Bot automatic learning override (controls automatic memory review, skill extraction, and curator together): true = force on, false = force off, null = follow Center global policy.' },
                 memoryEvery: { type: 'integer', minimum: 1, maximum: 10_000 },
                 skillEvery: { type: 'integer', minimum: 1, maximum: 10_000 },
               },

@@ -84,6 +84,10 @@ function boolIn(value, name) {
   if (typeof value !== 'boolean') throw error('VALIDATION_FAILED', 'Invalid ' + name);
   return value;
 }
+function nullableBoolIn(value, name) {
+  if (value !== null && typeof value !== 'boolean') throw error('VALIDATION_FAILED', 'Invalid ' + name);
+  return value;
+}
 // Deterministic serialization for request fingerprints: same submission content always hashes
       // identically regardless of caller-side key order.
 function stableJson(value) {
@@ -112,7 +116,8 @@ function stripTopCredentials(value) {
 function defaultSettings() {
   return {
     reviewModelRef: null, curatorModelRef: null,
-    review: { enabled: true, memoryEvery: DEFAULT_MEMORY_EVERY, skillEvery: DEFAULT_SKILL_EVERY },
+    // review.enabled stores the per-Bot auto-learning override: null follows Center global policy (default off).
+    review: { enabled: null, memoryEvery: DEFAULT_MEMORY_EVERY, skillEvery: DEFAULT_SKILL_EVERY },
     curator: {
       intervalHours: DEFAULT_CURATOR_INTERVAL_HOURS, minIdleHours: DEFAULT_CURATOR_MIN_IDLE_HOURS,
       staleAfterDays: DEFAULT_STALE_AFTER_DAYS, archiveAfterDays: DEFAULT_ARCHIVE_AFTER_DAYS,
@@ -144,7 +149,8 @@ function validateSettingsPatch(current, patch) {
     const section = object(patch.review) ? patch.review : { invalid: true };
     for (const [key, value] of Object.entries(section)) {
       if (!['enabled', 'memoryEvery', 'skillEvery'].includes(key)) throw error('VALIDATION_FAILED', 'Unknown review setting ' + key);
-      next.review[key] = key === 'enabled' ? boolIn(value, 'review.enabled') : intIn(value, 1, 10_000, 'review.' + key);
+      if (value === undefined) continue;
+      next.review[key] = key === 'enabled' ? nullableBoolIn(value, 'review.enabled') : intIn(value, 1, 10_000, 'review.' + key);
     }
   }
   if (patch.curator !== undefined) {
@@ -201,6 +207,13 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
   const db = new DatabaseSync(join(dataRoot, 'learning.sqlite'));
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(
+    'CREATE TABLE IF NOT EXISTS learning_policy (' +
+    '  id INTEGER PRIMARY KEY CHECK (id = 1),' +
+    '  enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),' +
+    '  revision INTEGER NOT NULL DEFAULT 0,' +
+    '  enabled_epoch INTEGER NOT NULL DEFAULT 0,' +
+    '  next_epoch INTEGER NOT NULL DEFAULT 0,' +
+    '  updated_at TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS learning_settings (' +
     '  device_id TEXT NOT NULL, bot_id TEXT NOT NULL, json TEXT NOT NULL, revision INTEGER NOT NULL,' +
     '  PRIMARY KEY(device_id, bot_id));' +
@@ -238,6 +251,49 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
     }
   }
 
+  // One-time atomic migration v0 -> v1: initialize global policy to OFF and convert legacy
+  // default-filled enabled=true / review.enabled=true (or omitted) to null (inherit global),
+  // while preserving explicit review.enabled=false or legacy top-level enabled=false (when
+  // review.enabled was absent) along with all advanced parameters and revisions.
+  transaction(() => {
+    const nowIso = new Date().toISOString();
+    const version = db.prepare('PRAGMA user_version').get().user_version;
+    if (version < 1) {
+      if (!db.prepare('SELECT id FROM learning_policy WHERE id = 1').get()) {
+        db.prepare('INSERT INTO learning_policy (id, enabled, revision, enabled_epoch, next_epoch, updated_at) VALUES (1, 0, 0, 0, 0, ?)')
+          .run(nowIso);
+      }
+      const updateSetting = db.prepare('UPDATE learning_settings SET json = ? WHERE device_id = ? AND bot_id = ?');
+      for (const row of db.prepare('SELECT device_id, bot_id, json FROM learning_settings').all()) {
+        let stored;
+        try { stored = JSON.parse(row.json); } catch { continue; }
+        if (!object(stored)) continue;
+        const review = object(stored.review) ? { ...stored.review } : {};
+        const explicitlyDisabled =
+          review.enabled === false ||
+          (review.enabled === undefined && stored.enabled === false);
+        const nextEnabled = explicitlyDisabled ? false : null;
+        if (review.enabled === nextEnabled && stored.enabled === undefined && stored.enabledEpoch === undefined) continue;
+        review.enabled = nextEnabled;
+        const nextStored = { ...stored, review };
+        delete nextStored.enabled;
+        delete nextStored.enabledEpoch;
+        updateSetting.run(json(nextStored), row.device_id, row.bot_id);
+      }
+      db.exec('PRAGMA user_version = 1');
+    } else if (!db.prepare('SELECT id FROM learning_policy WHERE id = 1').get()) {
+      db.prepare('INSERT INTO learning_policy (id, enabled, revision, enabled_epoch, next_epoch, updated_at) VALUES (1, 0, 0, 0, 0, ?)')
+        .run(nowIso);
+    }
+  });
+
+  const policyStmt = {
+    get: db.prepare('SELECT enabled, revision, enabled_epoch, next_epoch, updated_at FROM learning_policy WHERE id = 1'),
+    put: db.prepare('UPDATE learning_policy SET enabled = ?, revision = ?, enabled_epoch = ?, next_epoch = ?, updated_at = ? WHERE id = 1'),
+    bumpNextEpoch: db.prepare('UPDATE learning_policy SET next_epoch = ? WHERE id = 1'),
+    allSettings: db.prepare('SELECT device_id, bot_id, json, revision FROM learning_settings'),
+    allCounters: db.prepare('SELECT device_id, bot_id, json FROM learning_counters'),
+  };
   const settingsStmt = {
     get: db.prepare('SELECT json, revision FROM learning_settings WHERE device_id = ? AND bot_id = ?'),
     put: db.prepare('INSERT INTO learning_settings VALUES (?, ?, ?, ?) ON CONFLICT(device_id, bot_id) DO UPDATE SET json = excluded.json, revision = excluded.revision'),
@@ -268,9 +324,19 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
     complete: db.prepare("UPDATE learning_tool_calls SET status = 'answered', response = ? WHERE job_id = ? AND call_id = ?"),
   };
 
-  function getSettings(deviceId, botId) {
+  function getGlobalPolicyRow() {
+    const row = policyStmt.get.get();
+    return {
+      enabled: row?.enabled === 1,
+      revision: row?.revision ?? 0,
+      enabledEpoch: row?.enabled_epoch ?? 0,
+      nextEpoch: row?.next_epoch ?? 0,
+      updatedAt: row?.updated_at ?? null,
+    };
+  }
+  function getStoredSettings(deviceId, botId) {
     const row = settingsStmt.get.get(deviceId, botId);
-    if (!row) return { settings: defaultSettings(), revision: 0 };
+    if (!row) return { settings: defaultSettings(), revision: 0, botEpoch: 0 };
     const stored = JSON.parse(row.json);
     // Copy only current settings from older rows. A legacy zero used to disable
     // a review scope; use its normal interval when reading those rows.
@@ -280,10 +346,52 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
         settings[section][key] = stored[section]?.[key] ?? settings[section][key];
       }
     }
+    settings.review.enabled = typeof stored.review?.enabled === 'boolean' ? stored.review.enabled : null;
     if (settings.review.memoryEvery === 0) settings.review.memoryEvery = DEFAULT_MEMORY_EVERY;
     if (settings.review.skillEvery === 0) settings.review.skillEvery = DEFAULT_SKILL_EVERY;
     for (const key of ['reviewModelRef', 'curatorModelRef']) settings[key] = stored[key] ?? null;
-    return { settings, revision: row.revision };
+    const botEpoch = Number.isSafeInteger(stored.enabledEpoch) && stored.enabledEpoch > 0 ? stored.enabledEpoch : 0;
+    return { settings, revision: row.revision, botEpoch };
+  }
+  function resolveBotPolicy(globalRow, overrideEnabled, botEpoch) {
+    const effectiveEnabled = overrideEnabled !== null ? overrideEnabled : globalRow.enabled;
+    let enabledEpoch = null;
+    if (effectiveEnabled) {
+      enabledEpoch = botEpoch > 0
+        ? botEpoch
+        : (overrideEnabled === true ? 1 : (globalRow.enabledEpoch || 1));
+    }
+    return {
+      globalEnabled: globalRow.enabled,
+      globalRevision: globalRow.revision,
+      overrideEnabled,
+      effectiveEnabled,
+      enabledEpoch,
+    };
+  }
+  function getBotPolicy(deviceId, botId) {
+    const { settings, botEpoch } = getStoredSettings(deviceId, botId);
+    return resolveBotPolicy(getGlobalPolicyRow(), settings.review.enabled, botEpoch);
+  }
+  function formatPublicSettings(settings, revision, effectiveEnabled) {
+    // Older Hosts/UIs check settings.review.enabled === false (and curator.enabled/paused)
+    // to stop scheduling automatic jobs when effective auto-learning is disabled.
+    return {
+      ...settings,
+      revision,
+      enabled: effectiveEnabled,
+      review: { ...settings.review, enabled: effectiveEnabled },
+      curator: { ...settings.curator, enabled: effectiveEnabled, paused: !effectiveEnabled },
+    };
+  }
+  function buildPolicyView() {
+    const globalRow = getGlobalPolicyRow();
+    return {
+      enabled: globalRow.enabled,
+      revision: globalRow.revision,
+      enabledEpoch: globalRow.enabledEpoch,
+      updatedAt: globalRow.updatedAt,
+    };
   }
   function getCounters(deviceId, botId) {
     const row = countersStmt.get.get(deviceId, botId);
@@ -317,7 +425,12 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
       job.error = { code: 'INTERRUPTED', message: 'Center restarted before the job finished' };
       saveJob(job);
       const counters = getCounters(job.deviceId, job.botId);
-      if (job.automatic && job.mode === 'review' && !job.mutated && job.consumedCounters) {
+      const currentPolicy = getBotPolicy(job.deviceId, job.botId);
+      if (
+        job.automatic && job.mode === 'review' && !job.mutated && job.consumedCounters &&
+        currentPolicy.effectiveEnabled &&
+        (job.policyEpoch == null || job.policyEpoch === currentPolicy.enabledEpoch)
+      ) {
         counters.turnsSinceMemoryReview += job.consumedCounters.turns ?? 0;
         counters.itersSinceSkillReview += job.consumedCounters.iterations ?? 0;
       }
@@ -553,7 +666,15 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
       transaction(() => {
         saveJob(job);
         const counters = getCounters(job.deviceId, job.botId);
-        if (job.automatic && job.mode === 'review' && (status === 'cancelled' || status === 'interrupted') && !runtime.mutated && job.consumedCounters) {
+        const currentPolicy = getBotPolicy(job.deviceId, job.botId);
+        if (
+          job.automatic && job.mode === 'review' &&
+          (status === 'cancelled' || status === 'interrupted') &&
+          !runtime.mutated && job.consumedCounters &&
+          runtime.abortReason !== 'policy-disabled' &&
+          currentPolicy.effectiveEnabled &&
+          (job.policyEpoch == null || job.policyEpoch === currentPolicy.enabledEpoch)
+        ) {
           counters.turnsSinceMemoryReview += job.consumedCounters.turns ?? 0;
           counters.itersSinceSkillReview += job.consumedCounters.iterations ?? 0;
         }
@@ -594,7 +715,7 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
       saveJob(job);
     });
     notifyJob(runtime);
-    const settings = getSettings(job.deviceId, job.botId).settings;
+    const settings = getStoredSettings(job.deviceId, job.botId).settings;
     const config = {
       // Center-side driver fields (not upstream): admission metadata, fired scopes, tool surface,
       // and the resolved finite budgets — the Host enforces maxIterations/maxInputTokens/maxDurationMs.
@@ -622,12 +743,14 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
         { mode: job.mode, snapshot: job.snapshot, focus: job.focus ?? null, config, stateDir: runtime.stateDir },
         { onCall: (method, params) => onCall(runtime, method, params), signal: runtime.abort.signal },
       );
+      if (runtime.abortReason === 'policy-disabled') return finishJob(runtime, 'cancelled', { error: { code: 'CANCELLED', message: 'Automatic learning was disabled' } });
       if (runtime.abortReason === 'cancel') return finishJob(runtime, 'cancelled', { error: { code: 'CANCELLED', message: 'Job cancelled' } });
       if (runtime.abortReason === 'interrupt') return finishJob(runtime, 'interrupted', { error: { code: 'INTERRUPTED', message: 'Center stopped the job' } });
       if (runtime.abortReason === 'timeout') return finishJob(runtime, 'failed', { error: { code: 'TIMEOUT', message: 'Job exceeded its time budget' } });
       if (outcome?.error) return finishJob(runtime, 'failed', outcome);
       return finishJob(runtime, 'completed', outcome ?? {});
     } catch (err) {
+      if (runtime.abortReason === 'policy-disabled') return finishJob(runtime, 'cancelled', { error: { code: 'CANCELLED', message: 'Automatic learning was disabled' } });
       if (runtime.abortReason === 'cancel') return finishJob(runtime, 'cancelled', { error: { code: 'CANCELLED', message: 'Job cancelled' } });
       if (runtime.abortReason === 'interrupt') return finishJob(runtime, 'interrupted', { error: { code: 'INTERRUPTED', message: 'Center stopped the job' } });
       if (runtime.abortReason === 'timeout') return finishJob(runtime, 'failed', { error: { code: 'TIMEOUT', message: 'Job exceeded its time budget' } });
@@ -654,7 +777,8 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
   }
 
   function status(identity) {
-    const { settings, revision } = getSettings(identity.deviceId, identity.botId);
+    const { settings, revision, botEpoch } = getStoredSettings(identity.deviceId, identity.botId);
+    const policy = resolveBotPolicy(getGlobalPolicyRow(), settings.review.enabled, botEpoch);
     const counters = getCounters(identity.deviceId, identity.botId);
     const runtime = runtimes.get(activeByBot.get(botKey(identity.deviceId, identity.botId)));
     const lastJob = counters.lastJobId ? getJob(counters.lastJobId) : null;
@@ -663,15 +787,111 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
       : null;
     return {
       deviceId: identity.deviceId, botId: identity.botId,
-      // Older Hosts use these read-only flags to decide whether to schedule curator jobs.
-      settings: {
-        ...settings, revision, enabled: true,
-        curator: { ...settings.curator, enabled: true, paused: false },
-      },
+      policy,
+      settings: formatPublicSettings(settings, revision, policy.effectiveEnabled),
       counters,
       activeJob: runtime ? pickJob(runtime.job) : null,
       lastJob: lastJob ? pickJob(lastJob) : null,
       nextCuratorEligibleAt,
+    };
+  }
+
+  function getPolicy() {
+    return buildPolicyView();
+  }
+
+  function putPolicy(input) {
+    if (!object(input)) throw error('VALIDATION_FAILED', 'Invalid learning policy input');
+    for (const key of Object.keys(input)) {
+      if (key !== 'expectedRevision' && key !== 'enabled') {
+        throw error('VALIDATION_FAILED', 'Unknown learning policy field ' + key);
+      }
+    }
+    const expectedRevision = intIn(input.expectedRevision, 0, Number.MAX_SAFE_INTEGER, 'expectedRevision');
+    const enabled = boolIn(input.enabled, 'enabled');
+    const cancelJobIds = [];
+    const view = transaction(() => {
+      const current = getGlobalPolicyRow();
+      if (expectedRevision !== current.revision) throw error('REVISION_CONFLICT', 'Revision does not match');
+      const nextRevision = current.revision + 1;
+      const nowIso = new Date().toISOString();
+      let nextEnabledEpoch = current.enabledEpoch;
+      let nextEpoch = current.nextEpoch;
+      const enabling = !current.enabled && enabled;
+      const disabling = current.enabled && !enabled;
+      if (enabling) {
+        nextEpoch += 1;
+        nextEnabledEpoch = nextEpoch;
+      }
+      policyStmt.put.run(enabled ? 1 : 0, nextRevision, nextEnabledEpoch, nextEpoch, nowIso);
+      if (enabling || disabling) {
+        const explicitOverrides = new Set();
+        const updateSetting = db.prepare('UPDATE learning_settings SET json = ? WHERE device_id = ? AND bot_id = ?');
+        for (const row of policyStmt.allSettings.all()) {
+          let stored;
+          try { stored = JSON.parse(row.json); } catch { continue; }
+          if (!object(stored)) continue;
+          const ov = typeof stored.review?.enabled === 'boolean' ? stored.review.enabled : null;
+          if (ov !== null) {
+            explicitOverrides.add(botKey(row.device_id, row.bot_id));
+            continue;
+          }
+          if (stored.enabledEpoch) {
+            const nextStored = { ...stored };
+            delete nextStored.enabledEpoch;
+            updateSetting.run(json(nextStored), row.device_id, row.bot_id);
+          }
+        }
+        // Reset pending review counters for inheriting Bots so disabled-period or pre-toggle
+        // residue never carries across a global switch boundary.
+        for (const row of policyStmt.allCounters.all()) {
+          if (explicitOverrides.has(botKey(row.device_id, row.bot_id))) continue;
+          let counters;
+          try { counters = JSON.parse(row.json); } catch { continue; }
+          if (!object(counters)) continue;
+          if ((counters.turnsSinceMemoryReview ?? 0) !== 0 || (counters.itersSinceSkillReview ?? 0) !== 0) {
+            counters.turnsSinceMemoryReview = 0;
+            counters.itersSinceSkillReview = 0;
+            saveCounters(row.device_id, row.bot_id, counters);
+          }
+        }
+        if (disabling) {
+          for (const runtime of runtimes.values()) {
+            if (!runtime.job.automatic || runtime.abort.signal.aborted) continue;
+            if (!explicitOverrides.has(botKey(runtime.job.deviceId, runtime.job.botId))) {
+              cancelJobIds.push(runtime.job.jobId);
+            }
+          }
+        }
+      }
+      return buildPolicyView();
+    });
+    for (const jobId of cancelJobIds) {
+      const runtime = runtimes.get(jobId);
+      if (runtime && !runtime.finished && !runtime.abort.signal.aborted) {
+        cancelJob(runtime, 'policy-disabled');
+      }
+    }
+    return view;
+  }
+
+  function getDeviceLearningPolicy(deviceId) {
+    assertId(deviceId, 'deviceId');
+    const globalRow = getGlobalPolicyRow();
+    const deviceBots = store.listDeviceBots(deviceId) ?? [];
+    const bots = {};
+    for (const bot of deviceBots) {
+      const { settings, botEpoch } = getStoredSettings(deviceId, bot.botId);
+      const resolved = resolveBotPolicy(globalRow, settings.review.enabled, botEpoch);
+      bots[bot.botId] = {
+        effectiveEnabled: resolved.effectiveEnabled,
+        enabledEpoch: resolved.enabledEpoch,
+      };
+    }
+    return {
+      enabled: globalRow.enabled,
+      enabledEpoch: globalRow.enabledEpoch,
+      bots,
     };
   }
 
@@ -697,23 +917,62 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
 
   function configure(identity, input) {
     const { deviceId, botId } = identity;
-    const current = getSettings(deviceId, botId);
+    const current = getStoredSettings(deviceId, botId);
     if (input.expectedRevision !== current.revision) throw error('REVISION_CONFLICT', 'Revision does not match');
     if (input.config !== undefined && !object(input.config)) throw error('VALIDATION_FAILED', 'Invalid config');
     const merged = validateSettingsPatch(current.settings, input.config ?? {});
     for (const key of ['reviewModelRef', 'curatorModelRef']) {
       if (input.config?.[key] !== undefined) auxiliaryModel(merged[key], deviceId);
     }
-    transaction(() => {
-      settingsStmt.put.run(deviceId, botId, json(merged), current.revision + 1);
+    let shouldCancelAuto = false;
+    const result = transaction(() => {
+      const fresh = getStoredSettings(deviceId, botId);
+      if (input.expectedRevision !== fresh.revision) throw error('REVISION_CONFLICT', 'Revision does not match');
+      const freshMerged = validateSettingsPatch(fresh.settings, input.config ?? {});
+      const globalRow = getGlobalPolicyRow();
+      const before = resolveBotPolicy(globalRow, fresh.settings.review.enabled, fresh.botEpoch);
+      const nextOverride = freshMerged.review.enabled;
+      const afterEffective = nextOverride !== null ? nextOverride : globalRow.enabled;
+      let nextBotEpoch = 0;
+      if (!before.effectiveEnabled && afterEffective) {
+        nextBotEpoch = globalRow.nextEpoch + 1;
+        policyStmt.bumpNextEpoch.run(nextBotEpoch);
+      } else if (before.effectiveEnabled && afterEffective) {
+        // Keep per-Bot epoch when overriding ON or switching continuously to inherit
+        // (e.g. true -> null while global is ON) so the Host never re-anchors and drops
+        // in-flight messages; avoid storing a redundant epoch when already inheriting global.
+        nextBotEpoch = nextOverride === null && before.enabledEpoch === globalRow.enabledEpoch
+          ? 0
+          : before.enabledEpoch;
+      }
+      const toStore = nextBotEpoch > 0 ? { ...freshMerged, enabledEpoch: nextBotEpoch } : freshMerged;
+      const nextRevision = fresh.revision + 1;
+      settingsStmt.put.run(deviceId, botId, json(toStore), nextRevision);
+      if (before.effectiveEnabled !== afterEffective) {
+        const counters = getCounters(deviceId, botId);
+        if (counters.turnsSinceMemoryReview !== 0 || counters.itersSinceSkillReview !== 0) {
+          counters.turnsSinceMemoryReview = 0;
+          counters.itersSinceSkillReview = 0;
+          saveCounters(deviceId, botId, counters);
+        }
+      }
+      shouldCancelAuto = before.effectiveEnabled && !afterEffective;
+      const afterGlobalRow = !before.effectiveEnabled && afterEffective
+        ? { ...globalRow, nextEpoch: nextBotEpoch }
+        : globalRow;
+      const policy = resolveBotPolicy(afterGlobalRow, nextOverride, nextBotEpoch);
+      return {
+        settings: formatPublicSettings(freshMerged, nextRevision, policy.effectiveEnabled),
+        policy,
+      };
     });
-    if (current.settings.review.enabled && !merged.review.enabled) {
+    if (shouldCancelAuto) {
       const runtime = runtimes.get(activeByBot.get(botKey(deviceId, botId)));
-      if (runtime?.job.automatic && runtime.job.mode === 'review' && !runtime.abort.signal.aborted) {
-        cancelJob(runtime, 'cancel');
+      if (runtime?.job.automatic && !runtime.abort.signal.aborted) {
+        cancelJob(runtime, 'policy-disabled');
       }
     }
-    return { settings: { ...merged, revision: current.revision + 1 } };
+    return result;
   }
 
   async function start(identity, input) {
@@ -722,6 +981,7 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
     if (!MODES.has(mode)) throw error('INVALID_ARGUMENT', 'Invalid learning mode');
     const automatic = input.automatic === true;
     if (automatic && mode === 'learn') throw error('INVALID_ARGUMENT', 'Learning runs are explicit only');
+    const policyEpoch = input.policyEpoch === undefined ? undefined : intIn(input.policyEpoch, 1, Number.MAX_SAFE_INTEGER, 'policyEpoch');
     const snapshot = sanitizeSnapshot(input.snapshot, mode);
     const sources = input.sources ?? [];
     if (!Array.isArray(sources) || sources.length > 16 || sources.some((source) => typeof source !== 'string' || !source.trim() || source.length > 4096)) throw error('INVALID_ARGUMENT', 'Invalid sources');
@@ -740,6 +1000,7 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
     const fingerprint = createHash('sha256').update(stableJson({
       mode, automatic, focus, snapshot, iterations, sources,
       ...(input.turns !== undefined ? { turns } : {}),
+      ...(policyEpoch !== undefined ? { policyEpoch } : {}),
     })).digest('hex');
 
     const admission = transaction(() => {
@@ -749,35 +1010,76 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
         if (existing.fingerprint !== fingerprint) throw error('REQUEST_CONFLICT', 'Learning request conflicts');
         return { replay: existing };
       }
-      const { settings } = getSettings(deviceId, botId);
-      if (automatic && mode === 'review' && !settings.review.enabled) {
+      const { settings, botEpoch } = getStoredSettings(deviceId, botId);
+      const policy = resolveBotPolicy(getGlobalPolicyRow(), settings.review.enabled, botEpoch);
+      if (automatic && !policy.effectiveEnabled) {
         const decision = { status: 'deferred', jobId: null, mode, automatic, reason: 'disabled' };
+        recordSubmission(deviceId, botId, input.requestId, fingerprint, decision);
+        return { replay: decision };
+      }
+      // Automatic review requires a valid policyEpoch + session span boundary so older Hosts
+      // cannot upload unanchored disabled-period history after re-enable. Manual runs are unaffected.
+      if (automatic && mode === 'review' && (
+        policyEpoch === undefined || !snapshot.span || typeof snapshot.sessionId !== 'string' || !snapshot.sessionId.trim()
+      )) {
+        const decision = { status: 'deferred', jobId: null, mode, automatic, reason: 'policy-boundary-required' };
+        recordSubmission(deviceId, botId, input.requestId, fingerprint, decision);
+        return { replay: decision };
+      }
+      if (automatic && policyEpoch !== undefined && policyEpoch !== policy.enabledEpoch) {
+        const decision = { status: 'deferred', jobId: null, mode, automatic, reason: 'policy-changed' };
         recordSubmission(deviceId, botId, input.requestId, fingerprint, decision);
         return { replay: decision };
       }
       const model = auxiliaryModel(mode === 'review' ? settings.reviewModelRef : mode === 'curate' ? settings.curatorModelRef : null, deviceId);
       const counters = getCounters(deviceId, botId);
       if (automatic && mode === 'review' && snapshot.span && snapshot.sessionId) {
+        const currentEpoch = policy.enabledEpoch;
         const previous = counters.reviewCursor;
-        const cursor = previous?.sessionId === snapshot.sessionId ? previous.throughEntryId : 0;
-        const hasPendingRestoredTrigger =
-          (snapshot.memoryEnabled === true && counters.turnsSinceMemoryReview >= settings.review.memoryEvery) ||
-          counters.itersSinceSkillReview >= settings.review.skillEvery;
-        const isPreemptedRetry =
-          snapshot.span.throughEntryId === cursor &&
-          snapshot.span.afterEntryId === cursor &&
-          turns === 0 &&
-          iterations === 0 &&
-          hasPendingRestoredTrigger;
-        if (!isPreemptedRetry) {
-          if (snapshot.span.throughEntryId <= cursor) {
+        const sameSession = previous?.sessionId === snapshot.sessionId;
+        const sameEpoch = sameSession && previous.epoch === currentEpoch;
+        if (sameEpoch) {
+          const cursor = previous.throughEntryId;
+          const hasPendingRestoredTrigger =
+            (snapshot.memoryEnabled === true && counters.turnsSinceMemoryReview >= settings.review.memoryEvery) ||
+            counters.itersSinceSkillReview >= settings.review.skillEvery;
+          const isPreemptedRetry =
+            snapshot.span.throughEntryId === cursor &&
+            snapshot.span.afterEntryId === cursor &&
+            turns === 0 &&
+            iterations === 0 &&
+            hasPendingRestoredTrigger;
+          if (!isPreemptedRetry) {
+            if (snapshot.span.throughEntryId <= cursor) {
+              const decision = { status: 'deferred', jobId: null, mode, automatic, reason: 'already-reported' };
+              recordSubmission(deviceId, botId, input.requestId, fingerprint, decision);
+              return { replay: decision };
+            }
+            if (snapshot.span.afterEntryId !== cursor) throw error('REVISION_CONFLICT', 'Learning snapshot cursor changed');
+            counters.reviewCursor = { sessionId: snapshot.sessionId, throughEntryId: snapshot.span.throughEntryId, epoch: currentEpoch };
+          }
+        } else {
+          // First automatic review report for this (sessionId, enabledEpoch): clear any counters
+          // from an earlier epoch and accept the Host's re-enable floor anchor.
+          if (previous && previous.epoch !== currentEpoch) {
+            counters.turnsSinceMemoryReview = 0;
+            counters.itersSinceSkillReview = 0;
+          }
+          const priorCursor = sameSession ? previous.throughEntryId : 0;
+          if (sameSession && snapshot.span.throughEntryId <= priorCursor) {
             const decision = { status: 'deferred', jobId: null, mode, automatic, reason: 'already-reported' };
             recordSubmission(deviceId, botId, input.requestId, fingerprint, decision);
             return { replay: decision };
           }
-          if (snapshot.span.afterEntryId !== cursor) throw error('REVISION_CONFLICT', 'Learning snapshot cursor changed');
-          counters.reviewCursor = { sessionId: snapshot.sessionId, throughEntryId: snapshot.span.throughEntryId };
-          saveCounters(deviceId, botId, counters);
+          if (sameSession && snapshot.span.afterEntryId < priorCursor) {
+            throw error('REVISION_CONFLICT', 'Learning snapshot cursor changed');
+          }
+          if (snapshot.span.throughEntryId <= snapshot.span.afterEntryId) {
+            const decision = { status: 'deferred', jobId: null, mode, automatic, reason: 'already-reported' };
+            recordSubmission(deviceId, botId, input.requestId, fingerprint, decision);
+            return { replay: decision };
+          }
+          counters.reviewCursor = { sessionId: snapshot.sessionId, throughEntryId: snapshot.span.throughEntryId, epoch: currentEpoch };
         }
       }
       let reviewMemory = null;
@@ -827,6 +1129,7 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
       const job = {
         jobId: 'job-' + randomUUID(), deviceId, botId, requestId: input.requestId,
         mode, automatic, focus, snapshot, sources,
+        ...(automatic ? { policyEpoch: policy.enabledEpoch } : {}),
         ...(mode === 'review' ? { reviewMemory: automatic ? reviewMemory : snapshot.memoryEnabled === true, reviewSkills: automatic ? reviewSkills : true } : {}),
         ...(consumedCounters ? { consumedCounters } : {}),
         status: 'queued', createdAt: new Date(now).toISOString(),
@@ -904,8 +1207,15 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
       };
       if (clean.span.throughEntryId < clean.span.afterEntryId) throw error('INVALID_ARGUMENT', 'Invalid snapshot span');
     }
-    if (!Array.isArray(clean.messages)) clean.messages = [];
-    if (clean.messages.some((message) => !object(message))) throw error('INVALID_ARGUMENT', 'Invalid snapshot messages');
+    if (mode === 'curate') {
+      // Curator never reads chat transcripts; drop messages/systemPrompt even from older Hosts.
+      clean.messages = [];
+      delete clean.systemPrompt;
+      delete clean.span;
+    } else {
+      if (!Array.isArray(clean.messages)) clean.messages = [];
+      if (clean.messages.some((message) => !object(message))) throw error('INVALID_ARGUMENT', 'Invalid snapshot messages');
+    }
     if (clean.model !== undefined && typeof clean.model !== 'string') throw error('INVALID_ARGUMENT', 'Invalid snapshot model');
     if (clean.provider !== undefined && typeof clean.provider !== 'string') throw error('INVALID_ARGUMENT', 'Invalid snapshot provider');
     if (mode !== 'curate' && typeof clean.model !== 'string') throw error('INVALID_ARGUMENT', 'A snapshot model is required');
@@ -996,7 +1306,13 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
 
   function cancelJob(runtime, reason) {
     if (runtime.finished) return;
-    runtime.abortReason = reason === 'timeout' ? 'timeout' : reason === 'interrupt' ? 'interrupt' : 'cancel';
+    runtime.abortReason = reason === 'timeout'
+      ? 'timeout'
+      : reason === 'interrupt'
+        ? 'interrupt'
+        : reason === 'policy-disabled'
+          ? 'policy-disabled'
+          : 'cancel';
     runtime.abort.abort();
     // Bounded acknowledge window (upstream waits 2.0s): a wedged child must not hold the job
     // 'running' forever — after the grace the job is finalized whatever the child does.
@@ -1129,7 +1445,7 @@ export async function openLearningService({ dataRoot, store, skills, runLearning
     db.close();
   }
 
-  return { execute, close, cancelDevice };
+  return { execute, getPolicy, putPolicy, getDeviceLearningPolicy, close, cancelDevice };
 }
 
 // Execute input for the management tool/route surface; kept schema-light so it cannot drift into a second API.
@@ -1147,6 +1463,7 @@ export const LEARNING_INPUT_SCHEMA = {
     sources: { type: 'array', maxItems: 16, items: { type: 'string', minLength: 1, maxLength: 4096 } },
     snapshot: { type: 'object' },
     automatic: { type: 'boolean' },
+    policyEpoch: { type: 'integer', minimum: 1 },
     iterations: { type: 'integer', minimum: 0 },
     turns: { type: 'integer', minimum: 0 },
     jobId: { type: 'string', minLength: 1, maxLength: 128 },

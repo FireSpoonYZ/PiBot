@@ -147,9 +147,14 @@
 .cw-btn--primary { background: var(--signal-primary); color: var(--signal-primary-ink); padding-inline: var(--space-5); }
 .cw-btn--secondary { background: var(--surface-raised); color: var(--ink-primary); }
 .cw-btn--full { width: 100%; }
-.cw-input:focus, .cw-btn:focus-visible, .cw-icon-btn:focus-visible, .cw-segmented-btn:focus-visible {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+.cw-input:focus, .cw-input:focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
+}
+.cw-btn:focus-visible, .cw-icon-btn:focus-visible, .cw-segmented-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
 }
 .cw-btn:disabled, .cw-input:disabled { opacity: 0.55; cursor: not-allowed; }
 .cw-auth-alert, .cw-auth-status {

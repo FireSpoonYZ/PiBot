@@ -77,9 +77,12 @@
 
 .gate-shell .gate-code { min-height: 88px; word-break: break-all; }
 .gate-shell .gate-field input:focus,
-.gate-shell textarea:focus {
-  outline: 2px solid var(--signal-primary);
-  outline-offset: 2px;
+.gate-shell .gate-field input:focus-visible,
+.gate-shell textarea:focus,
+.gate-shell textarea:focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
 }
 
 .gate-shell .gate-check {

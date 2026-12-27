@@ -9,6 +9,7 @@ Host 负责 Bot 登记、会话执行与本机工具，客户端 broker 负责�
 - Host 源码包声明的 Node.js 最低版本为 24.22.2，构建与开发使用 CI 的 26.13.0。存储用 Node 内置 SQLite（`node:sqlite`），登记数据库为 `dataRoot/host.sqlite`。新数据目录及库文件由 Host 建立。
 - `openHost` 负责登记，`openRuntime` 负责 Pi Durable 会话、受管能力与本机工具。本机客户端使用认证 HTTP/SSE，远端客户端通过设备中继访问固定控制接口。群聊与 Bot 私聊使用独立工作上下文。
 - 写入由 SQLite 事务保护，重复请求重试安全。
+- 单次任务（`repeat=once`）在 Host 记录本次运行的同一事务中删除定义，不等待执行结果。离线错过默认跳过，可用 `missedPolicy=once` 在重启或重连后补一次；容量不足仍跳过。删除定义不取消已触发的执行；触发前暂停的任务及以前已停用的记录不作清理。
 - `host.sqlite` 仍只保存登记数据，Durable 使用独立的 `durable.sqlite`；`runtime-owner.sqlite` 的 SQLite 事务锁保证单进程所有权。
 - Android 使用 APK 内的 Node Mobile 运行 Host。设备验证按对应平台文档的版本和范围理解。 [Android 客户端](../mobile/README.md)
 - dataRoot（数据库/记录）与 cwd（工具默认工作目录）分离：不 `process.chdir`；工具在 Bot Host 中运行，以 cwd 为默认工作目录，write/edit 会写入该目录。
@@ -134,12 +135,14 @@ node host-core/cli.js list --data-root '/path/to/data-root'
 
 ### Cua driver（内置计算机控制驱动）
 
-- `cua-driver.js`：导出 `resolveCuaDriverPath()`，同步返回当前平台已存在的 `cua-driver`/`cua-driver.exe` 绝对路径；供 Linux/Windows Shower 后端在其私有图形会话内以 `['mcp','--direct']` 启动。解析顺序：环境变量 `E_LAUNCHER_CUA_DRIVER`（仅接受已存在的绝对路径）→ 模块旁的已准备目录 `host-core/cua-driver/<platform-arch>/`。Linux 下额外校验可执行权限。不支持的平台/架构、缺失或不可执行均抛 `code = 'SHOWER_UNAVAILABLE'`。运行时只按 `process.platform` 决定文件名，不读取版本清单、不查 PATH、不下载、不回退主桌面。同文件还导出 `loadCuaToolInventory()`：Host 启动时对已解析的固定二进制执行只读 CLI metadata（`list-tools` 取名字、`describe <name>` 取完整 description/inputSchema，与私有子会话内 MCP tools/list 同源），`DO_NOT_TRACK=1`、`windowsHide`、有界输出与超时、并发 ≤4、进程内一次缓存；失败抛 `SHOWER_UNAVAILABLE` 且不缓存。它只查询 metadata，不启动 `mcp --direct`、不运行安装/更新/自启、不 ensure 虚拟屏、不扫描 PATH。cua-tools 按该 inventory 逐项注册 `cua_<remoteName>` 内置工具，description/inputSchema 保留上游内容（仅附加 Shower 约束提示），不写死名单、不按数量裁剪、无包装器；参数由框架按上游 schema 校验，无调用前 tools/list + Ajv 二次校验。每个 cua_* 声明 `structuredOutputSchema` 返回 `{content, isError}`：无 schema 时 pi-durable codemode 只拼接文本、图片块在交给脚本前被过滤；`structuredOutput` 复用同一批已限额/校验的 output 块，不透传未限额 raw MCP。模型直接调用时 output 渲染不变；codemode 脚本须显式 `text(block.text)`/`image(block)` 将各块传给模型。
-- `build-cua-driver.js`：一次性准备命令 `node host-core/build-cua-driver.js`（npm 脚本 `build:cua-driver`）。下载固定版本 `cua-driver-rs-v0.38.0`（上游 tag commit `85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19`）的官方 binary 归档，SHA-256 校验后解压（`.tar.gz` 用仓库内 `tar` 依赖，`.zip` 用 Windows `System32/tar.exe`），核对必需文件集与 PE/ELF 头、补 `LICENSE`、Linux 置可执行位，再原子安装到 `host-core/cua-driver/<platform-arch>/`。该目录被 `host-core/.gitignore` 忽略，不入库。缓存命中要求整组必需文件齐全且驱动哈希匹配，缺任一文件即重新准备。不运行上游安装脚本、不注册开机项、不写 PATH。
-- `cua-driver-release.json`：随源码入库的固定版本清单（版本、上游 commit、两平台归档 URL/SHA-256/期望文件集）。仅 `build-cua-driver.js` 使用。
+- 目标 Host 的 `getBot` 返回 `computerUseMode`。用户通过已认证的 `setBotComputerUseMode({botId, mode})`（`PUT /v1/bots/:botId/computer-use`，正文仅 `{mode}`）在 Bot 空闲时切换。默认 `shower`，macOS 表示关闭。开启 `native` 是用户授予真实桌面访问权，Bot/MCP 无写入口。模式不随模型、SOUL 或目录同步改变。
+- `cua-native.js`：每 Bot 独立、首次调用才启动的 CUA 进程，不占 Shower 会话，不做跨 Bot 互斥，不回退、不重放。权限和平台支持取决于系统及上游。[模式说明](../docs/shower-cross-platform.md#built-in-cua)
+- `cua-driver.js`：导出 `resolveCuaDriverPath()`，同步返回当前平台已存在的 `cua-driver`/`cua-driver.exe` 绝对路径；供 Linux/Windows Shower 后端在其私有图形会话内、或用户明确选用 Native 的桌面 Bot 在真实桌面以 `['mcp','--direct']` 启动。解析顺序：环境变量 `E_LAUNCHER_CUA_DRIVER`（仅接受已存在的绝对路径）→ 模块旁的已准备目录 `host-core/cua-driver/<platform-arch>/`。Linux/macOS 下额外校验可执行权限。不支持的平台/架构、缺失或不可执行均抛 `code = 'SHOWER_UNAVAILABLE'`。运行时只按 `process.platform` 决定文件名，不读取版本清单、不查 PATH、不下载、不回退主桌面。同文件还导出 `loadCuaToolInventory()`：Host 启动时对已解析的固定二进制执行只读 CLI metadata（`list-tools` 取名字、`describe <name>` 取完整 description/inputSchema，与私有子会话内 MCP tools/list 同源），`DO_NOT_TRACK=1`、`windowsHide`、有界输出与超时、并发 ≤4、进程内一次缓存；失败抛 `SHOWER_UNAVAILABLE` 且不缓存。它只查询 metadata，不启动 `mcp --direct`、不运行安装/更新/自启、不 ensure 虚拟屏、不扫描 PATH。cua-tools 按该 inventory 逐项注册 `cua_<remoteName>` 内置工具，description/inputSchema 保留上游内容（附加所选模式的约束提示），不写死名单、不按数量裁剪、无包装器；参数由框架按上游 schema 校验，无调用前 tools/list + Ajv 二次校验。每个 cua_* 声明 `structuredOutputSchema` 返回 `{content, isError}`：无 schema 时 pi-durable codemode 只拼接文本、图片块在交给脚本前被过滤；`structuredOutput` 复用同一批已限额/校验的 output 块，不透传未限额 raw MCP。模型直接调用时 output 渲染不变；codemode 脚本须显式 `text(block.text)`/`image(block)` 将各块传给模型。
+- `build-cua-driver.js`：一次性准备命令 `node host-core/build-cua-driver.js`（npm 脚本 `build:cua-driver`）。下载固定版本 `cua-driver-rs-v0.38.0`（上游 tag commit `85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19`）的官方 binary 归档，SHA-256 校验后解压（`.tar.gz` 用仓库内 `tar` 依赖，`.zip` 用 Windows `System32/tar.exe`），核对必需文件集与 PE/ELF/Mach-O 头、补 `LICENSE`、Linux/macOS 置可执行位，再原子安装到 `host-core/cua-driver/<platform-arch>/`。该目录被 `host-core/.gitignore` 忽略，不入库。缓存命中要求整组必需文件齐全且驱动哈希匹配，缺任一文件即重新准备。不运行上游安装脚本、不注册开机项、不写 PATH。
+- `cua-driver-release.json`：随源码入库的固定版本清单（版本、上游 commit、三平台归档 URL/SHA-256/期望文件集）。由驱动准备和桌面打包共用。
 - `licenses/cua/`：归档未附带许可文本，`LICENSE-MIT.txt` 为逐字复制的上游 `LICENSE.md`（同 commit），`README.md` 记录来源。
 
-部署：Cua driver 属于 Host 运行资源而非客户端包。按现有 host-core 分发方式（源码/手工部署），在 Host 所在机器上执行 `node host-core/build-cua-driver.js` 生成 `host-core/cua-driver/<platform-arch>/`，随 host-core 目录一起部署即可；若部署环境不能在该机准备，则把已构建的 `cua-driver` 目录复制到 host-core 下，或用 `E_LAUNCHER_CUA_DRIVER` 指向已安装的可执行文件绝对路径。当前仅支持 Windows/Linux x64。
+部署：Cua driver 属于 Host 运行资源而非客户端包。按现有 host-core 分发方式（源码/手工部署），在 Host 所在机器上执行 `node host-core/build-cua-driver.js` 生成 `host-core/cua-driver/<platform-arch>/`，随 host-core 目录一起部署即可；若部署环境不能在该机准备，则把已构建的 `cua-driver` 目录复制到 host-core 下，或用 `E_LAUNCHER_CUA_DRIVER` 指向已安装的可执行文件绝对路径。支持 Windows/Linux x64 和 macOS arm64。安装包使用随包驱动，不接受用户提供的驱动路径覆盖。
 
 ## 本次模块验收
 
@@ -173,7 +176,14 @@ node host-core/cli.js list --data-root '/path/to/data-root'
 
 `apiKeyEnv` 指定环境变量名，凭证仅在请求时从该变量读取，不写入 Bot、历史或中心；无密钥的本地服务可明确省略此字段。模块不扫描、迁移或覆盖旧 `models.json` / `auth.json`，不执行密钥命令，暂未迁移 OAuth。`modelRef` 已指定的 Bot 使用自身选择；为空时，首次主私聊采用配置中的默认值并持久保存，以后改变默认值不自动替换已有会话模型。配置可选包含 `bashPath` 与 `toolPaths`（见模块 4），解析后传给 `openRuntime`。
 
-`thinkingLevel` 可设置 `off/minimal/low/medium/high/xhigh/max`；省略或设为 `null` 使用 SDK 默认值。它应用于主会话和工作会话，设置热更新后在后续会话配置时生效。Provider 的 `api` 支持 `openai-completions`（缺省）、`openai-responses`、`anthropic-messages`、`pi-messages`，未知 API 显式拒绝。模型可提供 `input`、`cost`（含价格分档）、`compat`、`thinkingLevelMap` 和 `inputLimits`，保留原配置的视觉能力、兼容设置和预算。
+`thinkingLevel` 可设置 `off/minimal/low/medium/high/xhigh/max/persistent`；省略或设为 `null` 使用 SDK 默认值。它应用于主会话和工作会话，设置热更新后在后续会话配置时生效。Provider 的 `api` 支持 `openai-completions`（缺省）、`openai-responses`、`anthropic-messages`、`pi-messages`（`openai-codex-responses` 经 Center 原生路径提供，不新增本地 OAuth 配置），未知 API 显式拒绝。模型可提供 `input`、`cost`（含价格分档）、`compat`、`thinkingLevelMap`（键仅限 SDK 固定档位 `off..max`，不接受 `persistent`，不将其转发为 `effort`）和 `inputLimits`，保留原配置的视觉能力、兼容设置和预算。
+
+`persistent`（持续推理）为排在 `max` 之后的独立档位（不占用 `off`），仅对 `id === "gpt-6.3-astra"`、`reasoning === true` 且有效 `api` 为 `openai-responses` 或 `openai-codex-responses` 的模型开放：
+
+- 官方 `api.openai.com` Responses 使用 `experimental.persistent` + `clock` 协议；
+- `openai-codex-responses` 及其他 Responses 代理按 Codex/CPA 的 `disabled` 协议发送（须代理自身支持）；
+- 24h 预算只是推理预算上限，不是保证运行时长，也不是后台定时任务；
+- 不支持 `persistent` 的普通模型（或其他协议 / `reasoning: false`）在偏好为 `persistent` 时适配到最高可用固定档位。
 
 ### 命令与 API
 
@@ -1386,7 +1396,7 @@ Node Mobile 24.18.0 内嵌 icu_small（ICU 78.3）缺分词数据，Intl.Segment
 
 ### 新 Host schedule_task
 
-新 Host 定时任务仅限 Android 原生桥且主私聊，归属持久可信，不接受模型自报身份；unsafe 不自动重放。每定义修订 CAS；每个发生时刻先持久记录提交标记与请求 ID，之后最多提交一次，后续只读查询；删除定义仍保留已尝试运行的对账。Host 仅显式启动时运行，离线错过不补发，新接收器不因广播自动拉起 Host；独立存储与签名日历资产，公开 v2 方法仍 35，迁移私有本地接口不进 HTTP/relay。
+[定时任务与交接语义](../docs/always-on-runtime.md#定时任务)以目标 Host 为准。桌面使用 Node 调度，Android 使用原生 AlarmManager；两端通过 Host 的 Croner 解析五段表达式，Android 仅持久化受信桥生成的匹配字段和原表达式，不接受客户端提供的编译结果。保留单次指定日期、法定日历及旧的单时刻数据。按任务修订做 CAS，到期交接冻结请求 ID 和停止代次。任务在目标 Bot 的主私聊执行，离线默认跳过，可选择恢复后补一次；广播不自动拉起已停止的 Host。以下为早期 Android 验收记录。
 
 ### 验收范围（父合成 Windows 私有桥 + emulator-5556/m15_api36）
 

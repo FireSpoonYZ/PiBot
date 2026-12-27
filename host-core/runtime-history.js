@@ -1,8 +1,9 @@
 // 模块 2：Pi Durable 本机主私聊的只读 helper。
 // 不启动调度、不写记录、不合成回答；由后续运行时集成 worker 调用。
 import { createHash } from 'node:crypto';
-import { ResetEntry, StorageRequestError } from '@earendil-works/pi-durable';
+import { ResetEntry, SessionFailed, StorageRequestError } from '@earendil-works/pi-durable';
 import { BotSessionState, augmentSessionTurnByTask, deriveEntryAttribution, questionnaireWaitKey } from './bot-session-context.js';
+import { TurnNoticeState, readTaskTurnNotices } from './generation-failure.js';
 import { stripLegacyAttachmentPromptBlocks } from './attachments.js';
 import { HOST_CENTER_FILES_DATA_PREFIX } from './runtime-live-projection.js';
 
@@ -138,12 +139,20 @@ export async function latestResetEntryId(conversation, context) {
  * 同一会话跨页/续页的归属输出稳定，不逐页重造，也不修改传入 sessionState。
  * 返回的条目是新对象，原始 EntryRecord 不被改写。
  */
-export async function readPrimaryHistory(conversation, options = {}, context, { afterReset = false, sessionState, harness = null, waits = null, botId = null } = {}) {
+export async function readPrimaryHistory(conversation, options = {}, context, { afterReset = false, sessionState, turnNoticesState, harness = null, waits = null, botId = null } = {}) {
   const { limit, cursor, chunked } = normalizeHistoryOptions(options);
   if (sessionState === undefined) {
     sessionState = harness === null
       ? null
       : await harness.snapshot(BotSessionState, conversation.id, context);
+  }
+  if (turnNoticesState === undefined) {
+    turnNoticesState = typeof harness?.snapshot === 'function'
+      ? await harness.snapshot(TurnNoticeState, conversation.id, context).catch((err) => {
+          if (err instanceof SessionFailed) throw err;
+          return null;
+        })
+      : null;
   }
   const continuation = chunked && cursor?.kind === CHUNK_CURSOR_KIND ? cursor : null;
   if (continuation && (
@@ -184,14 +193,18 @@ export async function readPrimaryHistory(conversation, options = {}, context, { 
     // 绝不把图片字节放进传输/日志，归属也不因剥字节或分片而丢失。
     const taskOwnerCache = new Map();
     const project = async (items) => {
-      if (sessionState === null) return items.map(stripAttachmentData);
+      if (sessionState === null) {
+        return items.map((entry) => withTurnNotices(stripAttachmentData(entry), turnNoticesState));
+      }
       const resolvedSessionState = await augmentSessionTurnByTask(items, sessionState, {
         harness,
         context,
         cache: taskOwnerCache,
         conversationId: conversation.id,
       });
-      return items.map((entry) => withAttribution(stripAttachmentData(entry), resolvedSessionState));
+      return items.map((entry) =>
+        withTurnNotices(withAttribution(stripAttachmentData(entry), resolvedSessionState), turnNoticesState),
+      );
     };
     const readPage = async (count) => {
       const result = await read(count);
@@ -334,6 +347,14 @@ function withAttribution(entry, sessionState) {
   // 无 data 且无归属的条目（如 pi.reset）不凭空造 data 字段。
   if (attribution === null && entry.data === undefined) return entry;
   return { ...entry, data: { ...(entry.data ?? {}), attribution } };
+}
+
+function withTurnNotices(entry, turnNoticesState) {
+  if (!turnNoticesState || !entry || typeof entry !== 'object') return entry;
+  const isAssistant = entry.kind === 'pi.assistant' ||
+    (Array.isArray(entry.model) && entry.model.some((m) => m?.role === 'assistant'));
+  const turnNotices = isAssistant ? readTaskTurnNotices(turnNoticesState, entry.byTaskId) : [];
+  return turnNotices.length > 0 ? { ...entry, data: { ...(entry.data ?? {}), turnNotices } } : entry;
 }
 
 /** A replay may predate a reset or a newer reply, even when the legacy directory has no watermark. */

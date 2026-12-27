@@ -1,6 +1,7 @@
 .bot-schedules-panel,
 .bot-sched-form,
 .bot-sched-group,
+.bot-sched-field-group,
 .bot-sched-empty,
 .bot-sched-detail {
   display: flex;
@@ -8,6 +9,7 @@
   min-width: 0;
   gap: var(--space-3);
 }
+.bot-sched-field-group { gap: var(--space-2); }
 .bot-schedules-panel {
   color: var(--ink-primary);
   font-size: var(--text-md);
@@ -83,14 +85,14 @@
 .bot-sched-form-title { margin: 0; font-size: var(--text-base); font-weight: var(--weight-semibold); }
 .bot-sched-field-label, .bot-sched-row-label { font-size: var(--text-sm); font-weight: var(--weight-medium); }
 .bot-sched-field-label { display: block; margin-bottom: var(--space-2); }
-.bot-sched-row-label { flex: 1 1 6rem; }
-.bot-sched-disclosure-body .bot-sched-row { flex-wrap: nowrap; }
+.bot-sched-row-label { flex: 1 1 7.5rem; }
 .bot-schedules-panel .bot-sched-row input,
 .bot-schedules-panel .bot-sched-row select {
-  flex: 2 1 10rem;
+  flex: 2 1 11rem;
   min-width: 0;
-  min-height: var(--tap-compact);
+  min-height: var(--tap-min);
   max-width: 100%;
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-control);
   border: 1px solid var(--border-default);
   background: var(--surface-raised);
@@ -99,30 +101,45 @@
   font-variant-numeric: tabular-nums;
 }
 .bot-schedules-panel .bot-sched-row input:focus,
-.bot-schedules-panel .bot-sched-row select:focus { border-color: var(--signal-primary); }
-.bot-sched-weekday-row { justify-content: flex-start; gap: var(--space-1); }
-.bot-sched-weekday-chip {
-  min-width: var(--tap-compact);
-  min-height: var(--tap-compact);
-  padding: var(--space-1);
-  border-radius: var(--radius-full);
-  border: 0;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  background: var(--color-hover);
-  color: var(--ink-secondary);
+.bot-schedules-panel .bot-sched-row select:focus {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
 }
-.bot-sched-weekday-chip.active { color: var(--signal-primary-hover); background: var(--signal-selection); font-weight: var(--weight-semibold); }
+.bot-schedules-panel .bot-sched-row input[aria-invalid="true"],
+.bot-sched-textarea-wrap textarea[aria-invalid="true"] {
+  border-color: var(--state-danger);
+}
+.bot-sched-textarea-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.bot-sched-textarea-wrap .bot-sched-field-label { margin-bottom: 0; }
 .bot-sched-textarea-wrap textarea {
   width: 100%;
   padding: var(--space-3);
   border-radius: var(--radius-control);
+  border: 1px solid var(--border-default);
+  background: var(--surface-raised);
+  color: var(--ink-primary);
   font-size: var(--text-md);
   line-height: 1.6;
 }
-.bot-sched-preview { color: var(--ink-secondary); font-size: var(--text-sm); }
-.bot-sched-preview strong { color: var(--ink-primary); }
+.bot-sched-textarea-wrap textarea:focus {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
+}
 @media (hover: hover) and (pointer: fine) {
   .bot-sched-card-body:hover:not(:disabled) .bot-sched-title, .bot-sched-disclosure > summary:hover { color: var(--signal-primary); }
-  .bot-sched-weekday-chip:hover:not(.active):not(:disabled) { background: var(--border-default); }
+}
+@media (max-width: 420px) {
+  .bot-sched-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .bot-sched-row-label { flex: none; }
+  .bot-schedules-panel .bot-sched-row input,
+  .bot-schedules-panel .bot-sched-row select { flex: none; width: 100%; }
 }

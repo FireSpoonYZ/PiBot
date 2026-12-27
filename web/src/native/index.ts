@@ -54,9 +54,13 @@ export type OnboardingStatus = {
   shizukuInstalled: boolean;
   shizukuRunning: boolean;
   shizukuGranted: boolean;
+  locationPermission: 'fine' | 'coarse' | 'none';
+  locationEnabled: boolean;
+  locationBackgroundGranted: boolean;
 };
 /** C7 权限动作（mobileLocalRequest('onboardingAction')）：仅发起系统请求/页面，requested 不代表已授权。 */
-export type OnboardingActionName = 'notifications' | 'battery-settings' | 'shizuku-permission' | 'shizuku-manager';
+export type OnboardingActionName = 'notifications' | 'battery-settings' | 'shizuku-permission' | 'shizuku-manager' | 'shizuku-download'
+  | 'location-permission' | 'location-settings' | 'location-app-settings';
 export type HostStatus = HostSnapshot & { center?: CenterConnectionStatus };
 export type HostSettingsModel = {
   id: string; name?: string; reasoning?: boolean; contextWindow?: number; maxTokens?: number;

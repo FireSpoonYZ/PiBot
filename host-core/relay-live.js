@@ -40,10 +40,16 @@ export function openLiveRoutes() {
   // primary / work / browser live subscriptions.
   const byRouteId = new Map();
 
+  // Video shares an encoder and has no chat snapshot. Keep the global
+  // route budget, without consuming primary/work/browser observation slots.
+  function usesChatSlot(record) {
+    return !isScopeRecord(record) && record.target?.kind !== 'shower';
+  }
+
   function countClient(client) {
     let n = 0;
     for (const record of byRouteId.values()) {
-      if (!isScopeRecord(record) && record.client === client) n += 1;
+      if (usesChatSlot(record) && record.client === client) n += 1;
     }
     return n;
   }
@@ -51,7 +57,7 @@ export function openLiveRoutes() {
   function countHost(host) {
     let n = 0;
     for (const record of byRouteId.values()) {
-      if (!isScopeRecord(record) && record.host === host) n += 1;
+      if (usesChatSlot(record) && record.host === host) n += 1;
     }
     return n;
   }
@@ -101,8 +107,8 @@ export function openLiveRoutes() {
         }
       } else if (
         size() >= LIVE_MAX_SUBSCRIPTIONS ||
-        countClient(client) >= LIVE_MAX_CLIENT_SUBSCRIPTIONS ||
-        countHost(host) >= LIVE_MAX_HOST_SUBSCRIPTIONS
+        (target?.kind !== 'shower' && (countClient(client) >= LIVE_MAX_CLIENT_SUBSCRIPTIONS ||
+          countHost(host) >= LIVE_MAX_HOST_SUBSCRIPTIONS))
       ) {
         return null;
       }

@@ -13,18 +13,78 @@ const nameFor = (...parts) => 'cap-' + createHash('sha256').update(JSON.stringif
 const botKey = (botId, installationId) => botId + '\u0000' + installationId;
 export const CAPABILITY_STATUS_SECTION = 'host-capability-status';
 const DEFAULT_FAILURE_BACKOFF_MS = Object.freeze([15_000, 30_000, 60_000]);
-// 实例按安装 + 精确代码身份（版本 + 数据边界）索引：不同 Bot 可同时绑定旧/新版本。
-const instanceKey = (installationId, version, dataBoundary) =>
-  installationId + '\u0000' + (version ?? '') + '\u0000' + (dataBoundary ?? '');
+const CAPABILITY_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
+const HINDSIGHT_MANIFEST_IDS = new Set(['e-launcher.hindsight', '@e-launcher/hindsight']);
+const HINDSIGHT_STORE_FATAL_CODES = new Set([
+  'UNSUPPORTED_SCHEMA',
+  'HINDSIGHT_STORE_FAILED',
+  'HINDSIGHT_BINDING_MISMATCH',
+  'REQUEST_CONFLICT',
+]);
+const HINDSIGHT_RECOVERABLE_CODES = new Set([
+  'HINDSIGHT_CLOSED',
+  'HINDSIGHT_INACTIVE',
+  'CAPABILITY_CLOSED',
+]);
+const NON_DEGRADABLE_CODES = new Set([
+  'CENTER_OFFLINE',
+  'BOT_CONTEXT_REQUIRED',
+  'GOOGLE_WORKSPACE_PRIVACY_BLOCKED',
+  'ABORTED',
+  'RUNTIME_BUSY',
+]);
+const SAFE_ERROR_MESSAGES = Object.freeze({
+  MCP_UNAVAILABLE: 'MCP connection or tool listing failed.',
+  CAPABILITY_NOT_READY: 'capability is authorized but not yet ready',
+  CAPABILITY_NOT_INSTALLED: 'capability version is not installed',
+  CREDENTIAL_NOT_FOUND: 'capability credential is unavailable',
+  CAPABILITY_TASK_CONFLICT: 'capability task names conflict with a loaded version',
+  CAPABILITY_CLOSED: 'capability binding is closed',
+  EXTENSION_DISABLED: 'capability is disabled for this Bot',
+  CENTER_OFFLINE: 'center is offline',
+  INVALID_STATE: 'capability state is invalid',
+  INVALID_ARGUMENT: 'capability configuration is invalid',
+  PLATFORM_UNSUPPORTED: 'package does not support this platform',
+  ARTIFACT_INVALID: 'capability artifact could not be prepared',
+  HINDSIGHT_CLOSED: 'Hindsight memory binding is closed.',
+  HINDSIGHT_INACTIVE: 'Hindsight memory is not active.',
+  HINDSIGHT_STORE_FAILED: 'Hindsight local memory store failed.',
+  UNSUPPORTED_SCHEMA: 'Hindsight local memory store schema is unsupported.',
+  HINDSIGHT_BINDING_MISMATCH: 'Hindsight local memory store binding mismatch.',
+  REQUEST_CONFLICT: 'capability request conflicted with current state.',
+  MEMORY_UNAVAILABLE: 'Hindsight memory is unavailable for this turn.',
+  MEMORY_STORE_FAILED: 'Hindsight local memory store failed.',
+  MEMORY_NOT_READY: 'Hindsight memory is not ready yet.',
+  MEMORY_RECALL_UNAVAILABLE: 'Hindsight memory recall is unavailable for this turn.',
+  CAPABILITY_APPLY_FAILED: 'capability could not be applied',
+});
+const isHindsightId = (id) => typeof id === 'string' && HINDSIGHT_MANIFEST_IDS.has(id);
+const normalizeDigest = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+
+export function resolveCapabilityDigest(capability, digests) {
+  const id = capability?.installationId;
+  if (!id || !digests) return null;
+  const entry = digests[id];
+  return entry && entry.version === capability.targetVersion ? normalizeDigest(entry.digest) : null;
+}
+
+// 实例按安装 + 精确代码身份（版本 + 内容摘要 + 数据边界）索引：同版本不同内容与不同版本均互不串用。
+const instanceKey = (installationId, version, dataBoundary, contentDigest = null) =>
+  installationId + '\u0000' + (version ?? '') + '\u0000' + (contentDigest ?? '') + '\u0000' + (dataBoundary ?? '');
 /** 授权意图：Center 提供 authorized 时以它为准（与瞬态部署状态分离），旧快照回退 enabled。 */
 const isAuthorized = (capability) => capability?.authorized ?? capability?.enabled === true;
 /** 授权且启用的能力才建立绑定；authorized:false 视为显式撤销，绝不由 pin 覆盖。 */
 const canBind = (capability) => capability?.enabled === true && capability?.authorized !== false;
-// 能力错误的线格式只允许短错误码与短消息，绝不回显配置或凭证。
-const describe = (err) => ({
-  code: typeof err?.code === 'string' && err.code ? err.code : 'CAPABILITY_APPLY_FAILED',
-  message: typeof err?.message === 'string' && err.message ? err.message.slice(0, 200) : 'capability could not be applied',
-});
+// 能力错误的线格式只允许规范错误码与固定安全文案，绝不透传原始异常消息、配置或凭证。
+const describe = (err) => {
+  const code = typeof err?.code === 'string' && CAPABILITY_CODE_PATTERN.test(err.code)
+    ? err.code
+    : 'CAPABILITY_APPLY_FAILED';
+  const message = typeof err?.safeMessage === 'string' && err.safeMessage
+    ? err.safeMessage.slice(0, 200)
+    : (SAFE_ERROR_MESSAGES[code] ?? SAFE_ERROR_MESSAGES.CAPABILITY_APPLY_FAILED);
+  return { code, message };
+};
 
 export function createPluginManager({
   host, registry, installer, services, isOnline, vaultFacade, tasksFacade, waitsFacade, googleApproval,
@@ -43,8 +103,25 @@ export function createPluginManager({
   const authorizations = new Map(); // botId\0installationId -> 已授权的授权摘要（kind/target + 凭据修订或值）
   const appliedSets = new Map(); // botId -> 最近一次完整原子应用成功的 setId
   const degraded = new Map(); // botId\0installationId -> 降级/退避状态（不含配置或凭据）
+  const knownManifestIds = new Map(); // installationId -> 最近核实过的 manifest.id（或 null，避免重复读盘）
   // 本轮 applyBot 的准备上下文：仅用于放行能力自身在 prepare 期间的中心只读调用。
   let round = null;
+
+  function isHindsightInstance(instance) {
+    return isHindsightId(instance?.manifest?.id) || isHindsightId(instance?.installationId);
+  }
+
+  function isHindsightCapability(installationId, manifestId = null) {
+    return isHindsightId(installationId)
+      || isHindsightId(manifestId)
+      || isHindsightId(knownManifestIds.get(installationId));
+  }
+
+  function hindsightImpactFor(botId, mode = null) {
+    if (mode === 'read-only') return 'recall_only';
+    if (services.isAntigravityBot?.(botId) === true) return 'retain_only';
+    return 'recall_and_retain';
+  }
 
   function backoffDelay(attempts) {
     const index = Math.min(Math.max(1, attempts) - 1, backoffSchedule.length - 1);
@@ -71,26 +148,36 @@ export function createPluginManager({
     );
   }
 
-  function recordDegraded(botId, capability, fingerprint, err, { partial = false, missingProducts = [], resetAttempts = false } = {}) {
+  function recordDegraded(botId, capability, fingerprint, err, {
+    partial = false, missingProducts = [], resetAttempts = false,
+    recovery = null, immediate = false,
+  } = {}) {
     const id = capability?.installationId;
     if (!id) return;
     const key = botKey(botId, id);
     const prev = degraded.get(key);
-    const attempts = !resetAttempts && prev && prev.fingerprint === fingerprint && prev.partial === partial
-      ? prev.attempts + 1
-      : 1;
+    const attempts = immediate
+      ? 0
+      : (!resetAttempts && prev && prev.fingerprint === fingerprint && prev.partial === partial
+          ? prev.attempts + 1
+          : 1);
     const info = describe(err);
+    const retryAfter = recovery === 'persistent'
+      ? Infinity
+      : (immediate ? now() : now() + backoffDelay(attempts));
     degraded.set(key, {
       botId,
       installationId: id,
-      kind: capability.kind ?? null,
+      kind: capability.kind ?? prev?.kind ?? null,
+      mode: capability.effectiveConfig?.mode ?? prev?.mode ?? null,
       code: info.code,
       message: info.message,
       fingerprint,
       partial,
       missingProducts: Array.isArray(missingProducts) ? [...missingProducts] : [],
+      recovery,
       attempts,
-      retryAfter: now() + backoffDelay(attempts),
+      retryAfter,
     });
   }
 
@@ -112,20 +199,37 @@ export function createPluginManager({
       }
       const missing = missingGoogleProducts(capability, { entry });
       if (missing.length > 0) {
+        const partialErr = error('CAPABILITY_PARTIAL', `Google Workspace products unavailable: ${missing.join(', ')}`);
+        partialErr.safeMessage = partialErr.message;
         recordDegraded(
           botId,
           capability,
           fingerprint,
-          error('CAPABILITY_PARTIAL', `Google Workspace products unavailable: ${missing.join(', ')}`),
+          partialErr,
           { partial: true, missingProducts: missing, resetAttempts },
         );
         return;
       }
     }
+    const prev = degraded.get(key);
+    // Hindsight 存储惰性打开：不能仅凭 activate() 成功就冒充记忆已恢复；保留待核验状态直至真实成功使用。
+    if (isHindsightCapability(id) && prev && prev.fingerprint === fingerprint &&
+        (prev.recovery !== null || prev.code === 'MEMORY_UNAVAILABLE' || prev.code === 'MEMORY_STORE_FAILED' ||
+          HINDSIGHT_STORE_FATAL_CODES.has(prev.code) || HINDSIGHT_RECOVERABLE_CODES.has(prev.code))) {
+      const nextAttempts = Math.max(prev.attempts ?? 0, 1);
+      degraded.set(key, {
+        ...prev,
+        mode: capability.effectiveConfig?.mode ?? prev.mode ?? null,
+        recovery: 'verify',
+        attempts: nextAttempts,
+        retryAfter: now() + backoffDelay(nextAttempts),
+      });
+      return;
+    }
     degraded.delete(key);
   }
 
-  function syncUnavailableDesiredState(botId, desired, known, excludedByModel, credentials) {
+  function syncUnavailableDesiredState(botId, desired, known, excludedByModel, credentials, digests = null) {
     for (const id of known) {
       const capability = desired.get(id);
       const key = botKey(botId, id);
@@ -133,17 +237,21 @@ export function createPluginManager({
         degraded.delete(key);
         continue;
       }
+      const fp = capabilityFingerprint(capability, credentials, resolveCapabilityDigest(capability, digests));
       if (!canBind(capability)) {
         if (capability.authorized === true && capability.enabled === false && !excludedByModel.has(id)) {
+          const prev = degraded.get(key);
           degraded.set(key, {
             botId,
             installationId: id,
             kind: capability.kind ?? null,
+            mode: capability.effectiveConfig?.mode ?? prev?.mode ?? null,
             code: 'CAPABILITY_NOT_READY',
-            message: 'capability is authorized but not yet ready',
-            fingerprint: capabilityFingerprint(capability, credentials),
+            message: SAFE_ERROR_MESSAGES.CAPABILITY_NOT_READY,
+            fingerprint: fp,
             partial: false,
             missingProducts: [],
+            recovery: null,
             attempts: 1,
             retryAfter: Infinity,
           });
@@ -153,7 +261,7 @@ export function createPluginManager({
         continue;
       }
       const prev = degraded.get(key);
-      if (prev && prev.fingerprint !== capabilityFingerprint(capability, credentials)) {
+      if (prev && prev.fingerprint !== fp) {
         degraded.delete(key);
       }
     }
@@ -284,11 +392,12 @@ export function createPluginManager({
     return { ...source, tasks: undefined, tools, sections, hooks, wraps };
   }
 
-  /** 执行内容摘要：只包含会改变执行结果的字段（配置、凭证值、版本、数据边界），不含展示名称。 */
-  function capabilityFingerprint(capability, credentials) {
+  /** 执行内容摘要：只包含会改变执行结果的字段（配置、凭证值、版本、内容摘要、数据边界），不含展示名称。 */
+  function capabilityFingerprint(capability, credentials, contentDigest = null) {
     const refs = capability.target === 'host' ? capability.credentialRefs ?? [] : [];
     return createHash('sha256').update(JSON.stringify([
       capability.kind, capability.target, capability.targetVersion,
+      normalizeDigest(contentDigest),
       capability.dataBoundary ?? null,
       capability.effectiveConfig ?? null,
       refs.map((ref) => [ref, credentials?.[ref] ?? null]),
@@ -331,17 +440,17 @@ export function createPluginManager({
   }
 
   /**
-   * 需要在安全边界重建绑定的能力：仍获授权，但执行内容（版本/配置/凭据值）已变。
+   * 需要在安全边界重建绑定的能力：仍获授权，但执行内容（版本/内容摘要/配置/凭据值）已变。
    * 不立即撤销授权、不结束任务；调用方在 Bot 空闲时通过 applyBot 切换，
    * 切换前旧绑定继续以原授权服务已在飞的固定工作。
    */
-  function changedGrants(botId, capabilities, credentials) {
+  function changedGrants(botId, capabilities, credentials, digests = null) {
     const desired = new Map();
     for (const capability of capabilities ?? []) desired.set(capability.installationId, capability);
     const changed = [];
     for (const [id, capability] of desired) {
       if (!canBind(capability) || !boundEntry(botId, id)) continue;
-      if (fingerprints.get(botKey(botId, id)) !== capabilityFingerprint(capability, credentials)) changed.push(id);
+      if (fingerprints.get(botKey(botId, id)) !== capabilityFingerprint(capability, credentials, resolveCapabilityDigest(capability, digests))) changed.push(id);
     }
     return changed;
   }
@@ -352,13 +461,17 @@ export function createPluginManager({
    */
   function dropGrants(botId, installationIds) {
     const dropped = [];
+    let invalidated = false;
     for (const id of installationIds ?? []) {
+      const key = botKey(botId, id);
       const hadGrant = policy.get(botId)?.delete(id) === true;
-      fingerprints.delete(botKey(botId, id));
-      authorizations.delete(botKey(botId, id));
-      degraded.delete(botKey(botId, id));
+      const hadFp = fingerprints.delete(key);
+      const hadAuth = authorizations.delete(key);
+      degraded.delete(key);
       if (hadGrant) dropped.push(id);
+      if (hadGrant || hadFp || hadAuth) invalidated = true;
     }
+    if (invalidated) appliedSets.delete(botId);
     return dropped;
   }
 
@@ -400,7 +513,7 @@ export function createPluginManager({
   }
 
   async function releaseInstance(instance) {
-    if (!instance || instance.bots.size > 0) return;
+    if (!instance || instance.bots.size > 0 || instances.get(instance.key) !== instance) return;
     instances.delete(instance.key);
     if (instance.taskExtension) registry.uninstall(instance.taskExtension);
     await instance.plugin.close();
@@ -408,11 +521,13 @@ export function createPluginManager({
 
   /** 撤销一个 Bot/能力绑定：先收紧授权，再关闭贡献，错误只收集不抛出。
       extensionAlreadyReplaced：同名新扩展已原位替换旧扩展——按名 uninstall 会误删新扩展。
-      retainInstance：同版本实例上有暂存未发布的新绑定——bots 暂空时不能 close 实例。 */
-  async function releaseEntry(id, botId, notify, { extensionAlreadyReplaced = false, retainInstance = false } = {}) {
+      retainInstance：同版本实例上有暂存未发布的新绑定——bots 暂空时不能 close 实例。
+      skipQuiesce：调用方已在排空前执行过 quiesce，避免重复上报同一 quiesce 错。 */
+  async function releaseEntry(id, botId, notify, { extensionAlreadyReplaced = false, retainInstance = false, skipQuiesce = false } = {}) {
     policy.get(botId)?.delete(id);
     fingerprints.delete(botKey(botId, id));
     authorizations.delete(botKey(botId, id));
+    appliedSets.delete(botId);
     const found = boundEntry(botId, id);
     if (!found) return [];
     const { instance, entry } = found;
@@ -422,7 +537,9 @@ export function createPluginManager({
     if (notify) {
       try { await entry.bot.onPolicyChanged?.(notify); } catch (err) { errors.push(err); }
     }
-    try { await entry.bot.quiesce(); } catch (err) { errors.push(err); }
+    if (!skipQuiesce) {
+      try { await entry.bot.quiesce(); } catch (err) { errors.push(err); }
+    }
     try { await entry.bot.close(); } catch (err) { errors.push(err); }
     if (!retainInstance) {
       try { await releaseInstance(instance); } catch (err) { errors.push(err); }
@@ -430,19 +547,28 @@ export function createPluginManager({
     return errors;
   }
 
-  /** 打开（或复用）一个精确版本的安装实例；不同版本实例可并存，由各自的 Bot 绑定持有。 */
-  async function openInstance(capability) {
+  /** 打开（或复用）一个精确版本与内容摘要的安装实例；不同版本或同版本不同内容实例可并存，由各自 Bot 绑定持有。 */
+  async function openInstance(capability, contentDigest = null) {
     const id = capability.installationId;
-    const key = instanceKey(id, capability.targetVersion, capability.dataBoundary);
+    const wantedDigest = normalizeDigest(contentDigest);
+    const key = instanceKey(id, capability.targetVersion, capability.dataBoundary, wantedDigest);
     const existing = instances.get(key);
     if (existing) return { instance: existing, created: false };
     let installed = null;
     if (!(capability.kind === 'mcp' && capability.target === 'center')) {
-      // 精确版本选择器：当前指针已移动时仍取回已准备的旧版本（pin 恢复）。
-      installed = await installer.getInstalled(id, { version: capability.targetVersion });
-      if (!installed || installed.version !== capability.targetVersion) {
+      // 精确版本 + 内容摘要选择器：消除同版本不同内容歧义，并支持 pin 恢复旧版本。
+      const selector = wantedDigest
+        ? { version: capability.targetVersion, digest: wantedDigest }
+        : { version: capability.targetVersion };
+      installed = await installer.getInstalled(id, selector);
+      if (
+        !installed ||
+        installed.version !== capability.targetVersion ||
+        (wantedDigest && installed.digest && normalizeDigest(installed.digest) !== wantedDigest)
+      ) {
         throw error('CAPABILITY_NOT_INSTALLED', 'capability version is not installed');
       }
+      if (installed.manifest?.id) knownManifestIds.set(id, installed.manifest.id);
     }
     const checkTarget = (requestedId, botId, allowPreparation) => {
       if (requestedId !== id) throw error('FORBIDDEN', 'capability does not match');
@@ -565,8 +691,17 @@ export function createPluginManager({
     const plugin = capability.kind === 'mcp' ? await createMcpDriver(args)
       : capability.kind === 'skill' ? await createSkillDriver(args)
       : await loadNativePlugin({ ...args, entry: manifest.components?.host?.entry });
-    const instance = { key, installationId: id, kind: capability.kind, plugin, manifest, version: capability.targetVersion,
-      bots: new Map(), taskExtension: null };
+    const instance = {
+      key,
+      installationId: id,
+      kind: capability.kind,
+      plugin,
+      manifest,
+      version: capability.targetVersion,
+      digest: normalizeDigest(installed?.digest) ?? wantedDigest,
+      bots: new Map(),
+      taskExtension: null,
+    };
     instances.set(key, instance);
     if (plugin.durableTasks?.length) {
       // 任务定义名在 registry 全局唯一：同一安装的其他版本仍在服务时无法共存，
@@ -603,7 +738,7 @@ export function createPluginManager({
   }
 
   /** 准备单个 Bot/能力绑定；失败时只清理本次新建的实例，不影响其他 Bot 或能力。 */
-  async function stageEntry(bot, capability, { deviceId, credentials }) {
+  async function stageEntry(bot, capability, { deviceId, credentials, contentDigest = null }) {
     const id = capability.installationId;
     const botId = bot.botId;
     const scopedCredentials = Object.create(null);
@@ -613,7 +748,8 @@ export function createPluginManager({
     }
     let opened = null;
     try {
-      opened = await openInstance(capability);
+      opened = await openInstance(capability, contentDigest);
+      const effectiveDigest = normalizeDigest(contentDigest ?? opened.instance.digest);
       const context = { deviceId, botId, installationId: id,
         effectiveConfig: capability.effectiveConfig, credentials: Object.freeze(scopedCredentials) };
       round?.preparing.add(botKey(botId, id));
@@ -623,7 +759,7 @@ export function createPluginManager({
         const extension = defineExtension({ name: nameFor(id, capability.targetVersion, botId), ...guardContributions(contribution, id, botId, capability.kind === 'skill') });
         return { id, instance: opened.instance, created: opened.created,
           entry: { bot: contribution, context, extension },
-          fingerprint: capabilityFingerprint(capability, credentials),
+          fingerprint: capabilityFingerprint(capability, credentials, effectiveDigest),
           authorization: authorizationFingerprint(capability, credentials) };
       } finally { round?.preparing.delete(botKey(botId, id)); }
     } catch (err) {
@@ -705,12 +841,49 @@ export function createPluginManager({
     return known;
   }
 
-  function keepSet(botId, desired, credentials, active, { degradeUnavailable = false } = {}) {
+  async function resolveCapabilityDigests(capabilities, digests = null) {
+    const resolved = Object.create(null);
+    for (const capability of capabilities ?? []) {
+      const id = capability?.installationId;
+      if (!id) continue;
+      const planDigest = resolveCapabilityDigest(capability, digests);
+      if (planDigest) {
+        resolved[id] = { version: capability.targetVersion, digest: planDigest };
+      }
+      if (
+        !(capability.kind === 'mcp' && capability.target === 'center') &&
+        typeof installer?.getInstalled === 'function'
+      ) {
+        const needDigest = !planDigest && canBind(capability);
+        const needManifestForNotReady = !canBind(capability) && capability.authorized === true && !knownManifestIds.has(id);
+        if (needDigest || needManifestForNotReady) {
+          try {
+            const selector = planDigest
+              ? { version: capability.targetVersion, digest: planDigest }
+              : { version: capability.targetVersion };
+            const installed = await installer.getInstalled(id, selector);
+            knownManifestIds.set(id, installed?.manifest?.id ?? null);
+            if (needDigest) {
+              const installedDigest = normalizeDigest(installed?.digest);
+              if (installedDigest) {
+                resolved[id] = { version: capability.targetVersion, digest: installedDigest };
+              }
+            }
+          } catch {
+            /* 安装查询失败留给后续 stageEntry/openInstance 处理 */
+          }
+        }
+      }
+    }
+    return resolved;
+  }
+
+  function keepSet(botId, desired, credentials, active, { degradeUnavailable = false, digests = null } = {}) {
     const keep = new Set();
     for (const [id, capability] of desired) {
       if (!canBind(capability)) continue;
       const bound = boundEntry(botId, id);
-      const fp = capabilityFingerprint(capability, credentials);
+      const fp = capabilityFingerprint(capability, credentials, resolveCapabilityDigest(capability, digests));
       // A missing or partial Google catalog is a soft failure, not a permanent pin for configured products.
       // During degraded-mode per-turn admission, honor per-capability cooldown before re-probing.
       if (id === GOOGLE_WORKSPACE_INSTALLATION_ID) {
@@ -726,9 +899,18 @@ export function createPluginManager({
           continue;
         }
       }
-      if (active && bound && fingerprints.get(botKey(botId, id)) === fp) {
+      if (!active || !bound || fingerprints.get(botKey(botId, id)) !== fp) continue;
+      const prev = degraded.get(botKey(botId, id));
+      // 持久本地存储故障：不逐轮拆装，保持现有绑定直到配置/版本变更或真实成功使用。
+      if (prev?.recovery === 'persistent' && prev.fingerprint === fp) {
         keep.add(id);
+        continue;
       }
+      // 已关闭或标记可恢复重建的损坏绑定不得继续复用；退避期由准入逻辑统一控制，不留半死实例。
+      if (bound.entry.bot.isClosed?.() === true || (prev?.recovery === 'rebuild' && prev.fingerprint === fp)) {
+        continue;
+      }
+      keep.add(id);
     }
     return keep;
   }
@@ -824,7 +1006,7 @@ export function createPluginManager({
    * 调用方须保证该 Bot 已在安全边界（无在飞原生工作）。
    */
   async function applyBotAtomic(bot, capabilities, {
-    deviceId, credentials, setId, degradeUnavailable = false, prepareErrors = null, excludedByModel = new Set(),
+    deviceId, credentials, setId, degradeUnavailable = false, prepareErrors = null, excludedByModel = new Set(), digests = null,
   }) {
     const botId = bot.botId;
     const capabilityErrors = [];
@@ -836,8 +1018,8 @@ export function createPluginManager({
     };
     const desired = desiredMap(capabilities);
     const known = knownIds(botId, desired);
-    syncUnavailableDesiredState(botId, desired, known, excludedByModel, credentials);
-    const keep = keepSet(botId, desired, credentials, active, { degradeUnavailable });
+    syncUnavailableDesiredState(botId, desired, known, excludedByModel, credentials, digests);
+    const keep = keepSet(botId, desired, credentials, active, { degradeUnavailable, digests });
 
     // 1. 暂存全部新绑定（旧绑定仍在线）；严格模式下任一失败即整体放弃，降级模式下按能力隔离并支持退避。
     round = { preparing: new Set(), enabled: new Set() };
@@ -848,23 +1030,34 @@ export function createPluginManager({
       for (const id of known) {
         const capability = desired.get(id);
         if (!capability || !canBind(capability) || keep.has(id)) continue;
-        const fp = capabilityFingerprint(capability, credentials);
-        if (degradeUnavailable && !boundEntry(botId, id)) {
+        const contentDigest = resolveCapabilityDigest(capability, digests);
+        const fp = capabilityFingerprint(capability, credentials, contentDigest);
+        if (degradeUnavailable) {
           const prev = degraded.get(botKey(botId, id));
-          if (prev && !prev.partial && prev.fingerprint === fp && now() < prev.retryAfter) {
+          const existingBound = boundEntry(botId, id);
+          if (
+            prev && !prev.partial && prev.recovery !== 'persistent' && prev.recovery !== 'verify' &&
+            prev.fingerprint === fp && now() < prev.retryAfter &&
+            (!existingBound || prev.recovery === 'rebuild')
+          ) {
             fail(id, error(prev.code, prev.message), { fatal: false });
             continue;
           }
         }
         try {
-          staged.push(await stageEntry(bot, capability, { deviceId, credentials }));
+          staged.push(await stageEntry(bot, capability, { deviceId, credentials, contentDigest }));
         } catch (err) {
           const effectiveErr = err?.code === 'CAPABILITY_NOT_INSTALLED' && prepareErrors?.has(id)
             ? prepareErrors.get(id)
             : err;
           fail(id, effectiveErr, { fatal: !degradeUnavailable });
-          if (degradeUnavailable) recordDegraded(botId, capability, fp, effectiveErr);
-          else blocked = true;
+          if (degradeUnavailable) {
+            recordDegraded(botId, capability, fp, effectiveErr, {
+              recovery: isHindsightCapability(id) ? 'rebuild' : null,
+            });
+          } else {
+            blocked = true;
+          }
         }
       }
     } finally { round = null; }
@@ -973,7 +1166,9 @@ export function createPluginManager({
           registry.install(stagedEntry.entry.extension);
         } catch (err) {
           fail(stagedEntry.id, err, { fatal: false });
-          recordDegraded(botId, desired.get(stagedEntry.id), stagedEntry.fingerprint, err);
+          recordDegraded(botId, desired.get(stagedEntry.id), stagedEntry.fingerprint, err, {
+            recovery: isHindsightInstance(stagedEntry.instance) ? 'rebuild' : null,
+          });
           preGranted.delete(stagedEntry.id);
           await dropStaged(stagedEntry);
           continue;
@@ -983,7 +1178,9 @@ export function createPluginManager({
             await stagedEntry.entry.bot.activate();
           } catch (err) {
             fail(stagedEntry.id, err, { fatal: false });
-            recordDegraded(botId, desired.get(stagedEntry.id), stagedEntry.fingerprint, err);
+            recordDegraded(botId, desired.get(stagedEntry.id), stagedEntry.fingerprint, err, {
+              recovery: isHindsightInstance(stagedEntry.instance) ? 'rebuild' : null,
+            });
             preGranted.delete(stagedEntry.id);
             try { registry.uninstall(stagedEntry.entry.extension); } catch { /* 卸载失败不掩盖原错误 */ }
             if (replacedByName.has(stagedEntry.entry.extension.name)) {
@@ -1057,14 +1254,15 @@ export function createPluginManager({
    * 调用方须保证该 Bot 已在安全边界（空闲）。
    */
   async function applyBot(bot, capabilities, {
-    deviceId, credentials, atomic = false, setId = null, degradeUnavailable = false, prepareErrors = null,
+    deviceId, credentials, atomic = false, setId = null, degradeUnavailable = false, prepareErrors = null, digests = null,
   }) {
     const resolved = await capabilitiesForModel(bot.botId, capabilities);
     capabilities = resolved.capabilities;
     const excludedByModel = resolved.excludedIds;
+    const effectiveDigests = await resolveCapabilityDigests(capabilities, digests);
     if (atomic) {
       return applyBotAtomic(bot, capabilities, {
-        deviceId, credentials, setId, degradeUnavailable, prepareErrors, excludedByModel,
+        deviceId, credentials, setId, degradeUnavailable, prepareErrors, excludedByModel, digests: effectiveDigests,
       });
     }
     const botId = bot.botId;
@@ -1078,13 +1276,23 @@ export function createPluginManager({
     };
     const desired = desiredMap(capabilities);
     const known = knownIds(botId, desired);
-    syncUnavailableDesiredState(botId, desired, known, excludedByModel, credentials);
-    const keep = keepSet(botId, desired, credentials, active);
+    syncUnavailableDesiredState(botId, desired, known, excludedByModel, credentials, effectiveDigests);
+    const keep = keepSet(botId, desired, credentials, active, { digests: effectiveDigests });
+    const inRebuildBackoff = new Set();
+    for (const id of known) {
+      const capability = desired.get(id);
+      if (!capability || !canBind(capability) || keep.has(id)) continue;
+      const fp = capabilityFingerprint(capability, credentials, resolveCapabilityDigest(capability, effectiveDigests));
+      const prev = degraded.get(botKey(botId, id));
+      if (prev?.recovery === 'rebuild' && prev.fingerprint === fp && now() < prev.retryAfter) {
+        inRebuildBackoff.add(id);
+      }
+    }
     const granted = new Map();
     for (const id of keep) granted.set(id, desired.get(id));
     policy.set(botId, granted);
 
-    // 2. 释放被替换或移除的旧绑定。
+    // 2. 释放被替换、移除或进入重建退避的旧绑定（不留已失权半死实例；退避期内不重建）。
     const releasedIds = new Set();
     for (const id of known) {
       if (keep.has(id)) continue;
@@ -1099,7 +1307,7 @@ export function createPluginManager({
     grantAuthorizedExtras(botId, desired, granted, credentials);
     policy.set(botId, granted);
 
-    // 3. 准备新绑定，单个能力失败隔离（非原子刷新始终跳过退避立即探测）。
+    // 3. 准备新绑定，单个能力失败隔离（常规刷新对普通 MCP 立即探测，但尊重 Hindsight 重建退避）。
     round = { preparing: new Set(), enabled: new Set() };
     for (const [id, capability] of desired) if (capability.enabled === true) round.enabled.add(botKey(botId, id));
     const staged = [];
@@ -1107,12 +1315,22 @@ export function createPluginManager({
       for (const id of known) {
         const capability = desired.get(id);
         if (!capability || !canBind(capability) || keep.has(id)) continue;
-        const fp = capabilityFingerprint(capability, credentials);
+        if (inRebuildBackoff.has(id)) {
+          const prev = degraded.get(botKey(botId, id));
+          if (prev) fail(id, error(prev.code, prev.message));
+          continue;
+        }
+        const contentDigest = resolveCapabilityDigest(capability, effectiveDigests);
+        const fp = capabilityFingerprint(capability, credentials, contentDigest);
         try {
-          staged.push(await stageEntry(bot, capability, { deviceId, credentials }));
+          staged.push(await stageEntry(bot, capability, { deviceId, credentials, contentDigest }));
         } catch (err) {
           fail(id, err);
-          recordDegraded(botId, capability, fp, err, { resetAttempts: true });
+          const hindsight = isHindsightCapability(id);
+          recordDegraded(botId, capability, fp, err, {
+            resetAttempts: !hindsight,
+            recovery: hindsight ? 'rebuild' : null,
+          });
         }
       }
     } finally { round = null; }
@@ -1143,7 +1361,11 @@ export function createPluginManager({
         registry.install(entry.extension);
       } catch (err) {
         fail(id, err);
-        recordDegraded(botId, desired.get(id), stagedEntry.fingerprint, err, { resetAttempts: true });
+        const hindsight = isHindsightInstance(instance);
+        recordDegraded(botId, desired.get(id), stagedEntry.fingerprint, err, {
+          resetAttempts: !hindsight,
+          recovery: hindsight ? 'rebuild' : null,
+        });
         await dropStaged(stagedEntry);
         continue;
       }
@@ -1156,7 +1378,11 @@ export function createPluginManager({
         try { await entry.bot.activate(); }
         catch (err) {
           fail(id, err);
-          recordDegraded(botId, desired.get(id), stagedEntry.fingerprint, err, { resetAttempts: true });
+          const hindsight = isHindsightInstance(instance);
+          recordDegraded(botId, desired.get(id), stagedEntry.fingerprint, err, {
+            resetAttempts: !hindsight,
+            recovery: hindsight ? 'rebuild' : null,
+          });
           await releaseEntry(id, botId, { enabled: false, effectiveConfig: entry.context.effectiveConfig });
           granted.delete(id);
           policy.set(botId, granted);
@@ -1190,7 +1416,12 @@ export function createPluginManager({
           capabilityErrors.push({ botId, installationId: instance.installationId, error: describe(err) });
           const currentCap = policy.get(botId)?.get(instance.installationId);
           const fp = fingerprints.get(botKey(botId, instance.installationId)) ?? '';
-          if (currentCap) recordDegraded(botId, currentCap, fp, err, { resetAttempts: true });
+          if (currentCap) {
+            recordDegraded(botId, currentCap, fp, err, {
+              resetAttempts: true,
+              recovery: isHindsightInstance(instance) ? 'rebuild' : null,
+            });
+          }
           // 半激活的能力必须撤销授权，不能沿用旧权限继续执行。
           await releaseEntry(instance.installationId, botId, { enabled: false, effectiveConfig: entry.context.effectiveConfig });
         }
@@ -1200,17 +1431,35 @@ export function createPluginManager({
     return { capabilityErrors };
   }
 
-  async function quiesce() {
+  async function teardownAll(errorMessage) {
     active = false;
+    accepting = false;
     for (const action of activeActions) action.controller.abort(error('CENTER_OFFLINE', 'center is offline'));
     const errors = [];
-    for (const instance of instances.values()) {
-      for (const entry of instance.bots.values()) {
+    for (const instance of [...instances.values()]) {
+      for (const entry of [...instance.bots.values()]) {
         try { await entry.bot.quiesce(); } catch (err) { errors.push(err); }
       }
     }
     await Promise.allSettled([...activeOperations.keys(), ...[...activeActions].map((action) => action.operation)]);
-    if (errors.length) throw new AggregateError(errors, 'plugin quiesce failed');
+    for (const instance of [...instances.values()]) {
+      for (const botId of [...instance.bots.keys()]) {
+        errors.push(...await releaseEntry(instance.installationId, botId, null, { skipQuiesce: true, retainInstance: true }));
+      }
+      try { await releaseInstance(instance); } catch (err) { errors.push(err); }
+    }
+    instances = new Map();
+    policy = new Map();
+    fingerprints.clear();
+    authorizations.clear();
+    appliedSets.clear();
+    degraded.clear();
+    knownManifestIds.clear();
+    if (errors.length) throw new AggregateError(errors, errorMessage);
+  }
+
+  async function quiesce() {
+    await teardownAll('plugin quiesce failed');
   }
 
   function extensionsFor(botId) {
@@ -1355,25 +1604,118 @@ export function createPluginManager({
     }, botId);
   }
 
-  async function beforeRequest(request, api, context) {
+  function classifyOptionalHindsightFailure(entry, err) {
+    const code = typeof err?.code === 'string' ? err.code : null;
+    const closedBinding = entry?.bot?.isClosed?.() === true;
+    const legacyInactive = code === 'EXTENSION_DISABLED' && err?.message === 'Hindsight is not active.';
+    // 绝不把任意 EXTENSION_DISABLED 当可恢复；仅确证绑定已关闭或旧 Hindsight 特有信号（且已二次确认授权/归属）才降级。
+    if (code === 'EXTENSION_DISABLED' && !closedBinding && !legacyInactive) return null;
+    if (code && HINDSIGHT_STORE_FATAL_CODES.has(code)) {
+      return { code: 'MEMORY_STORE_FAILED', recovery: 'persistent' };
+    }
+    if ((code && HINDSIGHT_RECOVERABLE_CODES.has(code)) || closedBinding || legacyInactive) {
+      return { code: 'MEMORY_UNAVAILABLE', recovery: 'rebuild' };
+    }
+    return { code: 'MEMORY_UNAVAILABLE', recovery: null };
+  }
+
+  async function beforeRequest(request, api, context, { onTurnNotice } = {}) {
     const botId = await services.resolveConversationBot(api.conversationId);
     let result = request;
-    for (const instance of instances.values()) {
+    const emittedHindsightIds = new Set();
+    const emitNotice = (notice) => {
+      if (!notice || typeof notice !== 'object') return;
+      if (notice.capability === 'hindsight' && notice.installationId) {
+        emittedHindsightIds.add(notice.installationId);
+      }
+      if (typeof onTurnNotice === 'function') onTurnNotice(notice);
+    };
+    for (const instance of [...instances.values()]) {
       if (nativeHistoryExcludes(botId, instance)) continue;
       const entry = instance.bots.get(botId);
       const hook = entry?.bot.requestContributions?.beforeRequest;
       if (!hook) continue;
       const id = instance.installationId;
-      result = await runAccepted(async () => {
-        context.abortSignal?.throwIfAborted();
+      const hindsight = isHindsightInstance(instance);
+      let skipped = false;
+      const hookOptions = {
+        onTurnNotice(notice) {
+          if (!notice || typeof notice !== 'object') return;
+          emitNotice({
+            capability: hindsight ? 'hindsight' : notice.capability,
+            installationId: id,
+            code: notice.code,
+            ...(notice.impact ? { impact: notice.impact } : {}),
+          });
+        },
+        ...(hindsight ? { markSkipped() { skipped = true; } } : {}),
+      };
+      try {
+        result = await runAccepted(async () => {
+          context.abortSignal?.throwIfAborted();
+          await checkOwner(botId, id, api.conversationId);
+          context.abortSignal?.throwIfAborted();
+          const next = { ...result, ...(await hook(result, api, context, hookOptions)) };
+          context.abortSignal?.throwIfAborted();
+          await checkOwner(botId, id, api.conversationId);
+          context.abortSignal?.throwIfAborted();
+          return next;
+        }, botId);
+        // 真正成功使用 Hindsight 后清除对应故障/待核验记录（不凭 activate 成功冒充，跳过或发出召回告警时不清除）。
+        if (hindsight && !skipped && !emittedHindsightIds.has(id)) degraded.delete(botKey(botId, id));
+      } catch (err) {
+        if (!hindsight || context?.abortSignal?.aborted || err?.name === 'SessionFailed' || !isOnline()) throw err;
+        const code = typeof err?.code === 'string' ? err.code : null;
+        if (code && NON_DEGRADABLE_CODES.has(code)) throw err;
+        // 二次确认绑定、授权与会话归属均仍有效才允许降级；撤销/离线/跨会话一律 fail-closed。
+        if (boundEntry(botId, id)?.entry !== entry) throw err;
         await checkOwner(botId, id, api.conversationId);
-        context.abortSignal?.throwIfAborted();
-        const next = { ...result, ...(await hook(result, api, context)) };
-        context.abortSignal?.throwIfAborted();
-        await checkOwner(botId, id, api.conversationId);
-        context.abortSignal?.throwIfAborted();
-        return next;
-      }, botId);
+        const classified = classifyOptionalHindsightFailure(entry, err);
+        if (!classified) throw err;
+        const cap = policy.get(botId)?.get(id) ?? {
+          installationId: id,
+          kind: instance.kind ?? 'plugin',
+          effectiveConfig: entry?.context?.effectiveConfig ?? {},
+        };
+        const key = botKey(botId, id);
+        const fp = fingerprints.get(key) ?? '';
+        const prev = degraded.get(key);
+        if (classified.recovery === 'persistent') {
+          recordDegraded(botId, cap, fp, error(classified.code, SAFE_ERROR_MESSAGES[classified.code]), {
+            recovery: 'persistent',
+          });
+        } else if (classified.recovery === 'rebuild') {
+          const repeatedAfterRebuild = prev && prev.fingerprint === fp && (prev.recovery === 'verify' || prev.attempts > 0);
+          recordDegraded(botId, cap, fp, error(classified.code, SAFE_ERROR_MESSAGES[classified.code]), {
+            recovery: 'rebuild',
+            immediate: !repeatedAfterRebuild,
+          });
+          appliedSets.delete(botId);
+        }
+        emitNotice({
+          capability: 'hindsight',
+          installationId: id,
+          code: classified.code,
+          impact: hindsightImpactFor(botId, entry?.context?.effectiveConfig?.mode ?? null),
+        });
+      }
+    }
+    // 准入/部署阶段已降级（未绑定、持久故障或 CAPABILITY_NOT_READY）的已授权 Hindsight 同样向用户发出非阻断告警。
+    for (const item of degraded.values()) {
+      if (item.botId !== botId || item.recovery === 'verify' || emittedHindsightIds.has(item.installationId)) continue;
+      if (!isHindsightCapability(item.installationId)) continue;
+      const noticeCode = item.code === 'CAPABILITY_NOT_READY'
+        ? 'MEMORY_NOT_READY'
+        : (item.code === 'MEMORY_STORE_FAILED' || HINDSIGHT_STORE_FATAL_CODES.has(item.code)
+            ? 'MEMORY_STORE_FAILED'
+            : 'MEMORY_UNAVAILABLE');
+      const mode = item.mode ?? policy.get(botId)?.get(item.installationId)?.effectiveConfig?.mode ?? null;
+      emitNotice({
+        capability: 'hindsight',
+        installationId: item.installationId,
+        code: noticeCode,
+        impact: hindsightImpactFor(botId, mode),
+      });
     }
     return result;
   }
@@ -1385,7 +1727,6 @@ export function createPluginManager({
       throw error('INVALID_ARGUMENT', 'invalid capability action request');
     }
     if (request.deviceId !== host.deviceId) throw error('FORBIDDEN', 'device does not match');
-    degraded.delete(botKey(request.botId, installationId));
     assertCapabilityAllowed(request.botId, installationId);
     const found = boundEntry(request.botId, installationId);
     const entry = found?.entry;
@@ -1430,21 +1771,7 @@ export function createPluginManager({
   }
 
   async function close() {
-    const errors = [];
-    for (const instance of [...instances.values()]) {
-      for (const botId of [...instance.bots.keys()]) {
-        errors.push(...await releaseEntry(instance.installationId, botId, null));
-      }
-      try { await releaseInstance(instance); } catch (err) { errors.push(err); }
-    }
-    instances = new Map();
-    policy = new Map();
-    fingerprints.clear();
-    authorizations.clear();
-    appliedSets.clear();
-    degraded.clear();
-    active = false;
-    if (errors.length) throw new AggregateError(errors, 'plugin cleanup failed');
+    await teardownAll('plugin cleanup failed');
   }
 
   return {

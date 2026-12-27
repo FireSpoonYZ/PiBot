@@ -9,11 +9,13 @@ import { openCenterManagement } from '../native';
 import { ErrorNotice, errorText, useText } from '../ui';
 import { ModelPicker } from './ModelPicker';
 import { Badge, Chips, Disclosure, LoadingState, Row, Section, SettingsSheet, type ChoiceOption } from './primitives';
+import {
+  INHERIT_THINKING_LEVEL,
+  resolveThinkingLevelState,
+  type BotThinkingChoiceValue,
+} from './thinkingLevels';
 import { toolModeFromSelection, type BotModelConfigState, type ToolMode } from './useBotModelConfig';
 import './model-settings.css';
-
-const INHERIT = '__inherit';
-const STANDARD_THINKING_LEVELS = ['off', 'low', 'medium', 'high', 'max'] as const;
 
 export interface ModelSettingsPageProps {
   state: BotModelConfigState;
@@ -34,19 +36,6 @@ export function ModelSettingsPage({
   const { config, catalog, draft, busy } = state;
   const models: ModelCatalogEntry[] = catalog?.models ?? [];
 
-  const levelLabel = (level: string) => {
-    switch (level) {
-      case 'off': return t('关闭', 'Off');
-      case 'minimal': return t('极低', 'Minimal');
-      case 'low': return t('低', 'Low');
-      case 'medium': return t('中', 'Medium');
-      case 'high': return t('高', 'High');
-      case 'xhigh': return t('很高', 'X-High');
-      case 'max': return t('最高', 'Max');
-      default: return level;
-    }
-  };
-
   const toolModeLabel = (mode: Exclude<ToolMode, 'inherit'>) => {
     switch (mode) {
       case 'standard': return t('标准工具调用', 'Standard tool calling');
@@ -66,7 +55,9 @@ export function ModelSettingsPage({
   const effectiveModelRef =
     typeof draft.modelRef === 'string' && draft.modelRef.trim()
       ? draft.modelRef
-      : (config?.global.modelRef ?? config?.effective.modelRef ?? null);
+      : draft.modelRef === null
+        ? null
+        : (config?.global.modelRef ?? config?.effective.modelRef ?? null);
 
   const effectiveModelEntry = effectiveModelRef
     ? (models.find(model => model.modelRef === effectiveModelRef) as (ModelCatalogEntry & { providerName?: string; available?: boolean }) | undefined)
@@ -79,34 +70,13 @@ export function ModelSettingsPage({
   const effectiveUnavailable = effectiveModelEntry?.available === false;
   const isCustomModel = typeof draft.modelRef === 'string' && draft.modelRef.trim().length > 0;
 
-  const showThinking = Boolean(
-    config
-    && effectiveModelRef
-    && (effectiveModelEntry ? effectiveModelEntry.reasoning !== false : true),
-  );
-
-  const thinkingOptions: ChoiceOption<string>[] = config
-    ? [
-        {
-          value: INHERIT,
-          label: t('默认', 'Default'),
-          hint: config.global.thinkingLevel ? levelLabel(config.global.thinkingLevel) : undefined,
-        },
-        ...(typeof draft.thinkingLevel === 'string'
-          && !(STANDARD_THINKING_LEVELS as readonly string[]).includes(draft.thinkingLevel)
-          ? [{ value: draft.thinkingLevel, label: levelLabel(draft.thinkingLevel) }]
-          : []),
-        ...STANDARD_THINKING_LEVELS.map(level => ({
-          value: level,
-          label: levelLabel(level),
-        })),
-      ]
-    : [];
-
-  const thinkingValue =
-    typeof draft.thinkingLevel === 'string' && draft.thinkingLevel.trim()
-      ? draft.thinkingLevel
-      : INHERIT;
+  const thinkingState = resolveThinkingLevelState({
+    scope: 'bot',
+    model: config && effectiveModelRef ? effectiveModelEntry : null,
+    preference: draft.thinkingLevel,
+    globalPreference: config?.global.thinkingLevel,
+    t,
+  });
 
   const isAntigravity = effectiveModelRef?.startsWith(ANTIGRAVITY_PROVIDER_ID + '/') === true;
   const currentToolMode = isAntigravity ? 'codemode_only' : toolModeFromSelection(draft);
@@ -211,19 +181,48 @@ export function ModelSettingsPage({
   };
 
   const renderThinkingSection = () => {
-    if (!showThinking) return null;
+    if (!config || !thinkingState.visible) return null;
+    if (thinkingState.readOnly) {
+      return (
+        <Section
+          title={t('思考强度', 'Thinking level')}
+          hint={thinkingState.notice ?? undefined}
+        >
+          <Row
+            title={thinkingState.fixedLabel ?? thinkingState.summaryLabel}
+            subtitle={thinkingState.adaptationNotice && thinkingState.readOnlyNotice ? thinkingState.readOnlyNotice : undefined}
+            trailing={<Badge>{t('固定', 'Fixed')}</Badge>}
+          />
+        </Section>
+      );
+    }
+    const thinkingOptions: ChoiceOption<BotThinkingChoiceValue>[] = [
+      {
+        value: INHERIT_THINKING_LEVEL,
+        label: thinkingState.followGlobal.label,
+        hint: thinkingState.followGlobal.valueLabel,
+      },
+      ...thinkingState.options.map(option => ({
+        value: option.value,
+        label: option.label,
+      })),
+    ];
     return (
       <Section
         title={t('思考强度', 'Thinking level')}
+        action={<span className="bs-save-status">{thinkingState.summaryLabel}</span>}
         bare
-        hint={t('选择后立即生效。强度越高，响应越慢。', 'Applies immediately. Higher levels take longer.')}
+        hint={thinkingState.notice ?? t('选择后立即生效。强度越高，响应越慢。', 'Applies immediately. Higher levels take longer.')}
       >
         <Chips
           label={t('思考强度', 'Thinking level')}
-          value={thinkingValue}
+          value={thinkingState.activeChoiceValue}
           options={thinkingOptions}
           disabled={busy}
-          onChange={value => void state.selectThinkingLevel(value === INHERIT ? undefined : value)}
+          onChange={value => {
+            if (value === thinkingState.storedChoiceValue) return;
+            void state.selectThinkingLevel(value === INHERIT_THINKING_LEVEL ? undefined : value);
+          }}
         />
       </Section>
     );

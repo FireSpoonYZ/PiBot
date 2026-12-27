@@ -14,6 +14,7 @@ import { registerAntigravityRoutes } from './antigravity-routes.js';
 import { ANTIGRAVITY_PROVIDER_ID } from '../center-contract/antigravity.js';
 import { registerTaskRoutes } from './tasks.js';
 import { registerGoogleWorkspaceRoutes } from './google-workspace/routes.js';
+import { connectorTools, registerConnectorRoutes } from './connectors.js';
 import { GOOGLE_TOOL_CALL_BODY_LIMIT } from './google-workspace/constants.js';
 import { registerCenterFileRoutes } from './files-routes.js';
 import { CENTER_FILES_SSE_EVENT } from '../center-contract/files.js';
@@ -30,6 +31,11 @@ import {
   BOT_AVATAR_EYE_STYLES,
   BOT_AVATAR_MOUTH_STYLES,
 } from '../center-contract/operations/bots.js';
+import { taxiOperations } from '../center-contract/operations/amap.js';
+import { isValidReadingBotGroups } from '../center-contract/reading-sync.js';
+
+const TAXI_OPERATIONS = new Set(taxiOperations.map(op => op.name));
+const TAXI_WRITE_OPERATIONS = new Set(taxiOperations.filter(op => !op.readOnly).map(op => op.name));
 
 const HOST_EVENT_CAPABILITIES = JSON.stringify({ protocol: CENTER_HOST_EVENTS_PROTOCOL, events: [...CENTER_HOST_ADVERTISED_EVENTS] });
 // Explicit whitelist of SSE event names permitted on /api/host/events.
@@ -56,7 +62,7 @@ function createRouteAjv() {
 let ajv = createRouteAjv();
 const schemaByRef = new WeakMap();
 const schemaByJson = new Map();
-function checkSchema(schema, value) {
+export function checkSchema(schema, value) {
   let validator = schema && typeof schema === 'object' ? schemaByRef.get(schema) : undefined;
   if (!validator) {
     const cacheKey = JSON.stringify(schema);
@@ -98,6 +104,7 @@ const readingSyncSchema = {
         keys: { type: 'array', maxItems: 128, uniqueItems: true, items: readingKey },
       },
     },
+    botGroups: { type: 'object' },
   },
 };
 const providerSchema = {
@@ -199,6 +206,15 @@ const putBotMemoryPolicySchema = {
   },
   additionalProperties: false,
 };
+const putLearningPolicySchema = {
+  type: 'object',
+  required: ['expectedRevision', 'enabled'],
+  properties: {
+    expectedRevision: revision,
+    enabled: { type: 'boolean' },
+  },
+  additionalProperties: false,
+};
 function validate(schema, value) { if (!checkSchema(schema, value)) fail('VALIDATION_FAILED', 'Invalid input'); return value; }
 /** Hosts report these; 'pending' is derived by the center and never accepted. */
 const runtimeStatuses = ['applying', 'waiting-idle', 'applied', 'failed'];
@@ -245,7 +261,7 @@ function assertConfigCredentials(schema, value) {
 }
 
 
-export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, files, createOperations, listReleases, setReleasePublished }) {
+export function registerRoutes(app, { store, packages, bridge, execution, oauth, linkUrl, turns, skills, learning, botManagement, catalog, providerAuth, antigravity, publicUrl, vault, google, files, connectors, createOperations, listReleases, setReleasePublished }) {
   const streams = new Map();
   let closed = false;
   // Named events carry at most a small JSON hint (never business content);
@@ -300,24 +316,16 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     if (ownerActions) retainOwnerAction(ownerActions, method, path, handler);
     return app.route({ method, url: path, onRequest: write ? mutation : owner, handler, ...(bodyLimit !== undefined ? { bodyLimit } : {}) });
   };
-  store.pruneReadingSyncDevices(bridge.registry.get);
-  const passwordOwner = req => req.session?.get('owner') === true && req.session.get('passwordVerified') === true &&
-    !req.oauthDeviceId && !req.headers.authorization;
-  const readingCredentialVersion = reg => configTag('reading-sync', reg.deviceId, [reg.createdAt, reg.credentialVersion]);
-  const presentDevice = (device, includeReadingSync = false) => {
+  const presentDevice = device => {
     if (!device) return device;
     const reg = bridge.registry.get(device.deviceId);
     return {
       ...device,
       ...(reg?.platform ? { platform: reg.platform } : {}),
       oauthAdminEnabled: store.isDeviceOAuthGrantEnabled(device.deviceId),
-      ...(includeReadingSync && reg?.revokedAt === null ? {
-        readingSyncEnabled: store.isReadingSyncEnabled(reg),
-        readingSyncCredentialVersion: readingCredentialVersion(reg),
-      } : {}),
     };
   };
-  const listOwnerDevices = (includeReadingSync = false) => bridge.listDevices().map(device => presentDevice(device, includeReadingSync));
+  const listOwnerDevices = () => bridge.listDevices().map(device => presentDevice(device));
   const listHostDirectoryDevices = () => (typeof bridge.listDirectoryDevices === 'function'
     ? bridge.listDirectoryDevices().map(device => presentDevice(device))
     : listOwnerDevices());
@@ -472,7 +480,15 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     await catalog.apply();
     return changed({ models });
   }, true);
-  route('PUT', '/api/providers/:id/models/:modelId', async req => {
+  // Some reverse proxies decode %2F before forwarding namespaced model IDs.
+  function modelRoute(method, handler) {
+    route(method, '/api/providers/:id/models/:modelId', handler, true);
+    route(method, '/api/providers/:id/models/*', req => {
+      req.params.modelId = text(req.params['*'], 'Model ID');
+      return handler(req);
+    }, true);
+  }
+  modelRoute('PUT', async req => {
     const body = object(req.body);
     const validated = validate(modelSchema, body.value);
     const existing = store.listModels(req.params.id, { includeRemoved: true }).find(item => item.id === req.params.modelId);
@@ -485,34 +501,15 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     }, body.expectedRevision);
     await catalog.apply();
     return changed(value);
-  }, true);
-  route('DELETE', '/api/providers/:id/models/:modelId', async req => {
+  });
+  modelRoute('DELETE', async req => {
     const result = store.deleteModel(req.params.id, req.params.modelId);
     await catalog.apply();
     return changed(result);
-  }, true);
+  });
   route('GET', '/api/model-config', () => store.getModelConfig());
   route('PUT', '/api/model-config', putGlobalModelConfig, true);
-  route('GET', '/api/devices', req => listOwnerDevices(req.query.readingSync === '1' && passwordOwner(req)));
-  // A trust decision, not a reusable owner operation or a center:admin permission.
-  app.put('/api/devices/:deviceId/reading-sync', {
-    onRequest: [requireOwner, (req, reply, done) => {
-      if (!passwordOwner(req)) fail('FORBIDDEN', 'Password login required');
-      return app.csrfProtection(req, reply, done);
-    }],
-    bodyLimit: 1024,
-  }, req => {
-    const { deviceId } = req.params;
-    const reg = deviceId === bridge.deviceId ? null : bridge.registry.get(deviceId);
-    if (!reg || reg.revokedAt !== null) fail('NOT_FOUND', 'Device not found');
-    const body = object(req.body);
-    if (Object.keys(body).some(key => key !== 'enabled' && key !== 'credentialVersion') ||
-        typeof body.enabled !== 'boolean' || typeof body.credentialVersion !== 'string') fail('INVALID_ARGUMENT', 'Invalid reading sync grant');
-    if (body.credentialVersion !== readingCredentialVersion(reg)) fail('REVISION_CONFLICT', 'Reload devices before changing access');
-    store.pruneReadingSyncDevices(bridge.registry.get);
-    store.setReadingSyncEnabled(reg, body.enabled);
-    return { enabled: body.enabled };
-  });
+  route('GET', '/api/devices', () => listOwnerDevices());
   // 所有者登记/重绑设备：令牌只在本响应中返回一次，中心只保存其哈希，不写日志。
   route('POST', '/api/devices', (req, reply) => {
     const { displayName, platform, deviceId: requestedId, replaceExisting, deviceToken: requestedToken } = deviceRegistration(req.body);
@@ -832,6 +829,15 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     await reconcileAffectedDevices(req, affectedDeviceIds);
     return view;
   }, true);
+  route('GET', '/api/learning-policy', () => {
+    if (typeof learning?.getPolicy !== 'function') fail('NOT_FOUND', 'Learning policy is unavailable');
+    return learning.getPolicy();
+  });
+  route('PUT', '/api/learning-policy', req => {
+    if (typeof learning?.putPolicy !== 'function') fail('NOT_FOUND', 'Learning policy is unavailable');
+    const body = validate(putLearningPolicySchema, object(req.body));
+    return changed(learning.putPolicy(body));
+  }, true);
   route('POST', '/api/installations/:id/tools/list', async req => {
     const body = object(req.body); const deviceId = text(body.deviceId, 'deviceId'); const botId = text(body.botId, 'botId');
     if (execution.hasBuiltin?.(req.params.id)) {
@@ -931,7 +937,9 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     // Only the target Host may drive learning jobs directly; the owner may inspect,
     // configure, cancel, or trigger a Host-driven curate/review via bridge above.
     if (!['status', 'configure', 'cancel'].includes(body.action)) fail('FORBIDDEN', 'Learning jobs are driven by the target Host');
-    return learning.execute(scope, body);
+    const result = await learning.execute(scope, body);
+    if (body.action === 'configure') notify(scope.deviceId);
+    return result;
   }, true);
   route('POST', '/api/devices/:deviceId/bots/:botId/installations', req => botManagement.execute(botScope(req), object(req.body), { allowShared: true, callAction: action }), true);
   const oauthInput = req => ({ installationId: req.params.id, deviceId: text(req.body?.deviceId, 'deviceId'), botId: text(req.body?.botId, 'botId') });
@@ -953,6 +961,10 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   function snapshot(deviceId) {
     const value = store.getDeviceSnapshot(deviceId, linkUrl);
     for (const id of Object.keys(value.credentials)) assertPublicCredentialId(id);
+    if (connectors) value.connectorTools = connectorTools(connectors);
+    if (typeof learning?.getDeviceLearningPolicy === 'function') {
+      value.learningPolicy = learning.getDeviceLearningPolicy(deviceId);
+    }
     return value;
   }
   // Host 配置/部署条件读：标签是进程内随机密钥对 (域, 设备, 正文) 的 HMAC，不含也不可反推
@@ -1115,11 +1127,11 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     qrChallenges.delete(challengeId);
     req.session.regenerate();
     req.session.set('owner', true);
-    req.session.set('passwordVerified', false);
     req.session.set('ownerSessionId', randomBytes(16).toString('base64url'));
     return { status: 'approved', authenticated: true, csrfToken: reply.generateCsrf() };
   });
   registerWebhookRoutes(app, { store, bridge, route, host, publicUrl, notify: deviceId => notify(deviceId, 'webhook-ready') });
+  if (connectors) registerConnectorRoutes(app, { owner, mutation, notifyAll, ...connectors });
   if (google) registerGoogleWorkspaceRoutes(app, { route, store, bridge, notifyDevice: notify, notifyAll, learning, packages, publicUrl, google });
   const taskCoordinator = registerTaskRoutes({
     route,
@@ -1190,16 +1202,18 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   });
   app.post('/api/host/reading-sync', {
     onRequest: authenticate,
-    bodyLimit: 64 * 1024,
+    bodyLimit: 256 * 1024,
     config: { rateLimit: { hook: 'preHandler', max: 120, timeWindow: '1 minute', keyGenerator: req => req.centerDevice.deviceId } },
   }, (req, reply) => {
     const body = validate(readingSyncSchema, req.body);
+    if (body.botGroups !== undefined && !isValidReadingBotGroups(body.botGroups)) {
+      fail('VALIDATION_FAILED', 'Invalid input');
+    }
     // Credentials may have changed while the request body was in flight.
     const { deviceId, token } = req.centerDevice;
-    const device = bridge.registry.authenticate(deviceId, token);
-    if (!device) fail('UNAUTHENTICATED', 'Device authentication required');
+    if (!bridge.registry.authenticate(deviceId, token)) fail('UNAUTHENTICATED', 'Device authentication required');
     reply.header('Cache-Control', 'no-store');
-    return store.syncReading(device, body);
+    return store.syncReading(body);
   });
   host('GET', '/api/host/bot-presets', botPresets);
   host('GET', '/api/host/bot-directory', req => {
@@ -1279,12 +1293,15 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     if (scope.deviceId !== req.centerDevice.deviceId) fail('FORBIDDEN', 'Device mismatch');
     return skills.reportUse(scope, object(req.body));
   });
-  host('POST', '/api/host/devices/:deviceId/bots/:botId/learning', req => {
+  host('POST', '/api/host/devices/:deviceId/bots/:botId/learning', async req => {
     const scope = botScope(req);
     // The learning job's agent.run callbacks are handed to the initiating
     // Host; a forged cross-device source must never drive another Host's jobs.
     if (scope.deviceId !== req.centerDevice.deviceId) fail('FORBIDDEN', 'Device mismatch');
-    return learning.execute(scope, object(req.body));
+    const body = object(req.body);
+    const result = await learning.execute(scope, body);
+    if (body.action === 'configure') notify(scope.deviceId);
+    return result;
   }, LEARNING_BODY_LIMIT);
   host('POST', '/api/host/devices/:deviceId/bots/:botId/installations', req => botManagement.execute(botScope(req), object(req.body), { callAction: action }));
   host('GET', '/api/host/snapshot', async (req, reply) => sendHostConfig(req, reply, 'snapshot', snapshot(req.centerDevice.deviceId), snapshotTagExtra()));
@@ -1398,6 +1415,8 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
   }, 4 * 1024);
   const operations = createOperations?.({
     store, packages, bridge, execution, skills, learning, botManagement, catalog, notify, notifyAll, notifyInstallation, publicUrl, action, files,
+    amap: connectors?.amap, mijia: connectors?.mijia,
+    connectorTools: () => connectors && connectorTools(connectors),
     // Invoke the same domain callback, not a synthetic HTTP request or an owner session.
     owner: (method, path, input) => invokeOwnerAction(ownerActions, method, path, input),
   });
@@ -1408,14 +1427,35 @@ export function registerRoutes(app, { store, packages, bridge, execution, oauth,
     }, async (req) => {
       const { deviceId } = req.centerDevice;
       const body = object(req.body);
-      if (Object.keys(body).some(key => !['botId', 'name', 'args'].includes(key))) fail('INVALID_ARGUMENT', 'Unexpected field');
-      const botId = text(body.botId, 'botId');
       const name = text(body.name, 'name');
-      if (!store.isDeviceOAuthGrantEnabled(deviceId) ||
-          !store.listDeviceBots(deviceId).some(bot => bot.botId === botId && !bot.archivedAt)) {
+      const isTaxi = TAXI_OPERATIONS.has(name);
+      const allowedFields = isTaxi ? ['botId', 'name', 'args', 'taxiConversationId'] : ['botId', 'name', 'args'];
+      if (Object.keys(body).some(key => !allowedFields.includes(key))) fail('INVALID_ARGUMENT', 'Unexpected field');
+      const botId = text(body.botId, 'botId');
+      const hasTaxiConversation = isTaxi && Object.hasOwn(body, 'taxiConversationId') && body.taxiConversationId !== undefined;
+      if (hasTaxiConversation) assertId(body.taxiConversationId, 'taxiConversationId');
+      const args = object(body.args);
+      const activeBot = store.isDeviceOAuthGrantEnabled(deviceId)
+        ? store.listDeviceBots(deviceId).find(bot => bot.botId === botId && !bot.archivedAt)
+        : null;
+      if (!activeBot) {
         fail('FORBIDDEN', 'Device management permission and an active local Bot are required');
       }
-      return operations.call({ kind: 'bot', deviceId, botId }, name, object(body.args));
+      const actor = { kind: 'bot', deviceId, botId };
+      if (isTaxi) {
+        if (hasTaxiConversation) {
+          const primaryConversationId = typeof activeBot.primaryConversationId === 'string' && activeBot.primaryConversationId.trim() !== ''
+            ? activeBot.primaryConversationId
+            : null;
+          if (!primaryConversationId || body.taxiConversationId !== primaryConversationId) {
+            fail('FORBIDDEN', 'Taxi conversation does not match the active Bot primary conversation');
+          }
+          actor.conversationId = primaryConversationId;
+        } else if (TAXI_WRITE_OPERATIONS.has(name)) {
+          fail('FORBIDDEN', 'Verified primary chat conversation is required for taxi order or cancel requests');
+        }
+      }
+      return operations.call(actor, name, args);
     });
   }
   return { operations, notifyAll, notifyInstallation, notifyDevice: notify, close() { closed = true; unsubscribeBotDirectoryStore?.(); unsubscribeBridgeDirectory?.(); antigravityRoutes.close(); taskCoordinator.close?.(); for (const set of streams.values()) for (const stream of set) stream.reply.end(); streams.clear(); } };

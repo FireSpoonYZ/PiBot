@@ -15,7 +15,7 @@
   user-select: none;
 }
 .baby-grok-bot-conversation-row:focus-visible {
-  outline: 2px solid var(--color-primary, var(--brand, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--brand, var(--accent))));
   outline-offset: -2px;
 }
 
@@ -45,7 +45,7 @@
 }
 
 .gbot-conversation-more:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 
@@ -242,7 +242,7 @@
   background: var(--signal-selection, var(--color-selection, var(--selection)));
 }
 .baby-grok-bot-context-menu__item:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--brand, var(--accent))));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--brand, var(--accent))));
   outline-offset: -2px;
   background: var(--signal-primary-soft, var(--color-primary-soft, var(--accent-soft, var(--selection))));
 }

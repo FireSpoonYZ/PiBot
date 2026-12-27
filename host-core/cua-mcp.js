@@ -107,16 +107,16 @@ function encode(payload) {
 }
 
 /**
- * One stdio JSONL driver session. Spawned with a caller-provided env (already
- * the private-session env plus DO_NOT_TRACK) in its own process group; close()
- * tears the whole group down so the driver can never keep injecting input.
+ * One stdio JSONL driver session. Shower owns the entire private process
+ * group. On the real desktop only the direct driver belongs to the Host.
  */
 export class CuaMcpClient {
-  constructor({ command, args = [], env, stderrLabel = 'cua-driver' }) {
+  constructor({ command, args = [], env, stderrLabel = 'cua-driver', ownProcessGroup = true }) {
     if (typeof command !== 'string' || command === '') throw invalid('cua driver command is required');
     this.command = command;
     this.args = args;
     this.env = env;
+    this.ownProcessGroup = ownProcessGroup;
     this.stderrLabel = stderrLabel;
     this.child = null;
     this.buffer = Buffer.alloc(0);
@@ -140,8 +140,8 @@ export class CuaMcpClient {
     const child = spawn(this.command, this.args, {
       env: this.env,
       stdio: ['pipe', 'pipe', 'pipe'],
-      // Own process group so close() reaches helpers the driver may spawn.
-      detached: true,
+      detached: this.ownProcessGroup,
+      windowsHide: true,
     });
     this.child = child;
     child.on('error', (error) => this.failAll(mcpError('spawn failed: ' + error.message)));
@@ -338,6 +338,10 @@ export class CuaMcpClient {
       const child = this.child;
       if (!child || child.pid === undefined) return;
       const kill = (sig) => {
+        if (!this.ownProcessGroup) {
+          if (child.exitCode === null && child.signalCode === null) child.kill(sig);
+          return;
+        }
         try {
           process.kill(-child.pid, sig);
         } catch {

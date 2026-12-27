@@ -40,7 +40,7 @@
 
 .conversation-chat-header__circle:focus-visible,
 .conversation-chat-header__members:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 

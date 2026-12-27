@@ -1,10 +1,7 @@
 // host-core/cua-driver.js
 // Locates the built-in Cua driver (cua-driver-rs) executable for the Host.
-// The Linux/Windows Shower backends spawn it with ['mcp', '--direct'] inside
-// the private graphical session they already own; this module only resolves
-// the on-disk binary. It never consults PATH, never installs or downloads
-// anything, and never targets the primary desktop — the session owner decides
-// which display/desktop the driver attaches to.
+// Native and Shower use the same pinned binary. The caller selects the
+// desktop; this module only resolves files and reads offline metadata.
 //
 // Resolution order (first hit wins):
 //   1. E_LAUNCHER_CUA_DRIVER: absolute path to an existing cua-driver binary,
@@ -40,10 +37,10 @@ const DRIVER_ENV = 'E_LAUNCHER_CUA_DRIVER';
 
 function targetKey() {
   const key = process.platform + '-' + process.arch;
-  if (key !== 'win32-x64' && key !== 'linux-x64') {
+  if (key !== 'win32-x64' && key !== 'linux-x64' && key !== 'darwin-arm64') {
     throw messageError(
       'SHOWER_UNAVAILABLE',
-      'Cua driver 只提供 Windows/Linux x64；当前平台 ' + key + ' 不支持',
+      'Cua driver 只提供 Windows/Linux x64 和 macOS arm64；当前平台 ' + key + ' 不支持',
     );
   }
   return key;
@@ -70,8 +67,7 @@ function unavailable(detail) {
 /**
  * Synchronous absolute path to an existing cua-driver executable for the
  * current platform. Throws code SHOWER_UNAVAILABLE when absent, pointing the
- * operator at the prepare command. Callers (Shower backends) must treat the
- * result as read-only and spawn it only inside their owned private session.
+ * operator at the prepare command. No client or tool may override the path.
  */
 export function resolveCuaDriverPath() {
   const key = targetKey();

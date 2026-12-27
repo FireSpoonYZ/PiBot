@@ -25,6 +25,7 @@ import {
   MAX_NESTED_CALL_NAME_UNITS, MAX_TOOL_ARGS_PREVIEW_UNITS, MAX_TOOL_ERROR_UNITS,
   NESTED_CALL_STATUSES, TOOL_OUTCOMES, isToolDuration,
 } from './tool-call-summary.js';
+import { TURN_NOTICE_CODES, TURN_NOTICE_IMPACTS } from './turn-notices.js';
 
 const INVALID_ARGUMENT = 'INVALID_ARGUMENT';
 
@@ -48,6 +49,7 @@ export const LIVE_EXTENSIONS_HEADER_WIRE = 'X-PiBot-Live-Extensions';
 export const LIVE_EXT_DURABLE_WAITS = 'durable-waits-v1';
 export const LIVE_EXT_HOST_SOURCES = 'host-sources-v1';
 export const LIVE_EXT_BROWSER_SCREENCAST = 'browser-screencast-v1';
+export const LIVE_EXT_SHOWER_VIDEO = 'shower-rustdesk-v2';
 export const LIVE_EXT_GOOGLE_APPROVAL = 'google-approval-v1';
 export const LIVE_EXT_CENTER_FILES = 'center-files-v1';
 // Primary chat field deltas: first frame is a full snapshot, later frames may be
@@ -57,15 +59,19 @@ export const LIVE_EXT_PRIMARY_DELTA = 'primary-delta-v1';
 // Host-scoped directory summaries & change hints (bounded preview, local watermark,
 // revision, tombstones) over authenticated Host/Relay routes; never broadcast globally.
 export const LIVE_EXT_SCOPE_DIRECTORY = 'scope-directory-v1';
+// Non-blocking per-turn notices attached to assistant history items.
+export const LIVE_EXT_TURN_NOTICES = 'turn-notices-v1';
 const TRUSTED_CENTER_FILE_PUBLISH_TOOL = 'center_file_upload_workspace';
 export const SUPPORTED_LIVE_EXTENSIONS = Object.freeze([
   LIVE_EXT_DURABLE_WAITS,
   LIVE_EXT_HOST_SOURCES,
   LIVE_EXT_BROWSER_SCREENCAST,
+  LIVE_EXT_SHOWER_VIDEO,
   LIVE_EXT_GOOGLE_APPROVAL,
   LIVE_EXT_CENTER_FILES,
   LIVE_EXT_PRIMARY_DELTA,
   LIVE_EXT_SCOPE_DIRECTORY,
+  LIVE_EXT_TURN_NOTICES,
 ]);
 export const NO_LIVE_EXTENSIONS = Object.freeze({
   durableWaits: false,
@@ -75,10 +81,12 @@ export const ALL_LIVE_EXTENSIONS = Object.freeze({
   durableWaits: true,
   hostSources: true,
   browserScreencast: true,
+  showerVideo: true,
   googleApproval: true,
   centerFiles: true,
   primaryDelta: true,
   scopeDirectory: true,
+  turnNotices: true,
 });
 
 const MAX_LIVE_EXTENSIONS_HEADER_BYTES = 512;
@@ -89,18 +97,22 @@ export function normalizeLiveExtensions(value) {
   const durableWaits = value.durableWaits === true;
   const hostSources = value.hostSources === true;
   const browserScreencast = value.browserScreencast === true;
+  const showerVideo = value.showerVideo === true;
   const googleApproval = value.googleApproval === true;
   const centerFiles = value.centerFiles === true;
   const primaryDelta = value.primaryDelta === true;
   const scopeDirectory = value.scopeDirectory === true;
+  const turnNotices = value.turnNotices === true;
   if (
     !durableWaits &&
     !hostSources &&
     !browserScreencast &&
+    !showerVideo &&
     !googleApproval &&
     !centerFiles &&
     !primaryDelta &&
-    !scopeDirectory
+    !scopeDirectory &&
+    !turnNotices
   ) {
     return NO_LIVE_EXTENSIONS;
   }
@@ -108,10 +120,12 @@ export function normalizeLiveExtensions(value) {
     durableWaits &&
     hostSources &&
     browserScreencast &&
+    showerVideo &&
     googleApproval &&
     centerFiles &&
     primaryDelta &&
-    scopeDirectory
+    scopeDirectory &&
+    turnNotices
   ) {
     return ALL_LIVE_EXTENSIONS;
   }
@@ -119,10 +133,12 @@ export function normalizeLiveExtensions(value) {
     durableWaits,
     hostSources,
     ...(browserScreencast ? { browserScreencast } : {}),
+    ...(showerVideo ? { showerVideo } : {}),
     ...(googleApproval ? { googleApproval } : {}),
     ...(centerFiles ? { centerFiles } : {}),
     ...(primaryDelta ? { primaryDelta } : {}),
     ...(scopeDirectory ? { scopeDirectory } : {}),
+    ...(turnNotices ? { turnNotices } : {}),
   });
 }
 
@@ -142,10 +158,12 @@ export function parseLiveExtensionsHeader(raw) {
   let durableWaits = false;
   let hostSources = false;
   let browserScreencast = false;
+  let showerVideo = false;
   let googleApproval = false;
   let centerFiles = false;
   let primaryDelta = false;
   let scopeDirectory = false;
+  let turnNotices = false;
   const parts = joined.split(',');
   if (parts.length > MAX_LIVE_EXTENSIONS_TOKENS) return NO_LIVE_EXTENSIONS;
   for (const part of parts) {
@@ -153,19 +171,23 @@ export function parseLiveExtensionsHeader(raw) {
     if (token === LIVE_EXT_DURABLE_WAITS) durableWaits = true;
     else if (token === LIVE_EXT_HOST_SOURCES) hostSources = true;
     else if (token === LIVE_EXT_BROWSER_SCREENCAST) browserScreencast = true;
+    else if (token === LIVE_EXT_SHOWER_VIDEO) showerVideo = true;
     else if (token === LIVE_EXT_GOOGLE_APPROVAL) googleApproval = true;
     else if (token === LIVE_EXT_CENTER_FILES) centerFiles = true;
     else if (token === LIVE_EXT_PRIMARY_DELTA) primaryDelta = true;
     else if (token === LIVE_EXT_SCOPE_DIRECTORY) scopeDirectory = true;
+    else if (token === LIVE_EXT_TURN_NOTICES) turnNotices = true;
   }
   return normalizeLiveExtensions({
     durableWaits,
     hostSources,
     browserScreencast,
+    showerVideo,
     googleApproval,
     centerFiles,
     primaryDelta,
     scopeDirectory,
+    turnNotices,
   });
 }
 
@@ -175,10 +197,12 @@ export function formatLiveExtensionsHeader(extensions) {
   if (ext.durableWaits) tokens.push(LIVE_EXT_DURABLE_WAITS);
   if (ext.hostSources) tokens.push(LIVE_EXT_HOST_SOURCES);
   if (ext.browserScreencast) tokens.push(LIVE_EXT_BROWSER_SCREENCAST);
+  if (ext.showerVideo) tokens.push(LIVE_EXT_SHOWER_VIDEO);
   if (ext.googleApproval) tokens.push(LIVE_EXT_GOOGLE_APPROVAL);
   if (ext.centerFiles) tokens.push(LIVE_EXT_CENTER_FILES);
   if (ext.primaryDelta) tokens.push(LIVE_EXT_PRIMARY_DELTA);
   if (ext.scopeDirectory) tokens.push(LIVE_EXT_SCOPE_DIRECTORY);
+  if (ext.turnNotices) tokens.push(LIVE_EXT_TURN_NOTICES);
   return tokens.length > 0 ? tokens.join(',') : null;
 }
 
@@ -189,10 +213,12 @@ export function intersectLiveExtensions(local, remote) {
     durableWaits: a.durableWaits && b.durableWaits,
     hostSources: a.hostSources && b.hostSources,
     browserScreencast: a.browserScreencast && b.browserScreencast,
+    showerVideo: a.showerVideo && b.showerVideo,
     googleApproval: a.googleApproval && b.googleApproval,
     centerFiles: a.centerFiles && b.centerFiles,
     primaryDelta: a.primaryDelta && b.primaryDelta,
     scopeDirectory: a.scopeDirectory && b.scopeDirectory,
+    turnNotices: a.turnNotices && b.turnNotices,
   });
 }
 
@@ -233,6 +259,25 @@ const LEGACY_STATE_KEYS = new Set([
 ]);
 const EXTENDED_STATE_KEYS = new Set([...LEGACY_STATE_KEYS, 'durableWaits']);
 const HISTORY_ITEM_KEYS = new Set(['id', 'kind', 'messages', 'attribution']);
+const EXTENDED_HISTORY_ITEM_KEYS = new Set([...HISTORY_ITEM_KEYS, 'turnNotices']);
+const TURN_NOTICE_KEYS = new Set(['capability', 'code', 'impact']);
+
+function normalizeLiveTurnNotices(value, label) {
+  if (!Array.isArray(value) || value.length > TURN_NOTICE_CODES.size) {
+    throw invalid(`${label} must be an array of at most ${TURN_NOTICE_CODES.size} notices`);
+  }
+  const seen = new Set();
+  return value.map((item) => {
+    if (!isPlainObject(item)) throw invalid(`${label} item must be a plain object`);
+    rejectUnknownFields(item, TURN_NOTICE_KEYS, `${label} item`);
+    if (item.capability !== 'hindsight' || !TURN_NOTICE_CODES.has(item.code) || !TURN_NOTICE_IMPACTS.has(item.impact)) {
+      throw invalid(`${label} item must have an allowed capability, code and impact`);
+    }
+    if (seen.has(item.code)) throw invalid(`${label} contains duplicate code`);
+    seen.add(item.code);
+    return { capability: 'hindsight', code: item.code, impact: item.impact };
+  });
+}
 // Live attribution is already a safe projection (Host-side whitelist + bounds in
 // runtime-live-projection); validate the exact shape here so a forged Host cannot
 // attach arbitrary metadata to history items.
@@ -708,6 +753,16 @@ export function normalizeLiveTarget(target) {
     return { kind: target.kind, botId: target.botId, ...(work ? { scopeId: target.scopeId } : {}),
       ...(target.googleApproval === true ? { googleApproval: true } : {}) };
   }
+  if (target.kind === 'shower') {
+    rejectUnknownFields(target, new Set(['kind', 'botId', 'sessionId', 'codec', 'viewId', 'fps']), 'live target');
+    const { botId, sessionId, viewId, codec, fps } = target;
+    assertId(botId, 'target.botId');
+    assertId(sessionId, 'target.sessionId');
+    if (!isBrowserStreamId(viewId) || !['h264', 'jpeg'].includes(codec) || !Number.isInteger(fps) || fps < 1 || fps > 120) {
+      throw invalid('invalid Shower stream options');
+    }
+    return { kind: 'shower', botId, sessionId, viewId, codec, fps };
+  }
   if (target.kind === 'browser') {
     rejectUnknownFields(target, new Set(['kind', 'botId', 'pageId', 'sessionId', 'lease']), 'live target');
     assertId(target.botId, 'target.botId');
@@ -743,7 +798,7 @@ export function normalizeLiveTarget(target) {
       ...(scopeId !== undefined ? { scopeId } : {}),
     };
   }
-  throw invalid("live target.kind must be 'primary', 'work', 'browser' or 'scopes'");
+  throw invalid("live target.kind must be 'primary', 'work', 'browser', 'shower' or 'scopes'");
 }
 
 const LEARNING_KEYS = new Set([
@@ -872,9 +927,10 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
   const messageKeys = new Set(LEGACY_MESSAGE_KEYS);
   if (ext.durableWaits) messageKeys.add('durableWait');
   if (ext.centerFiles) messageKeys.add('bodyParts');
+  const historyItemKeys = ext.turnNotices ? EXTENDED_HISTORY_ITEM_KEYS : HISTORY_ITEM_KEYS;
   for (const item of state.history) {
     if (!isPlainObject(item)) throw invalid('state.history items must be plain objects');
-    rejectUnknownFields(item, HISTORY_ITEM_KEYS, 'history item');
+    rejectUnknownFields(item, historyItemKeys, 'history item');
     assertNonNegativeSafeInteger(item.id, 'history item id');
     assertText(item.kind, 'history item kind');
     if (item.attribution !== undefined && item.attribution !== null) {
@@ -952,6 +1008,12 @@ function normalizeLiveState(state, ext = ALL_LIVE_EXTENSIONS) {
         if (message.role !== 'assistant') throw invalid('blocks are allowed only on assistant messages');
         message.blocks = normalizeLiveBlocks(message.blocks, 'message blocks');
       }
+    }
+    if (item.turnNotices !== undefined) {
+      if (item.kind !== 'pi.assistant' && !item.messages.some((message) => message.role === 'assistant')) {
+        throw invalid('turnNotices are allowed only on assistant history items');
+      }
+      item.turnNotices = normalizeLiveTurnNotices(item.turnNotices, 'history item turnNotices');
     }
   }
   for (const key of ['historyTruncated', 'toolsTruncated', 'busy']) {
@@ -1091,7 +1153,7 @@ function omitPresentationForPeer(presentation, ext) {
  */
 export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
   const ext = normalizeLiveExtensions(peerExtensions);
-  if (ext.durableWaits && ext.hostSources && ext.googleApproval && ext.centerFiles) return snapshot;
+  if (ext.durableWaits && ext.hostSources && ext.googleApproval && ext.centerFiles && ext.turnNotices) return snapshot;
   if (!isPlainObject(snapshot) || !isPlainObject(snapshot.state)) return snapshot;
   const state = snapshot.state;
   let stateChanged = false;
@@ -1106,7 +1168,7 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
   if (!ext.durableWaits && Object.prototype.hasOwnProperty.call(state, 'durableWaits')) {
     delete cloneState().durableWaits;
   }
-  if ((!ext.durableWaits || !ext.hostSources || !ext.centerFiles || !ext.googleApproval) && Array.isArray(state.history) && state.history.length > 0) {
+  if ((!ext.durableWaits || !ext.hostSources || !ext.centerFiles || !ext.googleApproval || !ext.turnNotices) && Array.isArray(state.history) && state.history.length > 0) {
     let historyChanged = false;
     const nextHistory = state.history.map((item) => {
       if (!isPlainObject(item)) return item;
@@ -1118,6 +1180,10 @@ export function projectLiveSnapshotForPeer(snapshot, peerExtensions) {
           nextItem.attribution = nextAttr;
           changed = true;
         }
+      }
+      if (!ext.turnNotices && Object.prototype.hasOwnProperty.call(nextItem, 'turnNotices')) {
+        delete nextItem.turnNotices;
+        changed = true;
       }
       if ((!ext.durableWaits || !ext.centerFiles || !ext.googleApproval) && Array.isArray(item.messages)) {
         let msgsChanged = false;
@@ -1248,7 +1314,7 @@ export function normalizeLiveSnapshot(frame, target, options) {
   };
   if (isWork) snapshot.scopeId = frame.scopeId;
   if (target) {
-    if (target.kind === 'browser') throw invalid('browser routes require browser frame packets');
+    if (target.kind === 'browser' || target.kind === 'shower') throw invalid('video requires binary frame packets');
     if (target.kind === 'scopes') throw invalid('scopes routes require scope-snapshot or scope-update frames');
     if (frame.botId !== target.botId) throw invalid('snapshot botId does not match target');
     if (target.kind === 'work') {
@@ -1703,11 +1769,12 @@ function normalizeDevicesResult(frame) {
   throw invalid('devices-result ok must be a boolean');
 }
 
-function normalizeBrowserLiveAck(frame, idField, options) {
+function normalizeVideoAck(frame, idField, options) {
   rejectUnknownFields(frame, new Set(['type', idField, 'seq']), 'live-ack frame');
-  if (!resolveValidationExtensions(options).browserScreencast ||
+  const ext = resolveValidationExtensions(options);
+  if (!ext.browserScreencast ||
       !isBrowserStreamId(frame[idField]) || !isBrowserStreamSeq(frame.seq)) {
-    throw invalid('invalid browser live acknowledgement');
+    throw invalid('invalid stream acknowledgement');
   }
   return { type: 'live-ack', [idField]: frame[idField], seq: frame.seq };
 }
@@ -1717,6 +1784,9 @@ function normalizeWireLiveTarget(frame, idField, options) {
   const ext = resolveValidationExtensions(options);
   if (target.googleApproval && !ext.googleApproval) {
     throw invalid('googleApproval requires google-approval-v1 extension');
+  }
+  if (target.kind === 'shower' && (!ext.showerVideo || !isBrowserStreamId(frame[idField]))) {
+    throw invalid('Shower video extension or stream ID is missing');
   }
   if (target.kind === 'browser' && (!ext.browserScreencast ||
       !isBrowserStreamId(frame[idField]))) {
@@ -1752,7 +1822,7 @@ export function readLiveClientFrame(parsed, options) {
       return { type: 'live-cancel', watchId: parsed.watchId };
     }
     case 'live-ack':
-      return normalizeBrowserLiveAck(parsed, 'watchId', options);
+      return normalizeVideoAck(parsed, 'watchId', options);
     case 'devices-list': {
       rejectUnknownFields(parsed, new Set(['type', 'callId', 'limit', 'cursor', 'names']), 'devices-list frame');
       assertId(parsed.callId, 'callId');
@@ -1826,7 +1896,7 @@ export function readLiveServerFrame(parsed, options) {
       return { type: 'live-cancel', routeId: parsed.routeId };
     }
     case 'live-ack':
-      return normalizeBrowserLiveAck(parsed, 'routeId', options);
+      return normalizeVideoAck(parsed, 'routeId', options);
     case 'live-frame': {
       rejectUnknownFields(parsed, new Set(['type', 'watchId', 'targetDeviceId', 'frame']), 'live-frame frame');
       assertId(parsed.watchId, 'watchId');

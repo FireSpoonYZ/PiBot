@@ -37,10 +37,11 @@ final class ShowerSurfaceBridge {
     private static final int MAX_PNG_HEIGHT = 3200;
     private static final int BITRATE_KBPS = 500;
     private static final int[] JPEG_QUALITIES = {82, 68, 52, 36, 22};
-    private static final int SCROLL_PX_PER_NOTCH = 80;
+    // RustDesk InputService: MOUSE_WHEEL_STEP and WHEEL_DURATION.
+    private static final int SCROLL_PX_PER_NOTCH = 90;
     private static final int MAX_SCROLL_PX = 1200;
     private static final Set<String> ACTIONS =
-            Set.of("status", "ensure", "frame", "input", "secretInput", "launch", "release");
+            Set.of("status", "ensure", "frame", "nextVideo", "input", "secretInput", "launch", "release");
     private static final Set<String> SOURCES = Set.of("agent", "human");
     // 固定毫秒精度 ISO 时间戳，避免 JS Date.parse 对变长小数位的解析差异。
     private static final DateTimeFormatter TIMESTAMP =
@@ -127,13 +128,36 @@ final class ShowerSurfaceBridge {
                     : ShowerToolBridge.integer(options, "width", metrics.widthPixels);
             int height = options == null ? metrics.heightPixels
                     : ShowerToolBridge.integer(options, "height", metrics.heightPixels);
+            int dpi = options == null ? metrics.densityDpi : ShowerToolBridge.integer(options, "dpi", metrics.densityDpi);
+            int bitrate = options == null ? BITRATE_KBPS : ShowerToolBridge.integer(options, "bitrateKbps", BITRATE_KBPS);
             JSONObject result = ensure(tools.surfaceController(ownerKey), sessionId, width, height,
-                    metrics.densityDpi, cancelled);
+                    dpi, bitrate, cancelled);
             // adopt 成功后该 surface 才由本 bridge 保活；status/frame 等只读路径不启动保活。
             tools.startSurfaceKeepAlive();
             return result;
         }
         ShowerController controller = existingController(tools, ownerKey);
+        if ("nextVideo".equals(action)) {
+            requireReady(controller, sessionId);
+            checkCancelled(cancelled);
+            JSONObject options = arguments.getJSONObject("options");
+            try {
+                return controller.nextVideo(sessionId, ShowerToolBridge.integer(options, "after"),
+                        ShowerToolBridge.integer(options, "fps"), ShowerToolBridge.integer(options, "bitrateKbps"),
+                        options.optBoolean("refresh"));
+            } catch (UnsupportedOperationException unavailable) {
+                throw new Failure("SHOWER_UNSUPPORTED", "视频编码不可用");
+            }
+        }
+        if ("input".equals(action) && "pointer".equals(arguments.getJSONObject("input").optString("type"))) {
+            if (!"human".equals(arguments.optString("source"))) throw new Failure("SHOWER_UNSUPPORTED", "仅预览允许触摸");
+            synchronized (controller) {
+                requireReady(controller, sessionId);
+                checkCancelled(cancelled);
+                controller.pointer(arguments.getJSONObject("input"));
+                return new JSONObject().put("ok", true).put("sessionId", sessionId).put("type", "pointer");
+            }
+        }
         return switch (action) {
             case "frame" -> frame(controller, sessionId, arguments.optJSONObject("limits"), cancelled);
             case "input" -> input(controller, sessionId, arguments.optJSONObject("input"), cancelled);
@@ -177,14 +201,14 @@ final class ShowerSurfaceBridge {
     }
 
     private static JSONObject ensure(ShowerController controller, String sessionId, int width,
-            int height, int dpi, BooleanSupplier cancelled) throws Exception {
+            int height, int dpi, int bitrate, BooleanSupplier cancelled) throws Exception {
         if (sessionId == null) throw new IllegalArgumentException("ensure 需要 sessionId");
         checkCancelled(cancelled);
-        JSONObject created = controller.create(width, height, dpi, BITRATE_KBPS);
+        JSONObject created = controller.create(width, height, dpi, bitrate);
         // manager 首次 ensure 前分配的 UUID 在这里绑定；复用原虚拟屏时不重建显示。
         controller.adoptSurfaceSession(sessionId);
         return session(sessionId, "ready", controller.surfaceWidth(), controller.surfaceHeight())
-                .put("reused", created.optBoolean("reused"));
+                .put("reused", created.optBoolean("reused")).put("created", created);
     }
 
     /** frame 不等待本机手动接管交还，也不重建/改变虚拟屏尺寸。 */
@@ -343,11 +367,7 @@ final class ShowerSurfaceBridge {
                 .put("durationMs", durationMs);
     }
 
-    /**
-     * 滚动格数映射为有界 swipe：每格固定 80px，单次最多 1200px；正 deltaY = 内容向下滚动
-     * （手指上滑）。横向滚动没有等价注入方式，明确报 SHOWER_UNSUPPORTED，不做近似。
-     * shortcut: 固定 80px/格而非逐应用行高，需要像素级滚动精度时改用 MotionEvent 序列注入。
-     */
+    /** 滚轮在目标虚拟屏内转为滑动；正 deltaY 表示手指上滑。 */
     private static JSONObject scroll(ShowerController controller, JSONObject input,
             BooleanSupplier cancelled) throws Exception {
         int x = ShowerToolBridge.integer(input, "x");
@@ -358,21 +378,21 @@ final class ShowerSurfaceBridge {
             throw new IllegalArgumentException("滚动格数范围为 -20..20");
         }
         if (deltaX == 0 && deltaY == 0) throw new IllegalArgumentException("滚动方向不能为空");
-        if (deltaX != 0) throw new Failure("SHOWER_UNSUPPORTED", "Android 虚拟屏不支持横向滚动");
         int displayWidth = controller.surfaceWidth();
         int displayHeight = controller.surfaceHeight();
         if (displayWidth <= 0 || displayHeight <= 0) {
             throw new Failure("SHOWER_SESSION_NOT_FOUND", "虚拟屏会话不存在或已回收");
         }
-        int distance = Math.min(Math.abs(deltaY) * SCROLL_PX_PER_NOTCH, MAX_SCROLL_PX);
-        int startY = clamp(deltaY > 0 ? y + distance / 2 : y - distance / 2, displayHeight);
-        int endY = clamp(deltaY > 0 ? startY - distance : startY + distance, displayHeight);
-        int startX = clamp(x, displayWidth);
-        if (startY == endY) throw new Failure("SHOWER_UNSUPPORTED", "当前虚拟屏高度不足以映射该滚动");
+        int dx = Math.max(-MAX_SCROLL_PX, Math.min(MAX_SCROLL_PX, deltaX * SCROLL_PX_PER_NOTCH));
+        int dy = Math.max(-MAX_SCROLL_PX, Math.min(MAX_SCROLL_PX, deltaY * SCROLL_PX_PER_NOTCH));
+        int endX = clamp(x - dx, displayWidth);
+        int endY = clamp(y - dy, displayHeight);
+        int startX = clamp(endX + dx, displayWidth);
+        int startY = clamp(endY + dy, displayHeight);
         checkCancelled(cancelled);
-        controller.swipe(startX, startY, startX, endY, Math.min(1000, 150 + Math.abs(deltaY) * 60));
+        controller.swipe(startX, startY, endX, endY, 50L * Math.max(Math.abs(deltaY), Math.abs(deltaX)));
         return new JSONObject().put("ok", true).put("action", "input").put("type", "scroll")
-                .put("x", startX).put("y", startY).put("deltaX", 0).put("deltaY", deltaY);
+                .put("x", startX).put("y", startY).put("deltaX", deltaX).put("deltaY", deltaY);
     }
 
     private static JSONObject key(ShowerController controller, JSONObject input,
@@ -482,7 +502,7 @@ final class ShowerSurfaceBridge {
                 .put("phase", phase).put("width", width).put("height", height)
                 .put("capabilities", new JSONObject()
                         .put("launchKinds", new JSONArray().put("app"))
-                        .put("inputKinds", new JSONArray().put("click").put("drag").put("scroll")
+                        .put("inputKinds", new JSONArray().put("pointer").put("click").put("drag").put("scroll")
                                 .put("key").put("text"))
                         .put("keys", new JSONArray(KEY_NAMES))
                         .put("nativePreview", true))

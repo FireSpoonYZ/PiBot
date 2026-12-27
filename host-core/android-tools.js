@@ -167,7 +167,7 @@ function screenshotResult(result, limits) {
  * Android 宿主原生工具。仅在提供可信 nativeBridge 时返回定义；宿主负责只给主/工作代理安装。
  * replay：android_apps 只读可安全重放；android_shower/android_speak 每次都会产生副作用，不可重放。
  */
-export function createAndroidTools({ host, getHarness, nativeBridge }) {
+export function createAndroidTools({ host, getHarness, nativeBridge, shower }) {
   if (typeof nativeBridge !== 'function') return [];
 
   return [
@@ -212,7 +212,7 @@ export function createAndroidTools({ host, getHarness, nativeBridge }) {
       name: 'android_shower',
       description: '只操作宿主分配给当前 Bot 的 Operit Shower 虚拟屏，不操作手机主屏或其他 Bot 的屏幕；每个 Bot 一块屏，'
         + '主私聊、群与 DM 共用。先 create（默认主屏当前完整分辨率与密度，自动启动 Shower），再 launch；同一 Bot create 复用现有屏幕。'
-        + '每次动作后用 screenshot 核实。屏幕跨回复保留，5 分钟无工具操作且用户未在 Bot 屏幕面板观看则自动回收。'
+        + '每次动作后用 screenshot 核实。屏幕跨回复保留，不再使用时请显式 release。'
         + '用户可以接管屏幕：接管会中断当前对话，之后用户可能与你同时操作；接管后第一次非截图动作返回未执行错误，'
         + '必须先 screenshot 按当前画面重新定位，不要盲目重放动作；确定不再使用时 release，仅释放本 Bot 的屏幕。'
         + '最后一块屏幕关闭后 Shower 空闲 15 秒自动退出。同一应用不能同时被不同 Bot 的虚拟屏占用，launch 冲突会报错。tap/swipe 坐标始终使用 create 返回的虚拟屏尺寸；'
@@ -326,6 +326,21 @@ export function createAndroidTools({ host, getHarness, nativeBridge }) {
       replay: 'unsafe',
       async execute(args, api, context) {
         const identity = await resolveIdentity(host, getHarness, api, context);
+        // Both tool names must create the same registered screen a remote viewer observes.
+        if (shower && (args.action === 'create' || args.action === 'release')) {
+          const options = { source: 'agent', taskId: api.taskId, signal: context.abortSignal };
+          if (args.action === 'create') {
+            const { width, height, dpi, bitrateKbps } = args;
+            const native = { dpi, bitrateKbps };
+            const session = await shower.ensure(identity, { width, height }, { ...options, androidCreate: native });
+            return toolResult(textOutput(JSON.stringify(native.created ?? session)));
+          }
+          const { sessionId } = await shower.status(identity, options);
+          if (sessionId) {
+            const released = await shower.release(identity, sessionId, options);
+            return toolResult(textOutput(JSON.stringify({ ok: true, action: 'release', released: released.released !== false })));
+          }
+        }
         if (args.action === 'screenshot') {
           // 先解决当前模型再发起原生截图：未知/非视觉模型直接返回明确错误。
           const shot = await screenshotModel(api, context);

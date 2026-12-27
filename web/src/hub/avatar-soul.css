@@ -91,7 +91,7 @@
 .sand-grok-bot-mark.is-interactive:focus-visible,
 .sand-activity-learn-link:focus-visible,
 .sand-activity-detail-toggle:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: 2px;
   border-radius: var(--radius-sm);
 }
@@ -183,7 +183,7 @@
 }
 
 .bot-soul-preset-toggle:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 

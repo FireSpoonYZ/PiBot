@@ -374,12 +374,13 @@ public final class BotClientService extends Service {
 
     private Notification notification(String text) {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, TauriMainActivity.class),
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE,
+                MainDisplay.options());
         PendingIntent exit = PendingIntent.getService(this, 0, new Intent(this, BotClientService.class).setAction(ACTION_EXIT),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("pibot 客户端")
+                .setContentTitle("PiBot 客户端")
                 .setContentText(text)
                 .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
                 .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
@@ -532,12 +533,13 @@ public final class BotClientService extends Service {
                     .putExtra("assistant_device_id", deviceId).putExtra("assistant_bot_id", botId)
                     .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             PendingIntent open = PendingIntent.getActivity(context, 0, intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE,
+                    MainDisplay.options());
             context.getSystemService(NotificationManager.class).createNotificationChannel(
                     new NotificationChannel("bot-client-tasks", "任务完成", NotificationManager.IMPORTANCE_DEFAULT));
             Notification notification = new Notification.Builder(context, "bot-client-tasks")
                     .setSmallIcon(android.R.drawable.stat_notify_more)
-                    .setContentTitle("pibot 任务")
+                    .setContentTitle("PiBot 任务")
                     .setContentText(failed ? "任务未完成" : "任务已完成")
                     .setContentIntent(open).setAutoCancel(true).build();
             try {
@@ -765,7 +767,8 @@ public final class BotClientService extends Service {
                 context,
                 PROACTIVE_NOTIFICATION_ID,
                 intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE,
+                MainDisplay.options());
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         manager.createNotificationChannel(
                 new NotificationChannel(PROACTIVE_CHANNEL, "任务完成", NotificationManager.IMPORTANCE_DEFAULT));

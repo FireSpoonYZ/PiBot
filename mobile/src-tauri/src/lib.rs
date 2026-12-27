@@ -137,6 +137,7 @@ const ALLOWED_METHODS: &[&str] = &[
   "updateCancel",
   // 剪贴板同步：固定入口（sendNow 仅在 Kotlin 侧聚焦 Activity 原生读取并经私有桥送达默认进程）。
   "clipboardSync",
+  "phoneAppSettings",
   // 中心文件：固定入口（流式上传/下载与凭据隔离在默认进程，绝不含内部 centerFilesUploadUris）。
   "centerFilesList",
   "centerFilesResolve",

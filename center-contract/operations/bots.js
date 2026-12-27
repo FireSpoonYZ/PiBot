@@ -63,6 +63,7 @@ export const BOT_THINKING_LEVELS = Object.freeze([
   'high',
   'xhigh',
   'max',
+  'persistent',
 ]);
 
 export const BOT_SESSION_ACTIONS = Object.freeze([
@@ -190,7 +191,7 @@ export const operations = Object.freeze([
   readOperation({
     name: 'pibot_bot_get',
     description:
-      'Inspect a single Bot: whitelisted metadata (merged with live Host getBot state when the device is online), Center model configuration and revision, working directory cwd and revision, and structured avatar and revision.',
+      'Inspect a single Bot: whitelisted metadata, read-only computerUseMode from the live Host (only the user can change it), Center model configuration and revision, working directory cwd and revision, and structured avatar and revision.',
     properties: {
       deviceId: DEVICE_ID_SCHEMA,
       botId: BOT_ID_SCHEMA,

@@ -4,7 +4,7 @@
 // `~/.gemini/config/mcp_config.json`. One shared `agy acp --agent pibot-center
 // --process-per-session --gemini-dir <geminiHome>` server serves all sessions.
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { ANTIGRAVITY_BRIDGE_SERVER } from "./constants.ts";
@@ -13,7 +13,7 @@ import { ACP_TOOL_IMAGE_HOOK_NAME, acpToolImageHookCommand } from "./vendor/acp/
 export const AGENT_NAME = "pibot-center";
 export const AGENT_SYSTEM_FILE = "agent.md";
 export const AGENT_TOOL_IMAGE_HOOKS_FILE = "tool-image-hooks.json";
-export const BRIDGE_ALLOW_RULE = `mcp(${ANTIGRAVITY_BRIDGE_SERVER}*)`;
+export const BRIDGE_ALLOW_RULE = `mcp(${ANTIGRAVITY_BRIDGE_SERVER}/*)`;
 
 export interface ResolvedProfile {
 	rootDir: string;
@@ -57,13 +57,6 @@ export function resolveProfile(opts: {
 	};
 }
 
-/** Deterministic per-session MCP server name so concurrent sessions on the shared
- *  `agy acp` process never collide while preserving tool names across cold resume. */
-export function sessionBridgeServerName(sessionKey: string): string {
-	const shortHash = createHash("sha256").update(sessionKey).digest("hex").slice(0, 12);
-	return `${ANTIGRAVITY_BRIDGE_SERVER}-${shortHash}`;
-}
-
 export function dedicatedAgentMarkdown(agentName = AGENT_NAME): string {
 	return [
 		"---",
@@ -85,8 +78,8 @@ export function dedicatedAgentMarkdown(agentName = AGENT_NAME): string {
 		"",
 		"You are running inside PiBot Center's isolated Antigravity ACP bridge.",
 		"Built-in CLI file, shell, web, and subagent tools are disabled in this profile.",
-		"Host workspace, terminal, and user-facing tools are provided dynamically via the `pibot-bridge*` MCP server.",
-		"Use the bridge `codemode` tool for host tools and call directly offered model-only tools by name.",
+		"Host workspace, terminal, and user-facing tools are provided by the `pibot-bridge` MCP server.",
+		"Call `codemode` directly for host tools. Use the exact tool names provided, without adding prefixes.",
 		"When a bridge tool returns `STILL RUNNING` with a `callId`, call `bridge_poll_result` with that `callId` until the result lands; do not re-run the tool.",
 		'The host sends dynamic context updates as `<context key="...">...</context>` blocks (or `<context key="..." removed="true" />` when removed).',
 		'A later `<context key="instructions">` block supersedes earlier instructions.',
@@ -162,11 +155,12 @@ function ensureBridgeAllowRule(settingsPath: string): void {
 	const allowList = Array.isArray(rawAllow)
 		? rawAllow.filter((item): item is string => typeof item === "string")
 		: [];
-	if (allowList.includes(BRIDGE_ALLOW_RULE)) {
+	const legacyRule = `mcp(${ANTIGRAVITY_BRIDGE_SERVER}*)`;
+	if (allowList.includes(BRIDGE_ALLOW_RULE) && !allowList.includes(legacyRule)) {
 		return;
 	}
 
-	permissions.allow = [...allowList, BRIDGE_ALLOW_RULE];
+	permissions.allow = [...allowList.filter((rule) => rule !== legacyRule && rule !== BRIDGE_ALLOW_RULE), BRIDGE_ALLOW_RULE];
 	const updated = { ...settings, permissions };
 	writeFileAtomic(resolvedPath, JSON.stringify(updated, null, 2) + "\n");
 }

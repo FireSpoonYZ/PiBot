@@ -5,13 +5,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import Ajv from 'ajv';
 import deepmerge from 'deepmerge';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import { normalizeBotLastReply } from '../../center-contract/host-events.js';
+import { appendPersistentReasoningLevel, stripLegacyAudioInput } from '../../center-contract/model-selection.js';
 import { assertPublicCredentialId } from '../auth.js';
 import { webhookStore } from './webhooks.js';
 import { googleRulesStore } from './google-rules.js';
 import { dispatchStore } from './dispatch.js';
 import { pairingStore } from './pairing.js';
-import { readingSyncStore, removeReadingSyncDevice } from './reading-sync.js';
+import { readingSyncStore } from './reading-sync.js';
 import { createTaskStore } from './tasks.js';
 import { centerFilesStore } from './files.js';
 import {
@@ -446,17 +448,23 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
   }
   // Snapshot/turn model fields exclude Center-only catalog bookkeeping (`source`) so Host validators see wire fields only.
   const snapshotModelFields = ['id', 'name', 'api', 'baseUrl', 'headers', 'contextWindow', 'maxTokens', 'input', 'reasoning', 'thinkingLevelMap', 'cost', 'compat', 'inputLimits', 'promptCache', 'samplingParams', 'samplingParamsByThinkingLevel', 'enabled', 'revision'];
+  function pickSnapshotModel(model) {
+    const picked = pick(model, snapshotModelFields);
+    if (!Object.hasOwn(picked, 'input')) return picked;
+    const input = stripLegacyAudioInput(picked.input);
+    return input === picked.input ? picked : { ...picked, input };
+  }
   function executionModels(providers) {
     return Object.fromEntries(providers.map((provider) => [
       provider.id,
-      provider.enabled ? store.listModels(provider.id).map((model) => pick(model, snapshotModelFields)) : [],
+      provider.enabled ? store.listModels(provider.id).map(pickSnapshotModel) : [],
     ]));
   }
   function sanitizeSnapshotModels(models) {
     if (!object(models)) return models;
     return Object.fromEntries(Object.entries(models).map(([id, list]) => [
       id,
-      Array.isArray(list) ? list.map((model) => object(model) ? pick(model, snapshotModelFields) : model) : list,
+      Array.isArray(list) ? list.map((model) => object(model) ? pickSnapshotModel(model) : model) : list,
     ]));
   }
   function googleWorkspaceProducts() {
@@ -1190,14 +1198,15 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       },
       // Picker availability uses credential metadata, not the secrets granted to a particular Host.
       getModelPicker() {
-        const models = store.listProviders().filter(provider =>
-          provider.enabled && (provider.credentialRef === null || credential(provider.credentialRef)?.configured || credential('center-internal-pi-oauth-' + provider.id)?.configured)
+        const models = executionProviders().filter(provider =>
+          provider.enabled && (provider.credentialRef === null || credential(provider.credentialRef)?.configured || provider.authMode === 'oauth')
         ).flatMap(provider => store.listModels(provider.id).filter(model => model.enabled).map(model => ({
           modelRef: provider.id + '/' + model.id,
           name: model.name,
           contextWindow: model.contextWindow,
           maxTokens: model.maxTokens,
           reasoning: model.reasoning,
+          supportedThinkingLevels: appendPersistentReasoningLevel(getSupportedThinkingLevels(model), model, provider.api),
         })));
         models.sort((a, b) => Buffer.compare(Buffer.from(a.modelRef), Buffer.from(b.modelRef)));
         return { defaultModel: store.getModelConfig().global.modelRef ?? null, models, starredModels: store.listModelStars() };
@@ -2162,8 +2171,6 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       ensureDeviceOAuthGrant(deviceId, { resetToken = false } = {}) {
         assertId(deviceId);
         return transaction(() => {
-          // Both explicit replacement and QR re-pair reset credentials here, unlike an OAuth toggle.
-          if (resetToken) removeReadingSyncDevice(db, deviceId);
           const now = new Date().toISOString();
           const row = db.prepare('SELECT device_id FROM device_oauth_grants WHERE device_id = ?').get(deviceId);
           if (!row) {
@@ -2183,7 +2190,6 @@ export function openCenterStore({ dataRoot, encryptionKey }) {
       revokeDeviceOAuthGrant(deviceId) {
         assertId(deviceId);
         return transaction(() => {
-          removeReadingSyncDevice(db, deviceId);
           const now = new Date().toISOString();
           db.prepare(`INSERT INTO device_oauth_grants (device_id, enabled, token_hash, scopes, created_at, updated_at)
             VALUES (?, 0, NULL, ?, ?, ?)

@@ -129,8 +129,7 @@
   font-size: var(--text-md);
   text-align: right;
 }
-.hst-input:focus { outline: none; }
-.hst-input:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; border-radius: var(--radius-sm); }
+.hst-input:focus, .hst-input:focus-visible { outline: none; border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--signal-primary), var(--focus-field-ring); }
 .hst-input::placeholder { color: var(--ink-tertiary); }
 .hst-content .hst-input,
 .hst-content .hst-textarea { background: var(--ground); padding: var(--space-2) var(--space-3); }
@@ -189,7 +188,7 @@
   .hst-btn.is-primary:hover:not(:disabled) { background: var(--signal-primary-hover); }
 }
 .hst-btn:active:not(:disabled) { opacity: .85; }
-.hst-btn:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.hst-btn:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 2px; }
 .hst-btn:disabled { opacity: .35; }
 .hst-btn.is-primary { background: var(--signal-primary); color: var(--signal-primary-ink); font-weight: var(--weight-semibold); }
 .hst-btn.is-ghost { background: transparent; color: var(--color-text-muted); padding: 0 10px; }
@@ -213,7 +212,7 @@
   color: var(--color-text);
 }
 .hst-select-wrap select:focus { outline: none; }
-.hst-select-wrap select:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.hst-select-wrap select:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 2px; }
 .hst-select-wrap > svg { position: absolute; right: 8px; width: 14px; height: 14px; pointer-events: none; }
 
 /* 设备目录行（徽标 + 名称 + 状态 + 改名） */
@@ -231,16 +230,14 @@
 .hst-device-name { flex: 1 1 120px; min-width: 0; font-size: var(--text-md); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
 .hst-device-name-input { flex: 1 1 200px; min-width: 0; min-height: 36px; padding: 0 10px; border: 1px solid var(--color-line); border-radius: var(--radius-sm); background: var(--color-surface-2); color: var(--color-text); font-size: var(--text-md); }
 .hst-device-row:has(.hst-device-name-input) > .hst-btn.is-primary { margin-left: auto; }
-.hst-device-name-input:focus { outline: none; }
-.hst-device-name-input:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.hst-device-name-input:focus, .hst-device-name-input:focus-visible { outline: none; border-color: var(--signal-primary); box-shadow: var(--focus-field-ring); }
 
 /* 静态行（不可点，同 bs-row 外观） */
 .hst-row-static { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 52px; padding: 10px 14px; color: var(--color-text); }
 
 /* textarea 在 Disclosure 内 */
 .hst-textarea { width: 100%; min-width: 0; min-height: 140px; padding: 10px var(--space-3); border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-bg); color: var(--color-text); font: var(--text-sm)/1.5 ui-monospace, Consolas, monospace; resize: vertical; }
-.hst-textarea:focus { outline: none; }
-.hst-textarea:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.hst-textarea:focus, .hst-textarea:focus-visible { outline: none; border-color: var(--signal-primary); box-shadow: var(--focus-field-ring); }
 
 .hst-form { display: flex; flex-direction: column; gap: var(--space-3); }
 

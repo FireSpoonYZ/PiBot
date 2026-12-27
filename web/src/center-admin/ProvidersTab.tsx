@@ -4,6 +4,20 @@ import { ArrowLeft, Check, ChevronRight, Plus, RefreshCw, RotateCcw, Search, Sta
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../center-contract/antigravity.js';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
+import {
+  GLOBAL_DEFAULT_THINKING_LEVEL,
+  VISIBLE_THINKING_LEVELS,
+  resolveThinkingLevelState,
+  thinkingLevelLabel,
+  type GlobalThinkingChoiceValue,
+  type VisibleThinkingLevel,
+} from '../bot-settings/thinkingLevels';
+import {
+  normalizeModelInputForSave,
+  parseModelExtraThinkingState,
+  toggleThinkingLevelInExtraJson,
+  type RememberedThinkingValues,
+} from './modelEditorHelpers';
 import { LabelStack } from '../layout';
 import { useText } from '../ui';
 import { readTabCache, writeTabCache } from './cache';
@@ -73,20 +87,8 @@ const API_PROTOCOLS = [
 
 type TranslateFn = (zh: string, en: string) => string;
 
-type ThinkingChoice = '' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-
-function getThinkingOptions(t: TranslateFn): readonly { value: ThinkingChoice; label: string }[] {
-  return [
-    { value: '', label: t('默认', 'Default') },
-    { value: 'off', label: t('关闭', 'Off') },
-    { value: 'minimal', label: t('极低', 'Minimal') },
-    { value: 'low', label: t('低', 'Low') },
-    { value: 'medium', label: t('中', 'Medium') },
-    { value: 'high', label: t('高', 'High') },
-    { value: 'xhigh', label: t('很高', 'Very High') },
-    { value: 'max', label: t('最高', 'Max') },
-  ];
-}
+const UNSELECTED_GLOBAL_THINKING = '__none' as const;
+type GlobalThinkingChipValue = GlobalThinkingChoiceValue | typeof UNSELECTED_GLOBAL_THINKING;
 
 type CodeModeChoice = 'off' | 'on' | 'only';
 
@@ -199,7 +201,6 @@ export function ProvidersTab({
   const t = useText();
   const locale = useUiLocale();
   const idPrefix = useId();
-  const thinkingOptions = useMemo(() => getThinkingOptions(t), [t]);
   const codeModeOptions = useMemo(() => getCodeModeOptions(t), [t]);
 
   const initialCache = useMemo(
@@ -280,6 +281,7 @@ export function ProvidersTab({
   // Single-layer Model edit modal state
   const [modelDraft, setModelDraft] = useState<Model | null>(null);
   const [modelExtraJson, setModelExtraJson] = useState('{}');
+  const [rememberedThinkingValues, setRememberedThinkingValues] = useState<RememberedThinkingValues>({});
   const [modelSaving, setModelSaving] = useState(false);
   const [modelFormError, setModelFormError] = useState('');
 
@@ -1014,6 +1016,7 @@ export function ProvidersTab({
       revision: 0,
     });
     setModelExtraJson('{}');
+    setRememberedThinkingValues({});
     setModelFormError('');
     setConfirmError('');
     setActiveModal({ kind: 'edit-model', creating: true });
@@ -1023,9 +1026,27 @@ export function ProvidersTab({
     const { base, extraJson } = splitModelExtra(model);
     setModelDraft({ ...base });
     setModelExtraJson(extraJson);
+    setRememberedThinkingValues({});
     setModelFormError('');
     setConfirmError('');
     setActiveModal({ kind: 'edit-model', creating: false });
+  };
+
+  const modelThinkingEditor = useMemo(
+    () => parseModelExtraThinkingState(modelExtraJson),
+    [modelExtraJson],
+  );
+
+  const handleToggleThinkingLevel = (level: VisibleThinkingLevel, nextChecked: boolean) => {
+    const updated = toggleThinkingLevelInExtraJson(
+      modelExtraJson,
+      level,
+      nextChecked,
+      rememberedThinkingValues,
+    );
+    if (!updated) return;
+    setModelExtraJson(updated.extraJson);
+    setRememberedThinkingValues(updated.remembered);
   };
 
   const handleSaveModel = async (e: React.FormEvent) => {
@@ -1038,25 +1059,21 @@ export function ProvidersTab({
       return;
     }
 
-    let extra: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(modelExtraJson || '{}') as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setModelFormError(t('高级协议覆盖必须是 JSON 对象（例如 {}），请修正后再保存。', 'Advanced protocol overrides must be a JSON object (e.g. {}). Fix the value and save again.'));
-        return;
-      }
-      extra = parsed as Record<string, unknown>;
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : t('JSON 语法无效', 'Invalid JSON syntax');
-      setModelFormError(t(`高级覆盖 JSON 解析失败（${reason}），请修正语法或恢复为 {}。`, `Invalid advanced overrides JSON (${reason}). Fix the syntax or reset to {}.`));
+    if (!modelThinkingEditor.valid) {
+      setModelFormError(t('请检查高级协议覆盖的 JSON 和思考强度映射。', 'Check the advanced JSON and thinking level mappings.'));
       return;
     }
+    if (modelDraft.reasoning && !modelThinkingEditor.hasReasoningLevel) {
+      setModelFormError(t('请至少选择一个推理档位，或关闭深度推理。', 'Select a reasoning level or turn off reasoning.'));
+      return;
+    }
+    const { extra } = modelThinkingEditor;
 
     const payload: Model = {
       ...modelDraft,
       id: trimmedId,
       name: modelDraft.name.trim() || trimmedId,
-      input: modelDraft.input.length > 0 ? modelDraft.input : ['text'],
+      input: normalizeModelInputForSave(modelDraft.input),
       contextWindow: Number(modelDraft.contextWindow) || 262144,
       maxTokens: Number(modelDraft.maxTokens) || 16384,
     };
@@ -1303,9 +1320,20 @@ export function ProvidersTab({
     [filteredDiscoveredIds, selectedIds],
   );
 
-  const currentThinking: ThinkingChoice = (modelConfig?.global.thinkingLevel as ThinkingChoice | undefined) ?? '';
-  const currentThinkingLabel =
-    thinkingOptions.find(opt => opt.value === currentThinking)?.label ?? t('默认', 'Default');
+  const thinkingState = useMemo(
+    () =>
+      resolveThinkingLevelState({
+        scope: 'global',
+        model: currentDefaultItem,
+        preference: modelConfig?.global.thinkingLevel,
+        t,
+      }),
+    [currentDefaultItem, modelConfig?.global.thinkingLevel, t],
+  );
+  const globalThinkingOptions = useMemo<readonly { value: GlobalThinkingChipValue; label: string }[]>(
+    () => [thinkingState.defaultOption, ...thinkingState.options],
+    [thinkingState],
+  );
   const currentCodeMode: CodeModeChoice = modelConfig?.global.codemodeOnly
     ? 'only'
     : modelConfig?.global.codemode
@@ -2013,18 +2041,43 @@ export function ProvidersTab({
           </div>
         </div>
 
-        {currentDefaultItem?.reasoning && (
-          <CaDisclosure title={t(`思考强度：${currentThinkingLabel}`, `Thinking level: ${currentThinkingLabel}`)}>
-            <CaChips
-              value={currentThinking}
-              options={thinkingOptions}
-              ariaLabel={t('思考强度', 'Thinking level')}
-              onChange={val => {
-                if (pickerBusy) return;
-                void saveGlobalSelection({ thinkingLevel: val || null }, t('思考强度已保存', 'Thinking level saved'));
-              }}
-            />
-          </CaDisclosure>
+        {thinkingState.visible && (
+          thinkingState.readOnly ? (
+            <div className="ca-section-pad ca-field" role="status" aria-label={t('思考强度', 'Thinking level')}>
+              <div className="ca-inline-row">
+                <span className="ca-field-label">
+                  {t(`思考强度：${thinkingState.fixedLabel ?? thinkingState.summaryLabel}`, `Thinking level: ${thinkingState.fixedLabel ?? thinkingState.summaryLabel}`)}
+                </span>
+                <span className="ca-pill">{t('固定', 'Fixed')}</span>
+              </div>
+              {thinkingState.readOnlyNotice && thinkingState.adaptationNotice ? (
+                <>
+                  <div className="ca-muted">{thinkingState.readOnlyNotice}</div>
+                  <div className="ca-muted">{thinkingState.adaptationNotice}</div>
+                </>
+              ) : thinkingState.notice ? (
+                <div className="ca-muted">{thinkingState.notice}</div>
+              ) : null}
+            </div>
+          ) : (
+            <div>
+              <CaDisclosure title={t(`思考强度：${thinkingState.summaryLabel}`, `Thinking level: ${thinkingState.summaryLabel}`)}>
+                <CaChips
+                  value={thinkingState.activeChoiceValue ?? UNSELECTED_GLOBAL_THINKING}
+                  options={globalThinkingOptions}
+                  ariaLabel={t('思考强度', 'Thinking level')}
+                  onChange={val => {
+                    if (pickerBusy || val === UNSELECTED_GLOBAL_THINKING || val === thinkingState.storedChoiceValue) return;
+                    void saveGlobalSelection(
+                      { thinkingLevel: val === GLOBAL_DEFAULT_THINKING_LEVEL ? null : val },
+                      t('思考强度已保存', 'Thinking level saved'),
+                    );
+                  }}
+                />
+              </CaDisclosure>
+              {thinkingState.notice && <div className="ca-muted">{thinkingState.notice}</div>}
+            </div>
+          )
         )}
 
         <div>
@@ -2321,30 +2374,65 @@ export function ProvidersTab({
               />
             </div>
 
+            {modelDraft.reasoning && (
+              <div className="ca-field">
+                <span id={`${idPrefix}-model-thinking-levels`} className="ca-field-label">
+                  {t('可用思考强度', 'Available thinking levels')}
+                </span>
+                <div className="ca-check-group" role="group" aria-labelledby={`${idPrefix}-model-thinking-levels`}>
+                  {VISIBLE_THINKING_LEVELS.map(level => (
+                    <label key={level} className="ca-check-label">
+                      <input
+                        type="checkbox"
+                        checked={modelThinkingEditor.valid ? modelThinkingEditor.checked[level] : false}
+                        disabled={modelSaving || !modelThinkingEditor.valid}
+                        onChange={ev => handleToggleThinkingLevel(level, ev.target.checked)}
+                      />
+                      <span>{thinkingLevelLabel(level, t)}</span>
+                    </label>
+                  ))}
+                </div>
+                {!modelThinkingEditor.valid && (
+                  <div className="ca-muted">
+                    {t('高级覆盖 JSON 无效，请先修正后再调整思考强度。', 'Advanced overrides JSON is invalid. Fix it before toggling thinking levels.')}
+                  </div>
+                )}
+                {modelThinkingEditor.valid && !modelThinkingEditor.hasReasoningLevel && (
+                  <div className="ca-muted">
+                    {t('请至少选择一个推理档位，或关闭深度推理。', 'Select a reasoning level or turn off reasoning.')}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="ca-field">
               <span id={`${idPrefix}-model-modalities`} className="ca-field-label">{t('输入模态', 'Input modalities')}</span>
               <div className="ca-check-group" role="group" aria-labelledby={`${idPrefix}-model-modalities`}>
-                {(['text', 'image', 'audio'] as const).map(mod => {
-                  const label = mod === 'text' ? t('文本', 'Text') : mod === 'image' ? t('图片', 'Image') : t('音频', 'Audio');
-                  const checked = modelDraft.input.includes(mod);
-                  return (
-                    <label key={mod} className="ca-check-label">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={modelSaving}
-                        onChange={ev => {
-                          const next = new Set(modelDraft.input);
-                          if (ev.target.checked) next.add(mod);
-                          else next.delete(mod);
-                          setModelDraft({ ...modelDraft, input: [...next] });
-                        }}
-                      />
-                      <span>{label}</span>
-                    </label>
-                  );
-                })}
+                <label className="ca-check-label">
+                  <input type="checkbox" checked disabled />
+                  <span>{t('文本（必选）', 'Text (required)')}</span>
+                </label>
+                <label className="ca-check-label">
+                  <input
+                    type="checkbox"
+                    checked={modelDraft.input.includes('image')}
+                    disabled={modelSaving}
+                    onChange={ev => {
+                      const next = new Set(modelDraft.input);
+                      next.add('text');
+                      if (ev.target.checked) next.add('image');
+                      else next.delete('image');
+                      setModelDraft({ ...modelDraft, input: [...next] });
+                    }}
+                  />
+                  <span>{t('图片', 'Image')}</span>
+                </label>
               </div>
+              {modelDraft.input.includes('audio') && (
+                <div className="ca-muted">
+                  {t('当前配置包含暂不支持的音频输入，保存时将自动移除。', 'Audio input is not supported and will be removed when saved.')}
+                </div>
+              )}
             </div>
 
             <CaDisclosure title={t(`Token 上限：${modelDraft.contextWindow} / ${modelDraft.maxTokens}`, `Token limits: ${modelDraft.contextWindow} / ${modelDraft.maxTokens}`)}>
@@ -2388,7 +2476,10 @@ export function ProvidersTab({
                 className="ca-textarea ca-mono"
                 disabled={modelSaving}
                 value={modelExtraJson}
-                onChange={e => setModelExtraJson(e.target.value)}
+                onChange={e => {
+                  setModelExtraJson(e.target.value);
+                  setRememberedThinkingValues({});
+                }}
               />
             </CaDisclosure>
 

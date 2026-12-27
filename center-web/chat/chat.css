@@ -1,0 +1,83 @@
+/* Center web chat shell supplements (tokens.css, app.css, BotChats.css, PendingPanel.css own the base). */
+.cw-chat-shell {
+  position: fixed;
+  inset: 0;
+  --page-gutter: var(--space-6);
+}
+.cw-chat-shell .hub-sidebar { padding-top: calc(var(--space-4) + var(--top)); }
+.cw-chat-shell .chat-header { padding-top: calc(var(--space-2) + var(--top)); }
+
+.cw-chat-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.cw-chat-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3) max(var(--space-2), var(--bottom));
+  border-top: 1px solid var(--border-subtle);
+}
+.cw-chat-footer .cw-chat-admin-btn {
+  flex: 0 1 auto;
+  margin-inline-end: auto;
+  padding-inline: var(--space-2);
+}
+.cw-chat-admin-btn svg { flex: none; }
+.cw-chat-admin-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cw-chat-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+.cw-chat-footer .cw-topbar-label { display: none; }
+.cw-chat-footer .cw-icon-btn:not(.cw-chat-admin-btn) {
+  min-width: var(--tap-compact);
+  min-height: var(--tap-compact);
+  padding: 0;
+}
+
+.cw-chat-pending {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cw-chat-pending-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: calc(var(--space-2) + var(--top)) var(--page-gutter) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.cw-chat-pending-device {
+  margin-inline-start: auto;
+  width: auto;
+  max-width: 240px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cw-chat-footer .cw-icon-btn:hover:not(:disabled) { background: var(--surface-hover); }
+}
+@media (max-width: 679px) {
+  .cw-chat-shell { --page-gutter: var(--space-4); }
+  .cw-chat-shell .chat-header { flex-wrap: nowrap; }
+  .cw-chat-shell .chat-header-actions { flex-shrink: 0; }
+  .cw-chat-footer { padding-inline: max(var(--space-3), var(--safe-left)) max(var(--space-3), var(--safe-right)); }
+}
+@media (any-pointer: coarse) {
+  .cw-chat-shell .hub-search-wrap input { font-size: var(--text-base); }
+  .cw-chat-pending-bar select { min-width: var(--tap-min); min-height: var(--tap-min); }
+}

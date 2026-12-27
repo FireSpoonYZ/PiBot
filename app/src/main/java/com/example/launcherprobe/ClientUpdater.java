@@ -174,6 +174,7 @@ final class ClientUpdater {
         void verifyPackage(File apk, JSONObject rel, long currentVersionCode) throws Exception;
         JSONObject installerStatus();
         JSONObject installerInstall(File apk, JSONObject publicRelease);
+        JSONObject installerReopen(JSONObject expectedRelease);
         JSONObject installerCancel();
     }
 
@@ -417,6 +418,9 @@ final class ClientUpdater {
             @Override public JSONObject installerInstall(File apk, JSONObject publicRelease) {
                 return ClientUpdateInstaller.install(appContext, apk, publicRelease);
             }
+            @Override public JSONObject installerReopen(JSONObject expectedRelease) {
+                return ClientUpdateInstaller.reopen(appContext, expectedRelease);
+            }
             @Override public JSONObject installerCancel() {
                 return ClientUpdateInstaller.cancel(appContext);
             }
@@ -456,6 +460,9 @@ final class ClientUpdater {
             }
             @Override public JSONObject installerInstall(File apk, JSONObject publicRelease) {
                 return base.installerInstall(apk, publicRelease);
+            }
+            @Override public JSONObject installerReopen(JSONObject expectedRelease) {
+                return base.installerReopen(expectedRelease);
             }
             @Override public JSONObject installerCancel() {
                 return base.installerCancel();
@@ -529,10 +536,14 @@ final class ClientUpdater {
         }
     }
 
-    private boolean mayShowInstallerLocked(JSONObject creds) throws Exception {
+    private boolean matchesInstallerOwnerLocked(JSONObject creds) throws Exception {
         return !installerInvalidated
                 && originOf(creds.getString("url")).equals(prefs.getString("installerOrigin", ""))
-                && creds.getString("deviceId").equals(prefs.getString("installerDeviceId", ""))
+                && creds.getString("deviceId").equals(prefs.getString("installerDeviceId", ""));
+    }
+
+    private boolean mayShowInstallerLocked(JSONObject creds) throws Exception {
+        return matchesInstallerOwnerLocked(creds)
                 && ("idle".equals(phase) || "waiting-permission".equals(phase)
                     || "waiting-install".equals(phase) || "installing".equals(phase)
                     || "complete".equals(phase) || "cancelled".equals(phase));
@@ -1324,9 +1335,13 @@ final class ClientUpdater {
                 result = failed(new BridgeException("NOT_CONNECTED", "not-sent", "中心连接未就绪"));
             } else {
                 ensureRestoredLocked(creds);
+                boolean reopening = "waiting-install".equals(phase);
                 if (active != null && !active.automaticCheck) {
                     result = failed(new BridgeException("BUSY", "not-sent", "更新操作进行中"));
-                } else if ((!"downloaded".equals(phase) && !"waiting-permission".equals(phase)) || release == null) {
+                } else if (reopening && !matchesInstallerOwnerLocked(creds)) {
+                    result = failed(new BridgeException("INVALID_STATE", "not-sent", "安装会话来源不匹配"));
+                } else if (!reopening && ((!"downloaded".equals(phase) && !"waiting-permission".equals(phase))
+                        || release == null)) {
                     result = failed(new BridgeException("INVALID_STATE", "not-sent", "没有已下载的更新"));
                 } else {
                     if (active != null) {
@@ -1341,7 +1356,7 @@ final class ClientUpdater {
                     message = null;
                     CompletableFuture<JSONObject> pending = new CompletableFuture<>();
                     try {
-                        io.execute(() -> runInstall(me, creds, rel, pending));
+                        io.execute(() -> runInstall(me, creds, rel, reopening, pending));
                         result = pending;
                     } catch (RejectedExecutionException busy) {
                         active = null;
@@ -1356,34 +1371,45 @@ final class ClientUpdater {
         return result;
     }
 
-    private void runInstall(Active me, JSONObject creds, JSONObject rel, CompletableFuture<JSONObject> result) {
+    private void runInstall(Active me, JSONObject creds, JSONObject rel, boolean reopening,
+            CompletableFuture<JSONObject> result) {
         JSONObject response = null;
         Exception error = null;
         boolean invoked = false;
         boolean stateChanged = false;
         try {
-            File apk = new File(updateDir(), APK_NAME);
-            verifyFile(apk, rel, me);
-            verifyPackage(apk, rel);
+            File apk = reopening ? null : new File(updateDir(), APK_NAME);
+            if (!reopening) {
+                verifyFile(apk, rel, me);
+                verifyPackage(apk, rel);
+            }
             confirmActive(me);
             synchronized (lock) {
                 if (!fenceLocked(me)) throw new BridgeException("CANCELLED", "not-sent", "中心连接已切换或安装已取消");
-                if (!prefs.edit().putString("installerOrigin", originOf(creds.getString("url")))
-                        .putString("installerDeviceId", creds.getString("deviceId")).commit()) {
-                    throw new IOException("无法保存安装状态");
+                if (reopening) {
+                    if (!matchesInstallerOwnerLocked(creds)) {
+                        throw new BridgeException("INVALID_STATE", "not-sent", "安装会话来源不匹配");
+                    }
+                } else {
+                    if (!prefs.edit().putString("installerOrigin", originOf(creds.getString("url")))
+                            .putString("installerDeviceId", creds.getString("deviceId")).commit()) {
+                        throw new IOException("无法保存安装状态");
+                    }
+                    installerInvalidated = false;
                 }
-                installerInvalidated = false;
             }
             if (me.cancelled) throw new BridgeException("CANCELLED", "not-sent", "安装已取消");
             invoked = true;
-            JSONObject installed = env.installerInstall(apk, publicRelease(rel));
+            JSONObject installed = reopening
+                    ? env.installerReopen(rel == null ? null : publicRelease(rel))
+                    : env.installerInstall(apk, publicRelease(rel));
             confirmActive(me);
             synchronized (lock) {
                 if (!fenceLocked(me)) throw new BridgeException("CANCELLED", "not-sent", "中心连接已切换或安装已取消");
                 String reported = installed == null ? "" : installed.optString("phase", "");
                 if (!"waiting-permission".equals(reported) && !"waiting-install".equals(reported)
-                        && !"installing".equals(reported) && !"error".equals(reported)
-                        && !"cancelled".equals(reported)) {
+                        && !"installing".equals(reported) && !"complete".equals(reported)
+                        && !"error".equals(reported) && !"cancelled".equals(reported)) {
                     throw new IllegalStateException("安装器未返回有效状态");
                 }
                 String prevPhase = phase;
@@ -1408,7 +1434,8 @@ final class ClientUpdater {
             }
             JSONObject cancelled = null;
             Exception cancelFailure = null;
-            if (invalid && invoked) {
+            boolean needInstallerCancel = reopening ? me.userCancelled : (invalid && invoked);
+            if (needInstallerCancel) {
                 try {
                     cancelled = env.installerCancel();
                 } catch (Exception cancelError) {
@@ -1421,7 +1448,7 @@ final class ClientUpdater {
                 JSONObject current = currentCredentialsLocked();
                 if (me.userCancelled && current != null && "installing".equals(phase)
                         && current.optLong("generation") == me.generation) {
-                    if (!invoked) {
+                    if (!needInstallerCancel) {
                         phase = "cancelled";
                         message = null;
                     } else if (cancelFailure != null || cancelled == null) {

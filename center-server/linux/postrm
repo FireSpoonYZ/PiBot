@@ -8,8 +8,14 @@ case "${1:-}" in
     if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
       systemctl daemon-reload || :
     fi
-    if [ "${1:-}" = "purge" ] && [ -d /var/lib/pibot-center ]; then
-      echo "pibot-center: preserving /var/lib/pibot-center (contains encryption keys and Center database)."
+    if [ "${1:-}" = "purge" ]; then
+      if [ ! -L /opt/pibot-mijia ] && [ -d /opt/pibot-mijia ] \
+        && [ ! -L /opt/pibot-mijia/.pibot-managed ] && [ -f /opt/pibot-mijia/.pibot-managed ]; then
+        rm -rf /opt/pibot-mijia
+      fi
+      if [ -d /var/lib/pibot-center ]; then
+        echo "pibot-center: preserving /var/lib/pibot-center (contains encryption keys and Center database)."
+      fi
     fi
     ;;
 esac

@@ -365,8 +365,19 @@ async function openTestRuntime({
   antigravityClient,
   fixtureApi = null,
   webhookHooks = null,
+  extraInstalled = null,
+  getSetId = null,
 }) {
-  const installer = writeTestPlugins(rootDir);
+  const baseInstaller = writeTestPlugins(rootDir);
+  const installer = extraInstalled
+    ? {
+        async getInstalled(id, opts) {
+          const entry = extraInstalled.get(id);
+          if (entry) return opts?.version && entry.version !== opts.version ? null : entry;
+          return baseInstaller.getInstalled(id, opts);
+        },
+      }
+    : baseInstaller;
   const hostDataRoot = path.join(rootDir, 'host-data');
   const meta = openHost({ dataRoot: hostDataRoot });
   const deviceId = meta.deviceId;
@@ -452,9 +463,9 @@ async function openTestRuntime({
       snapshot: { protocol: 1 },
       installer,
       getClient: () => centerClient,
-      prepareTurn: async () => ({ setId: `set-rev-${currentSnapshot.revision}`, snapshot: currentSnapshot }),
+      prepareTurn: async () => ({ setId: getSetId?.() ?? `set-rev-${currentSnapshot.revision}`, snapshot: currentSnapshot }),
       confirmTurn: async ({ requestId, setId }) => ({ admissionId: `adm-${requestId}`, setId }),
-      restoreTurn: async () => ({ setId: `set-rev-${currentSnapshot.revision}`, snapshot: currentSnapshot }),
+      restoreTurn: async () => ({ setId: getSetId?.() ?? `set-rev-${currentSnapshot.revision}`, snapshot: currentSnapshot }),
     },
   });
 
@@ -1907,5 +1918,127 @@ test('Scheduled turns forward transient routeNote and isolated mcp-dispatch runs
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
+  }
+});
+
+test('Antigravity turn degrades closed Hindsight with retain_only user notice, rebuilds locally on next turn, and calibrates steer after set invalidation', async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-hindsight-steer-'));
+  const cwd = path.join(rootDir, 'workspace');
+  fs.mkdirSync(cwd, { recursive: true });
+
+  const hookKey = `__pibot_agy_hs_test_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  const hsState = { forBotCount: 0, failFirstClosed: true };
+  globalThis[hookKey] = hsState;
+
+  const hsStubDir = path.join(rootDir, 'plugins', 'hs-agy-stub');
+  fs.mkdirSync(hsStubDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(hsStubDir, 'entry.mjs'),
+    `export function createPlugin() {
+      const s = globalThis[${JSON.stringify(hookKey)}];
+      return {
+        async forBot() {
+          s.forBotCount += 1;
+          const n = s.forBotCount;
+          let closed = false;
+          return {
+            durableContributions: { tools: [] },
+            requestContributions: {
+              async beforeRequest() {
+                if (n === 1 && s.failFirstClosed) {
+                  closed = true;
+                  throw Object.assign(new Error('SECRET_AGY_HS closed'), { code: 'HINDSIGHT_CLOSED' });
+                }
+                return undefined;
+              },
+            },
+            isClosed: () => closed,
+            async prepare() {},
+            async activate() { if (closed) throw Object.assign(new Error('closed'), { code: 'HINDSIGHT_CLOSED' }); },
+            async quiesce() { closed = true; },
+            async close() { closed = true; },
+          };
+        },
+        async close() {},
+      };
+    }`,
+    'utf8',
+  );
+
+  const runCalls = [];
+  const steerCalls = [];
+  let releaseTurn3 = null;
+  const turn3Hold = new Promise((resolve) => { releaseTurn3 = resolve; });
+  let turn3Started = null;
+  const turn3StartedPromise = new Promise((resolve) => { turn3Started = resolve; });
+
+  let currentSetId = null;
+  let env;
+  try {
+    env = await openTestRuntime({
+      rootDir,
+      getSetId: () => currentSetId,
+      extraInstalled: new Map([['e-launcher.hindsight', {
+        version: '1.0.0',
+        packageRoot: hsStubDir,
+        dataDir: path.join(rootDir, 'hs-agy-data'),
+        manifest: { id: 'e-launcher.hindsight', kind: 'plugin', version: '1.0.0', components: { host: { entry: 'entry.mjs' } }, actions: [] },
+      }]]),
+      antigravityClient: {
+        run(payload) {
+          runCalls.push(JSON.parse(JSON.stringify(payload)));
+          const callIdx = runCalls.length;
+          return (async function* () {
+            if (callIdx === 3) { turn3Started(); await turn3Hold; }
+            yield { type: 'text_delta', delta: `agy-reply-${callIdx}` };
+            yield { type: 'turn_done', usage: { input: 10, output: 5, totalTokens: 15 } };
+          })();
+        },
+        async toolResult() { return { ok: true }; },
+        async steer(payload) { steerCalls.push(JSON.parse(JSON.stringify(payload))); return { ok: true }; },
+        async cancel() { return { ok: true }; },
+      },
+    });
+
+    const bot = await env.runtime.createBot({ requestId: 'agy-hs-bot', role: 'AGY Memory Bot', cwd, makePrimary: true });
+    const hsCap = makeCapability('e-launcher.hindsight', { mode: 'read-write' }, { targetVersion: '1.0.0', revision: 1 });
+    await env.applySnapshot(env.makeSnapshot(2, [{ botId: bot.botId, cwd, model: BASE_MODEL_SEL, capabilities: [hsCap] }]));
+    assert.equal(hsState.forBotCount, 1);
+
+    // 1. Closed Hindsight on AGY degrades with retain_only notice (not recall_and_retain) in a single run.
+    await env.runtime.submit(bot.botId, { requestId: 'agy-hs-1', text: 'First AGY turn', origin: USER_ORIGIN });
+    assert.equal((await env.waitForSubmission(bot.botId, 'agy-hs-1')).status, 'done');
+    assert.equal(runCalls.length, 1);
+    const a1 = (await env.runtime.history(bot.botId, { limit: 50 })).items.find((e) => e.kind === 'pi.assistant');
+    assert.deepEqual(a1?.data?.turnNotices?.map((n) => [n.code, n.impact]), [['MEMORY_UNAVAILABLE', 'retain_only']]);
+    assert.equal(JSON.stringify(a1.data.turnNotices).includes('SECRET_AGY_HS'), false);
+
+    // 2. Next turn locally rebuilds Hindsight cleanly and produces zero notices.
+    await env.runtime.submit(bot.botId, { requestId: 'agy-hs-2', text: 'Second AGY turn', origin: USER_ORIGIN });
+    assert.equal((await env.waitForSubmission(bot.botId, 'agy-hs-2')).status, 'done');
+    assert.equal(hsState.forBotCount, 2);
+    const assistants2 = (await env.runtime.history(bot.botId, { limit: 50 })).items.filter((e) => e.kind === 'pi.assistant');
+    assert.equal(assistants2[1].data?.turnNotices, undefined);
+
+    // 3. Revoking Hindsight mid-turn invalidates appliedSetId so same-setId steer does NOT bypass needsSwitch.
+    currentSetId = 'set-rev-2';
+    await env.runtime.submit(bot.botId, { requestId: 'agy-hs-3', text: 'Long running turn', origin: USER_ORIGIN });
+    await turn3StartedPromise;
+    const revokedSnap = env.makeSnapshot(3, [{ botId: bot.botId, cwd, model: BASE_MODEL_SEL, capabilities: [{ ...hsCap, enabled: false, authorized: false }] }]);
+    env.setCurrentSnapshot(revokedSnap);
+    await env.runtime.revokeCenterCapabilities(revokedSnap);
+
+    await env.runtime.submit(bot.botId, { requestId: 'agy-hs-steer', text: 'Steer after revocation', delivery: 'steer', origin: USER_ORIGIN });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(steerCalls.length, 0, 'steer must not inject after appliedSetId invalidation');
+
+    releaseTurn3();
+    assert.equal((await env.waitForSubmission(bot.botId, 'agy-hs-3')).status, 'done');
+    assert.equal((await env.waitForSubmission(bot.botId, 'agy-hs-steer')).status, 'done');
+    assert.equal(runCalls.length, 4);
+    assert.equal(steerCalls.length, 0);
+  } finally {
+    delete globalThis[hookKey];
+    try { await env?.runtime?.close(); } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
   }
 });

@@ -92,6 +92,7 @@ export interface DesktopIdentity {
 
 export interface ObservationHandle {
   readonly ready: Promise<void>;
+  sendShower?(events: BrokerOpParams<'shower_send'>['events']): Promise<void>;
   close(): Promise<void>;
 }
 

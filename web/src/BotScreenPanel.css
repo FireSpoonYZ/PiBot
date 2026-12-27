@@ -11,7 +11,7 @@
 }
 
 .grok-computer-screen .grok-computer-frame-img:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 

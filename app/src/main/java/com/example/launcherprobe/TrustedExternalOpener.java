@@ -64,7 +64,7 @@ final class TrustedExternalOpener {
     static void launch(Activity activity, String validatedUrl) {
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(validatedUrl));
         intent.addCategory(Intent.CATEGORY_BROWSABLE);
-        activity.startActivity(intent);
+        MainDisplay.startActivity(activity, intent);
     }
 
     private static URI parseHttpsUri(String value, String errorMessage) {

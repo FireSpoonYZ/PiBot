@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { defineDoc } from '@earendil-works/pi-durable';
 import { clampMaxTokensToContext, resolveSamplingParams } from '@earendil-works/pi-ai/api/simple-options';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
+import { streamPersistentReasoning } from './persistent-reasoning.js';
 
 // Request budgeting is independent of any context-preparation provider.
 export const RequestContext = defineDoc({
@@ -71,8 +72,11 @@ export function withBillionContextOutputRepair(provider) {
     ...provider,
     streamSimple(model, context, options) {
       const budget = requestBudgets.get(context.messages.at(-1));
-      const requestOptions = budget ? withBillionContextOutputBudget(model, context, options, budget) : options;
-      return provider.streamSimple(model, context, requestOptions);
+      const applyBudget = (messages, base) => budget ? withBillionContextOutputBudget(model, messages, base, budget) : base;
+      if (options?.reasoning === 'persistent') {
+        return streamPersistentReasoning(provider, model, context, options, applyBudget);
+      }
+      return provider.streamSimple(model, context, applyBudget(context, options));
     },
   };
 }

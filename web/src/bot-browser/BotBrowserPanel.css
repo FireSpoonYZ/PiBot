@@ -130,7 +130,7 @@
 
 .bb-panel button:focus-visible,
 .bb-stage:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 
@@ -211,9 +211,18 @@
   text-overflow: ellipsis;
 }
 
+.bb-address-input:focus,
+.bb-address-input:focus-visible { outline: none; box-shadow: none; }
 .bb-address-input[readonly] { cursor: default; }
-.bb-address-form:focus-within,
-.bb-remote-input:focus { outline: 2px solid var(--signal-primary); outline-offset: -2px; }
+.bb-address-form:focus-within {
+  box-shadow: inset 0 0 0 1px var(--signal-primary), var(--focus-field-ring);
+}
+.bb-remote-input:focus,
+.bb-remote-input:focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
+}
 .bb-address-form.is-invalid { outline: 2px solid var(--state-danger); outline-offset: -2px; }
 
 /* Leave errors and outstanding confirmations above the stage even with the IME open. */

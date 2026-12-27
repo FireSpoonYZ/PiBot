@@ -1,3 +1,5 @@
+import type { ScheduleDelivery } from './turn-delivery.js';
+
 /** Trusted Host metadata only; these types never carry prompts or credentials. */
 export type HostExecutionSource = 'schedule' | 'webhook' | 'task_dispatch' | 'google-workspace-rule' | 'google-workspace-assistant';
 export type ExecutionSource = 'user' | 'peer' | 'host' | HostExecutionSource;
@@ -10,6 +12,8 @@ export interface ExecutionSender {
   deviceId?: string;
   botId?: string;
   sourceType?: HostExecutionSource;
+  /** Trusted non-default schedule visibility policy; only valid when kind='host' and sourceType='schedule'. */
+  scheduleDelivery?: ScheduleDelivery;
 }
 
 export type ExecutionReplyTarget =

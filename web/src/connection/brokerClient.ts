@@ -557,6 +557,14 @@ export class BrokerClient implements DesktopPanelApi {
         .catch(() => {});
     };
 
-    return { ready, close };
+    if (target.kind !== 'shower') return { ready, close };
+    return {
+      ready, close,
+      sendShower: async events => {
+        if (closed) throw new DesktopRemoteError({ code: 'DISCONNECTED', message: 'Shower viewer closed', outcome: 'not-sent' });
+        this.assertCurrent(identity);
+        await this.transport.request('shower_send', { observationId, events });
+      },
+    };
   }
 }

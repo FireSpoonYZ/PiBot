@@ -4,10 +4,14 @@ import { sameBrokerSession, sameBrokerTarget } from './connection/identity.ts';
 import { confirmFoundCreateBot } from './connection/pendingRecords.ts';
 import {
   buildScheduleSaveAction,
+  createDefaultScheduleDraft,
   hasScheduleDraftChanges,
   loadScheduleEditDetail,
+  sampleScheduleHostNow,
+  scheduleOnceRefresh,
   scheduleValidationMessage,
   type ScheduleDeleteTarget,
+  type ScheduleDraftValidationIssue,
 } from './scheduleEditing.ts';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canAdvanceComposerSubmission, composerReceiptIdentityCurrent, matchesAwaitingAdmission, matchesComposerSubmission, matchesSubmissionOwner } from './connection/composerReceipt.ts';
@@ -22,8 +26,7 @@ import {
   MessageSquare,
   PanelLeft,
   Pencil,
-  Pin,
-  PinOff,
+  FolderInput,
   Quote,
   RotateCcw,
   Settings,
@@ -70,7 +73,10 @@ import {
   type ScopeConversation,
   type ScopeConversationSource,
 } from './gbot-ui';
-import { useChatPins } from './gbot-ui/chatPins';
+import { useLegacyPins } from './gbot-ui/chatPins';
+import { botChatKey, roomChatKey } from './gbot-ui/botGroups';
+import { BotGroupButton, BotGroupDialogs } from './gbot-ui/BotGroupList';
+import { useBotGroups } from './gbot-ui/useBotGroups';
 import {
   freezeGroupCreateAttempt,
   groupCreateInput,
@@ -102,6 +108,7 @@ import type {
   ScopeInfo,
   ShowerTarget,
 } from '../../host-core/index.js';
+import { showerSubscriber } from './screen/showerStream';
 import { BotScreenPanel, type ShowerCall } from './BotScreenPanel';
 import BotBrowserPanel from './bot-browser/BotBrowserPanel';
 import { createAndroidNativePresenter } from './bot-browser/androidNativePresenter';
@@ -113,6 +120,7 @@ import { CapabilitiesPage } from './bot-settings/CapabilitiesPage';
 import { formatBotModelSummary, type BotModelDisplayInput } from './bot-settings/modelDisplay';
 import { createBrokerCenterTransport } from './center-admin';
 import { copyToClipboard } from './center-admin/primitives';
+import type { TaxiApprovalTarget } from './TaxiApproval';
 import {
   FilesPanel,
   flattenBodyParts,
@@ -216,6 +224,7 @@ import {
   BotScheduleTask,
   BotScheduleState,
   BotScheduleDraft,
+  normalizePlatformKind,
   TurnAdmissionCarrier,
   appendTextToBodyParts,
   chatPendingOwnerKey,
@@ -984,6 +993,7 @@ export function HostPage({
     schedulingError: '',
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
     now: Date.now(),
+    sampledAt: Date.now(),
   });
   const [botSchedulesLoading, setBotSchedulesLoading] = useState(false);
   const [botSchedulesLoadError, setBotSchedulesLoadError] = useState('');
@@ -991,18 +1001,9 @@ export function HostPage({
   const [scheduleEditing, setScheduleEditing] = useState<'new' | 'edit' | null>(null);
   const [scheduleDeleteTarget, setScheduleDeleteTarget] = useState<ScheduleDeleteTarget | null>(null);
   const [scheduleCustomWeekdays, setScheduleCustomWeekdays] = useState(false);
-  const [scheduleDraft, setScheduleDraft] = useState<BotScheduleDraft>({
-    title: '',
-    prompt: '',
-    repeat: 'daily',
-    time: '08:00',
-    weekdays: [1, 2, 3, 4, 5],
-    monthDay: 1,
-    alarmMode: 'alarmClock',
-    vibrate: true,
-    deleteAfterRun: false,
-  });
+  const [scheduleDraft, setScheduleDraft] = useState<BotScheduleDraft>(() => createDefaultScheduleDraft({ androidDefaults: true }));
   const [scheduleDraftBaseline, setScheduleDraftBaseline] = useState<BotScheduleDraft | null>(null);
+  const [scheduleValidationIssue, setScheduleValidationIssue] = useState<ScheduleDraftValidationIssue | null>(null);
   const [scheduleDetail, setScheduleDetail] = useState<{
     session: number;
     current: () => boolean;
@@ -1461,7 +1462,7 @@ export function HostPage({
   }, [remoteBots, remoteIdentity, botMetaMap, updateBotMeta]);
 
   const chatCenter = centerConn.saved?.url || centerConn.url || activeCenter;
-  // Only the local primary Bot is pinned; all other active Bots share recent-activity ordering.
+  // Only the local primary stays outside the user's bot groups.
   const { primaryBot, listBotItems, archivedBots, allBotItems } = useMemo(() => {
     void avatarVersion;
     const visibleBot = <T extends HostBot,>(bot: T) => botAfterClear(bot,
@@ -1486,7 +1487,7 @@ export function HostPage({
         key,
         deviceId: b.deviceId,
         botId: b.botId,
-        primaryConversationId: b.primaryConversationId,
+        primaryConversationId: b.primaryConversationId || remoteMirror?.primaryConversationId,
         role: b.role,
         description: (b as HostBot & { description?: string }).description ?? '',
         cwd: b.cwd,
@@ -1897,7 +1898,7 @@ export function HostPage({
     [memberCandidatesSig],
   );
 
-  // H4: 置顶与群聊缓存分区提升到 useScopeConversations 之前，首帧直接同步读取 active-center-url 缓存。
+  // Resolve the conversation partition before the first room and directory snapshots.
   const pinStorageScope = useMemo(
     () =>
       readInitialCenterPartitionKey({
@@ -2316,111 +2317,38 @@ export function HostPage({
     [executeTaskChatAction, t],
   );
 
-  const botPinKey = useCallback((bot: { deviceId: string; botId: string }) => `bot:${bot.deviceId}:${bot.botId}`, []);
-  const roomPinKey = useCallback((scopeId: string) => `room:${scopeId}`, []);
   const unreadNamespace = pinStorageScope.startsWith('center:')
     ? (centerAccountId ? JSON.stringify([pinStorageScope, centerAccountId]) : null)
     : (centerConn.initialized && pinStorageScope !== 'local:local' ? pinStorageScope : null);
-  const chatPins = useChatPins(unreadNamespace ?? pinStorageScope);
+  const legacyPins = useLegacyPins(unreadNamespace ?? pinStorageScope);
+  // An unpaired client's editable Center URL is not an account.
+  const standalone = centerConn.initialized && !centerConn.hasSavedCenter && !activeCenter && !remoteIdentity;
+  const groupNamespace = standalone ? (resolvedLocalDeviceId ? `local:${resolvedLocalDeviceId}` : null) : unreadNamespace;
+  // The host ID and cached directory can arrive separately on a cold start.
+  const directoryMatchesHost = localBots.every(bot => bot.deviceId === resolvedLocalDeviceId);
+  const botGroups = useBotGroups(
+    directoryMatchesHost ? groupNamespace : null, allBotItems, primaryBot?.deviceId || resolvedLocalDeviceId,
+    roomConversations, legacyPins,
+    active && (screen === 'hub' || screen === 'chat'),
+  );
+  const { forgetChat } = botGroups;
+  const { removePin } = legacyPins;
   const unreadRows = useMemo(() => [
     ...allBotItems.filter(item => !item.archivedAt).map(item => ({
-      key: botPinKey(item),
+      key: botChatKey(item),
       primaryConversationId: item.primaryConversationId,
       lastReply: item.lastReply,
       lastMessageAt: item.lastPreview?.trim() ? item.lastActivityAt ?? null : null,
     })),
     ...roomConversations.map(room => ({
-      key: roomPinKey(room.scope.scope.scopeId),
+      key: roomChatKey(room.scope.scope.scopeId),
       lastMessageAt: room.lastActivityAt,
       messageId: room.lastMessageId,
     })),
-  ], [allBotItems, roomConversations, botPinKey, roomPinKey]);
+  ], [allBotItems, roomConversations]);
   const { unread: unreadConversationKeys, unreadAfter, confirmed, points, markViewed, markRoomHistoryViewed, onDmRows } = useConversationUnread(
     unreadNamespace, unreadRows,
-    active && remoteConnected && centerConn.ready && confirmedCenter ? remoteClientRef.current?.api : undefined, chatPins,
-  );
-
-  // 群聊和普通 Bot 混排：key 统一为 bot:${deviceId}:${botId} / room:${scopeId}。
-  // 置顶项按 pinnedKeys 顺序排在列表最上（不随消息时间变），普通项按最近时间倒序；
-  // 仅顶部 Hero 的本机主 Bot 不参与列表置顶，下方列表中的远端主 Bot 属于普通列表项可置顶/拖动。
-  const mixedHubItems = useMemo(() => {
-    const entries: {
-      key: string;
-      pinKey: string;
-      pinned: boolean;
-      pinIndex: number;
-      bot?: UnifiedBotItem;
-      room?: ScopeConversation;
-      sortMs: number;
-    }[] = [];
-    for (const item of listBotItems) {
-      const pKey = botPinKey(item);
-      const canPin = !item.archivedAt && item.key !== primaryBot?.key;
-      const pIdx = canPin ? chatPins.pinnedKeys.indexOf(pKey) : -1;
-      entries.push({
-        key: pKey,
-        pinKey: pKey,
-        pinned: pIdx !== -1,
-        pinIndex: pIdx,
-        bot: item,
-        sortMs: botActivityTime(item),
-      });
-    }
-    for (const room of roomConversations) {
-      const pKey = roomPinKey(room.scope.scope.scopeId);
-      const pIdx = chatPins.pinnedKeys.indexOf(pKey);
-      entries.push({
-        key: pKey,
-        pinKey: pKey,
-        pinned: pIdx !== -1,
-        pinIndex: pIdx,
-        room,
-        sortMs: Date.parse(room.lastActivityAt || '') || 0,
-      });
-    }
-    entries.sort((a, b) => {
-      if (a.pinned && b.pinned) return a.pinIndex - b.pinIndex;
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return b.sortMs - a.sortMs || a.key.localeCompare(b.key);
-    });
-    return entries;
-  }, [listBotItems, primaryBot?.key, roomConversations, botPinKey, roomPinKey, chatPins.pinnedKeys]);
-
-  const filteredMixedHubItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return mixedHubItems;
-    return mixedHubItems.filter(entry => {
-      if (entry.bot) {
-        const item = entry.bot;
-        return (
-          item.role.toLowerCase().includes(q) ||
-          item.hostLabel.toLowerCase().includes(q) ||
-          (item.lastPreview ?? '').toLowerCase().includes(q) ||
-          (item.description ?? '').toLowerCase().includes(q)
-        );
-      }
-      const room = entry.room!;
-      return room.title.toLowerCase().includes(q) || room.lastPreview.toLowerCase().includes(q);
-    });
-  }, [mixedHubItems, searchQuery]);
-
-  // 当前可见置顶项 key 列表；重排时将可见顺序合并回完整 pinnedKeys，过滤/搜索不丢隐藏 pins。
-  const visiblePinnedKeys = useMemo(
-    () => filteredMixedHubItems.filter(e => e.pinned).map(e => e.pinKey),
-    [filteredMixedHubItems],
-  );
-  const handleReorderPinnedKeys = useCallback(
-    (nextVisibleKeys: string[]) => {
-      const visibleSet = new Set(visiblePinnedKeys);
-      let cursor = 0;
-      const merged = chatPins.pinnedKeys.map(k => (visibleSet.has(k) ? nextVisibleKeys[cursor++] ?? k : k));
-      for (; cursor < nextVisibleKeys.length; cursor++) {
-        const k = nextVisibleKeys[cursor];
-        if (!merged.includes(k)) merged.push(k);
-      }
-      chatPins.reorderPins(merged);
-    },
-    [visiblePinnedKeys, chatPins],
+    active && remoteConnected && centerConn.ready && confirmedCenter ? remoteClientRef.current?.api : undefined, legacyPins, botGroups,
   );
 
   const openScopeConversation = (item: ScopeConversation, initialSettingsOpen = false) => {
@@ -2471,6 +2399,7 @@ export function HostPage({
     setScheduleEditing(null);
     setScheduleDraftBaseline(null);
     setScheduleDeleteTarget(null);
+    setScheduleValidationIssue(null);
   }, [scheduleOwner, screen === 'bot-schedules']);
 
   const scopeAccountRef = useRef({ key: scopeAccountKey, confirmedCenter, confirmedLocalId, accessEpoch });
@@ -3072,7 +3001,8 @@ export function HostPage({
             typeof raw.timeZone === 'string' && raw.timeZone
               ? raw.timeZone
               : Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
-          now: typeof raw.now === 'number' ? raw.now : Date.now(),
+          sampledAt: Date.now(),
+          now: typeof raw.now === 'number' && Number.isFinite(raw.now) && raw.now > 0 ? raw.now : Date.now(),
         };
         setBotScheduleState({ ...nextState, botKey: bot.key });
         setBotSchedulesLoadError('');
@@ -3101,6 +3031,11 @@ export function HostPage({
     else setBotSchedulesLoading(false);
     return () => { scheduleLoadGeneration.current += 1; };
   }, [screen, scheduleOwner, scheduleRemoteGeneration, scheduleReachable, connectionEpoch, loadBotSchedules]);
+  useEffect(() => {
+    const bot = schedulePageBotRef.current;
+    if (!active || !scheduleReachable || !bot || bot.key !== botScheduleState.botKey || scheduleEditing) return;
+    return scheduleOnceRefresh(botScheduleState.tasks, botScheduleState, () => void loadBotSchedules(bot));
+  }, [active, screen, scheduleOwner, scheduleRemoteGeneration, scheduleReachable, botScheduleState, scheduleEditing, loadBotSchedules]);
 
   // Load SOUL for the active Bot when entering profile or edit
   const loadBotSoul = useCallback(
@@ -4024,12 +3959,6 @@ export function HostPage({
     t,
   ]);
 
-  useEffect(() => {
-    if (mustCreatePrimaryBot && screen === 'hub') {
-      openCreateBotPage(true);
-    }
-  }, [mustCreatePrimaryBot, screen, openCreateBotPage]);
-
   const openAvatarPicker = (currentPreset: GrokAvatarPreset) => {
     const isCreateMode = screen === 'bot-edit' && editMode === 'create';
     const targetBotKey = isCreateMode ? null : (activeBot?.key ?? null);
@@ -4825,9 +4754,7 @@ export function HostPage({
       } else {
         throw new Error(t('无法连接目标节点', 'Target host unavailable'));
       }
-      if (bot.hostKind === 'local') {
-        chatPins.removePin(botPinKey(bot));
-      }
+      if (bot.hostKind === 'local') removePin(botChatKey(bot));
     });
 
   const requestArchiveBot = (bot: UnifiedBotItem) => {
@@ -4859,7 +4786,7 @@ export function HostPage({
       } else {
         throw new Error(t('无法连接目标节点', 'Target host unavailable'));
       }
-      chatPins.removePin(botPinKey(bot));
+      removePin(botChatKey(bot));
       setBotConfirmModal(null);
       if (screen !== 'hub') {
         nav.resetTo({ screen: 'hub' });
@@ -4956,7 +4883,7 @@ export function HostPage({
           deleteChatAnchor(key);
           localDrafts.current.delete(key);
         }
-        chatPins.removePin(botPinKey(bot));
+        forgetChat(botChatKey(bot));
         setBotConfirmModal(null);
         if (activeBotKey === bot.key) {
           cancelActiveObservation();
@@ -5022,7 +4949,7 @@ export function HostPage({
         if (roomDeleteFetchSeqRef.current !== fetchSeq) return;
         if ((latest.scope as { deletedAt?: string }).deletedAt) {
           unconfirmedRoomDeletesRef.current.delete(scopeId);
-          chatPins.removePin(roomPinKey(scopeId));
+          forgetChat(roomChatKey(scopeId));
           markRoomConversationDeletedRef.current(scopeId);
           if (scopeConversationTarget?.scope.scope.scopeId === scopeId) {
             setRoomSettingsOpen(false);
@@ -5059,7 +4986,7 @@ export function HostPage({
         const errCode = (err as { code?: string })?.code;
         if (errCode === 'SCOPE_DELETED') {
           unconfirmedRoomDeletesRef.current.delete(scopeId);
-          chatPins.removePin(roomPinKey(scopeId));
+          forgetChat(roomChatKey(scopeId));
           markRoomConversationDeletedRef.current(scopeId);
           if (scopeConversationTarget?.scope.scope.scopeId === scopeId) {
             setRoomSettingsOpen(false);
@@ -5080,7 +5007,7 @@ export function HostPage({
         });
       }
     },
-    [resolveRoomApi, chatPins, roomPinKey, knownBots, scopeConversationTarget, popCurrentScreen, nav.resetTo, t],
+    [resolveRoomApi, forgetChat, knownBots, scopeConversationTarget, popCurrentScreen, nav.resetTo, t],
   );
 
   const openRoomDeleteConfirm = useCallback(
@@ -5129,7 +5056,7 @@ export function HostPage({
           const check = await wApi.call(wIdentity, 'getScopeState', { scopeId: attempt.scopeId });
           if ((check.scope as { deletedAt?: string }).deletedAt) {
             unconfirmedRoomDeletesRef.current.delete(attempt.scopeId);
-            chatPins.removePin(roomPinKey(attempt.scopeId));
+            forgetChat(roomChatKey(attempt.scopeId));
             markRoomConversationDeletedRef.current(attempt.scopeId);
             if (scopeConversationTarget?.scope.scope.scopeId === attempt.scopeId) {
               setRoomSettingsOpen(false);
@@ -5144,7 +5071,7 @@ export function HostPage({
           const checkCode = (checkErr as { code?: string })?.code;
           if (checkCode === 'NOT_FOUND' || checkCode === 'SCOPE_DELETED') {
             unconfirmedRoomDeletesRef.current.delete(attempt.scopeId);
-            chatPins.removePin(roomPinKey(attempt.scopeId));
+            forgetChat(roomChatKey(attempt.scopeId));
             markRoomConversationDeletedRef.current(attempt.scopeId);
             if (scopeConversationTarget?.scope.scope.scopeId === attempt.scopeId) {
               setRoomSettingsOpen(false);
@@ -5167,7 +5094,7 @@ export function HostPage({
         },
       });
       unconfirmedRoomDeletesRef.current.delete(attempt.scopeId);
-      chatPins.removePin(roomPinKey(attempt.scopeId));
+      forgetChat(roomChatKey(attempt.scopeId));
       markRoomConversationDeletedRef.current(attempt.scopeId);
       if (scopeConversationTarget?.scope.scope.scopeId === attempt.scopeId) {
         setRoomSettingsOpen(false);
@@ -5214,7 +5141,7 @@ export function HostPage({
           : null,
       );
     }
-  }, [roomDeleteModal, resolveRoomApi, chatPins, roomPinKey, scopeConversationTarget, popCurrentScreen, nav.resetTo, t]);
+  }, [roomDeleteModal, resolveRoomApi, forgetChat, scopeConversationTarget, popCurrentScreen, nav.resetTo, t]);
 
   const refreshDirectoryAfterConfig = useCallback(() => {
     void syncLocalBots();
@@ -5305,19 +5232,12 @@ export function HostPage({
     if (action.busy) return;
     scheduleEditSessionRef.current += 1;
     setScheduleDetail(null);
+    setScheduleValidationIssue(null);
     action.setError('');
     setScheduleCustomWeekdays(false);
-    const initialDraft: BotScheduleDraft = {
-      title: '',
-      prompt: '',
-      repeat: 'daily',
-      time: '08:00',
-      weekdays: [1, 2, 3, 4, 5],
-      monthDay: 1,
-      alarmMode: 'alarmClock',
-      vibrate: true,
-      deleteAfterRun: false,
-    };
+    const androidDefaults =
+      !activeBot || activeBot.hostKind === 'local' || normalizePlatformKind(activeBot.platform) === 'android';
+    const initialDraft = createDefaultScheduleDraft({ androidDefaults });
     setScheduleDraft(initialDraft);
     setScheduleDraftBaseline(initialDraft);
     setScheduleEditing('new');
@@ -5382,6 +5302,7 @@ export function HostPage({
       setScheduleCustomWeekdays(result.edit.customWeekdays);
       setScheduleDraft(result.edit.draft);
       setScheduleDraftBaseline(result.edit.baseline);
+      setScheduleValidationIssue(null);
       setScheduleEditing('edit');
     } catch (err) {
       if (current()) {
@@ -5413,6 +5334,7 @@ export function HostPage({
     setScheduleEditing(null);
     setScheduleDraftBaseline(null);
     setScheduleDeleteTarget(null);
+    setScheduleValidationIssue(null);
   };
 
   const handleDeleteSchedule = (task: ScheduleDeleteTarget) =>
@@ -5423,8 +5345,18 @@ export function HostPage({
 
   const handleSaveSchedule = () => {
     if (!scheduleEditing) return;
-    const saved = buildScheduleSaveAction(scheduleEditing, scheduleDraft, scheduleDraftBaseline);
-    if (!saved.ok) { action.setError(scheduleValidationMessage(saved.issue, t)); return; }
+    const sampledNow =
+      !scheduleOffline && botScheduleState.botKey === activeBot?.key && botScheduleState.timeZone
+        ? sampleScheduleHostNow(botScheduleState, Date.now())
+        : null;
+    const previewClock = sampledNow !== null ? { now: sampledNow, timeZone: botScheduleState.timeZone } : undefined;
+    const saved = buildScheduleSaveAction(scheduleEditing, scheduleDraft, scheduleDraftBaseline, previewClock);
+    if (!saved.ok) {
+      setScheduleValidationIssue(saved.issue);
+      action.setError(saved.issue === 'missing_edit_baseline' ? scheduleValidationMessage(saved.issue, t) : '');
+      return;
+    }
+    setScheduleValidationIssue(null);
     if (saved.input) return writeSchedule(saved.input, closeScheduleEditor);
     closeScheduleEditor();
   };
@@ -5891,7 +5823,7 @@ export function HostPage({
   const chatSearchActive = chatSearchOpen && Boolean(chatSearchQuery.trim());
 
   const markViewedBoardResult = useMarkViewedBoardResult(board, activeBoardTarget, active && screen === 'chat');
-  const activeReadKey = activeBot ? botPinKey(activeBot) : '';
+  const activeReadKey = activeBot ? botChatKey(activeBot) : '';
   const boardItem = activeBoardTarget ? board.records.get(activeBoardTarget.key)?.item : undefined;
   const boardId = boardItem && boardItem.conversationId === activeBot?.primaryConversationId
     ? boardItem.lastResult?.id : undefined;
@@ -5915,10 +5847,10 @@ export function HostPage({
   }, [unreadNamespace]);
   useEffect(() => {
     for (const bot of allBotItems) {
-      if (!bot.lastReply || !confirmed.has(botPinKey(bot))) continue;
+      if (!bot.lastReply || !confirmed.has(botChatKey(bot))) continue;
       if (active && getOrCreateRemoteClient && bot.primaryConversationId && !centerRevoked) {
         const { entryId, lineage, clearedThroughEntryId } = bot.lastReply;
-        const chat = botPinKey(bot);
+        const chat = botChatKey(bot);
         const receipt = JSON.stringify([bot.primaryConversationId, lineage, entryId]);
         const reported = reportedReads.current;
         if (reported.get(chat) !== receipt) {
@@ -5937,7 +5869,7 @@ export function HostPage({
         board.markViewed(key, item.lastResult.id);
       }
     }
-  }, [active, getOrCreateRemoteClient, centerRevoked, allBotItems, confirmed, botPinKey, pinStorageScope, board.records, board.markViewed]);
+  }, [active, getOrCreateRemoteClient, centerRevoked, allBotItems, confirmed, pinStorageScope, board.records, board.markViewed]);
 
   const { owner: chatScreenOwnerKey, slot: chatScreenPendingSlot, pending: chatScreenPending,
     receipt: chatScreenReceipt } = pendingForView(chatScreenScope, chatScreenBot);
@@ -6093,7 +6025,7 @@ export function HostPage({
   // Step-by-step Back Navigation for Android full-screen back gesture & hardware Back button:
   // 1. Modals/drawers/sheets/popovers/confirm dialogs are dismissed in LIFO order by overlayStack before reaching here.
   // 2. Dismiss in-screen non-overlay sub-states (group settings panel, DM detail, chat search/edit, task create/detail, hub search).
-  // 3. Pop the unified navigation stack; at stack bottom only 'hub' (or mandatory primary-bot setup) returns false to minimize the app,
+  // 3. Pop the unified navigation stack; at stack bottom only 'hub' returns false to minimize the app,
   //    while non-'hub' roots ('tasks', 'board', 'settings') return to 'hub'.
   const handleStepBack = useCallback((): boolean => {
     if (screen === 'conversation' && roomSettingsOpen) {
@@ -6133,13 +6065,6 @@ export function HostPage({
     if (screen === 'group-create' && groupCreating) {
       return true;
     }
-    if (screen === 'bot-edit' && mustCreatePrimaryBot && editMode === 'create') {
-      const currentStack = nav.stackRef.current;
-      const prev = currentStack.length > 1 ? currentStack[currentStack.length - 2] : undefined;
-      if (currentStack.length <= 1 || prev?.screen === 'hub') {
-        return false;
-      }
-    }
     if (popScreen()) {
       return true;
     }
@@ -6168,10 +6093,7 @@ export function HostPage({
     globalTasks.markDraftLeftUnpublished,
     searchQuery,
     groupCreating,
-    mustCreatePrimaryBot,
     saveCurrentChatAnchor,
-    editMode,
-    nav.stackRef,
     nav.resetTo,
     popScreen,
   ]);
@@ -6519,6 +6441,9 @@ export function HostPage({
     if (!browserViaRelay || !browserProfileId || !browserDeviceId || browserGeneration === undefined) return null;
     return { kind: 'relay', profileId: browserProfileId, generation: browserGeneration, targetDeviceId: browserDeviceId };
   }, [browserViaRelay, browserProfileId, browserGeneration, browserDeviceId]);
+  const subscribeShower = useMemo(() => showerSubscriber(
+    remoteClientRef.current?.api, showerRemoteReady ? showerIdentity : null, showerBotId,
+  ), [showerPreviewKey]);
   const subscribeBrowserFrames = useMemo(
     () => createBrowserFrameSubscriber(browserApi, browserRelayIdentity, showerBotId ?? undefined),
     [browserApi, browserRelayIdentity, showerBotId],
@@ -6600,6 +6525,71 @@ export function HostPage({
   }, [activeBot, botPanelConnected, effectiveChatLive?.tools, t]);
   const toolScopeKey = JSON.stringify([botPanelIdentityKey, activeBot?.primaryConversationId, botPanelConnected]);
 
+  const taxiTransport = inTauriUi && confirmedCenter && !centerRevoked ? mobileCenterTransport : null;
+  const taxiCenterReady = Boolean(taxiTransport && centerConn.ready && !shellConnPhase.ipcReconnecting);
+  const taxiBotArchived = Boolean(chatScreenBot?.archivedAt);
+  const taxiBotHostKind = chatScreenBot?.hostKind ?? '';
+  const taxiBotDeviceId = typeof chatScreenBot?.deviceId === 'string' ? chatScreenBot.deviceId.trim() : '';
+  const taxiBotId = typeof chatScreenBot?.botId === 'string' ? chatScreenBot.botId.trim() : '';
+  const taxiBotConversationId = typeof chatScreenBot?.primaryConversationId === 'string'
+    ? chatScreenBot.primaryConversationId.trim()
+    : '';
+  const taxiTarget = useMemo<TaxiApprovalTarget | null>(() => {
+    if (taxiBotArchived || !taxiBotDeviceId || !taxiBotId || !taxiBotConversationId) return null;
+    if (taxiBotHostKind === 'local' && (!confirmedLocalId || taxiBotDeviceId !== confirmedLocalId)) {
+      return null;
+    }
+    return { kind: 'bot', deviceId: taxiBotDeviceId, botId: taxiBotId, conversationId: taxiBotConversationId };
+  }, [taxiBotArchived, taxiBotHostKind, taxiBotDeviceId, taxiBotId, taxiBotConversationId, confirmedLocalId]);
+  const missingTaxiConversationRefreshRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active || !chatVisible || !taxiBotHostKind || taxiBotArchived || !taxiCenterReady || taxiTarget) return;
+    if (taxiBotConversationId) return;
+    const canRefresh = taxiBotHostKind === 'local'
+      ? localHost?.phase === 'running'
+      : remoteConnected;
+    if (!canRefresh) return;
+    const attemptKey = JSON.stringify([
+      scopeAccountKey,
+      connectionEpoch,
+      taxiBotHostKind,
+      taxiBotDeviceId,
+      taxiBotId,
+    ]);
+    if (missingTaxiConversationRefreshRef.current === attemptKey) return;
+    missingTaxiConversationRefreshRef.current = attemptKey;
+    if (taxiBotHostKind === 'local') {
+      void syncLocalBots().catch(() => {});
+    } else {
+      void loadRemoteBots().catch(() => {});
+    }
+  }, [
+    active,
+    chatVisible,
+    taxiBotHostKind,
+    taxiBotArchived,
+    taxiBotDeviceId,
+    taxiBotId,
+    taxiBotConversationId,
+    taxiCenterReady,
+    taxiTarget,
+    localHost?.phase,
+    remoteConnected,
+    scopeAccountKey,
+    connectionEpoch,
+    syncLocalBots,
+    loadRemoteBots,
+  ]);
+  const taxiLive =
+    chatVisible &&
+    chatScreenBot &&
+    chatScreenBot.key === activeBot?.key &&
+    !recoveringChat &&
+    !chatObservationError
+      ? (effectiveChatLive ?? null)
+      : null;
+  const taxiRefreshKey = `${connectionEpoch}|${taxiBotHostKind === 'remote' ? (remoteIdentity?.generation ?? '') : ''}`;
+
   useEffect(() => {
     setVaultTargetKey(null);
   }, [screen, botPanelIdentityKey]);
@@ -6609,12 +6599,21 @@ export function HostPage({
   // @lane-hooks:hub
   // 列表类型筛选：与搜索框同时生效。
   const [hubFilter, setHubFilter] = useState<'all' | 'bots' | 'rooms'>('all');
-  const visibleHubItems = useMemo(
-    () => hubFilter === 'all'
-      ? filteredMixedHubItems
-      : filteredMixedHubItems.filter(e => (hubFilter === 'rooms' ? Boolean(e.room) : Boolean(e.bot))),
-    [filteredMixedHubItems, hubFilter],
-  );
+  const { visiblePrimary, visibleBots, visibleRooms } = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const matches = (value?: string) => value?.toLowerCase().includes(q);
+    const matchingGroups = new Set(q ? botGroups.layout.groups
+      .filter(group => matches(botGroups.nameOf(group)))
+      .flatMap(group => group.keys)
+      .filter(key => botGroups.bots.has(key)) : []);
+    const matchesBot = (item: UnifiedBotItem) => !q || matches(item.role) || matches(item.hostLabel) ||
+      matches(item.lastPreview) || matches(item.description) || matchingGroups.has(botChatKey(item));
+    return {
+      visiblePrimary: hubFilter !== 'rooms' && primaryBot && matchesBot(primaryBot) ? primaryBot : null,
+      visibleBots: hubFilter === 'rooms' ? [] : listBotItems.filter(matchesBot),
+      visibleRooms: hubFilter === 'bots' ? [] : roomConversations.filter(room => !q || matches(room.title) || matches(room.lastPreview)),
+    };
+  }, [primaryBot, listBotItems, roomConversations, searchQuery, hubFilter, botGroups.layout, botGroups.bots, t]);
   // ---
   // @lane-hooks:chat
   useEffect(() => {
@@ -7267,7 +7266,7 @@ export function HostPage({
           onTouchMove={onHubScrollTouchMove}
           onTouchEnd={onHubScrollTouchEnd}
           onTouchCancel={() => { pullTouchRef.current = null; setPullDistance(0); }}
-          primaryBot={primaryBot}
+          primaryBot={visiblePrimary}
           primaryPreset={primaryPreset}
           onOpenPrimaryCreate={() => {
             void (async () => {
@@ -7283,7 +7282,7 @@ export function HostPage({
           onOpenContextMenu={setHubContextMenu}
           hubFilter={hubFilter}
           onChangeHubFilter={setHubFilter}
-          chatPinsError={chatPins.error}
+          botGroups={botGroups}
           actionError={action.error}
           onOpenCenterSettings={openCenterSettings}
           onTriggerRefresh={() => void triggerHubRefresh()}
@@ -7296,9 +7295,8 @@ export function HostPage({
           roomConversationsHydrated={roomConversationsHydrated}
           roomConversationsError={roomConversationsError}
           directoryError={directoryError || (localDirectoryFailed ? t('本机 Bot 列表暂时无法加载', 'Local bot list unavailable') : '')}
-          visibleHubItems={visibleHubItems}
-          visiblePinnedKeys={visiblePinnedKeys}
-          onReorderPinnedKeys={handleReorderPinnedKeys}
+          visibleBots={visibleBots}
+          visibleRooms={visibleRooms}
           unreadConversationKeys={unreadConversationKeys}
           knownBots={knownBots}
           onOpenScopeConversation={openScopeConversation}
@@ -7339,6 +7337,7 @@ export function HostPage({
           onPopoverChange={setChatPopover}
           onBack={stepBackChatScreen}
           onOpenBotProfile={openBotProfile}
+          botGroupButton={<BotGroupButton model={botGroups} bot={chatScreenBot} />}
           onUnarchiveBot={bot => void handleUnarchiveBot(bot)}
           onOpenClearConfirm={() => setClearConfirmOpen(true)}
           chatSearchOpen={chatSearchOpen}
@@ -7423,6 +7422,12 @@ export function HostPage({
           googleContext={mobileGoogleContext}
           onOpenBrowser={openBotBrowser}
           browserTakeoverHint={browserTakeoverHint}
+          taxiTransport={taxiTransport}
+          taxiTarget={taxiTarget}
+          taxiActive={Boolean(active && chatVisible && !taxiBotArchived && taxiCenterReady && taxiTarget)}
+          taxiDisabled={!taxiCenterReady}
+          taxiLive={taxiLive}
+          taxiRefreshKey={taxiRefreshKey}
           onRequestStop={() => stop.request(() => requestStopBot(chatScreenBot))}
           canStopBot={canStopBot}
           isStoppingBot={isStoppingBot}
@@ -7790,6 +7795,7 @@ export function HostPage({
           }}
           showerTarget={showerTarget}
           showerCall={showerCall}
+          subscribe={subscribeShower}
           showerConnected={showerConnected}
           onInterrupt={async () => {
             if (activeBot.hostKind === 'local') {
@@ -8030,6 +8036,11 @@ export function HostPage({
           scheduleOpeningId={scheduleOpeningId}
           scheduleDetailError={scheduleDetailError}
           onDismissScheduleDetailError={() => setScheduleDetail(prev => (prev?.error ? null : prev))}
+          scheduleValidationIssue={scheduleValidationIssue}
+          onClearScheduleValidation={() => {
+            setScheduleValidationIssue(null);
+            if (action.error) action.setError('');
+          }}
           action={action}
           onBack={() => {
             if (!popScreen()) nav.resetTo({ screen: 'hub' });
@@ -8061,7 +8072,7 @@ export function HostPage({
           onRoomSettingsOpenChange={setRoomSettingsOpen}
           onRoomDeleted={deletedScopeId => {
             unconfirmedRoomDeletesRef.current.delete(deletedScopeId);
-            chatPins.removePin(roomPinKey(deletedScopeId));
+            forgetChat(roomChatKey(deletedScopeId));
             markRoomConversationDeletedRef.current(deletedScopeId);
             setRoomSettingsOpen(false);
             setScopeConversationTarget(null);
@@ -8200,6 +8211,7 @@ export function HostPage({
             deviceId={modelTarget.identity.targetDeviceId}
             botId={modelTarget.botId}
             botName={activeBot.role}
+            hostPlatform={activeBot.platform}
             mode="tools"
             onOpenBrowser={() => {
               setModelTarget(null);
@@ -8242,6 +8254,7 @@ export function HostPage({
         </SettingsSheet>
       ) : null}
 
+      <BotGroupDialogs key={botGroups.scope} model={botGroups} />
       {/* Hub 群聊 / Bot 长按·右键·键盘上下文菜单 */}
       <ConversationContextMenu
         position={hubContextMenu ? { x: hubContextMenu.x, y: hubContextMenu.y } : null}
@@ -8250,20 +8263,12 @@ export function HostPage({
           hubContextMenu?.room
             ? (() => {
                 const room = hubContextMenu.room;
-                const pKey = roomPinKey(room.scope.scope.scopeId);
-                const pinned = chatPins.isPinned(pKey);
                 return [
                   {
                     key: 'room-details',
                     label: t('查看群详情', 'Group Details'),
                     icon: <Users size={16} />,
                     onSelect: () => openScopeConversation(room, true),
-                  },
-                  {
-                    key: 'room-pin',
-                    label: pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin'),
-                    icon: pinned ? <PinOff size={16} /> : <Pin size={16} />,
-                    onSelect: () => chatPins.togglePin(pKey),
                   },
                   {
                     key: 'room-delete',
@@ -8316,9 +8321,7 @@ export function HostPage({
                         : []),
                     ];
                   }
-                  const canPin = bot.key !== primaryBot?.key;
-                  const pKey = botPinKey(bot);
-                  const pinned = chatPins.isPinned(pKey);
+                  const key = botChatKey(bot);
                   return [
                     {
                       key: 'bot-profile',
@@ -8326,16 +8329,12 @@ export function HostPage({
                       icon: <User size={16} />,
                       onSelect: () => openBotProfile(bot),
                     },
-                    ...(canPin
-                      ? [
-                          {
-                            key: 'bot-pin',
-                            label: pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin'),
-                            icon: pinned ? <PinOff size={16} /> : <Pin size={16} />,
-                            onSelect: () => chatPins.togglePin(pKey),
-                          },
-                        ]
-                      : []),
+                    ...(botGroups.groupFor(key) ? [{
+                      key: 'bot-group',
+                      label: t('移动到分组', 'Move to group'),
+                      icon: <FolderInput size={16} />,
+                      onSelect: () => botGroups.openMove(key),
+                    }] : []),
                     {
                       key: 'bot-dm',
                       label: t('查看 Bot 私聊', 'View Bot DMs'),

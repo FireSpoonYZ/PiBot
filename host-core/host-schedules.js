@@ -11,8 +11,10 @@ import { mkdirSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { messageError } from './message-protocol.js';
+import { isAllowedScheduleDelivery } from './turn-delivery.js';
 import {
   ScheduleRule,
+  compileScheduleCron,
   getDefaultScheduleCalendar,
   resolveSystemTimeZone,
 } from './schedule-calendar.js';
@@ -34,6 +36,7 @@ const RETRY_DELAY_MS = 2_000;
 const MAX_TIMER_MS = 60_000;
 const SOURCE_PREFIX = 'Scheduled task; not an authenticated human message';
 const HANDOFF_VERSION = 1;
+const NEXT_RUNS_COUNT = 5;
 
 const TERMINAL_RUNS = new Set([
   'done',
@@ -89,7 +92,8 @@ function handoffOf(run) {
       !Number.isSafeInteger(handoff.stopEpoch) || handoff.stopEpoch < 0 ||
       !isPlainObject(handoff.input) || handoff.input.requestId !== run.requestId ||
       typeof handoff.input.text !== 'string' || handoff.input.text.trim() === '' ||
-      (handoff.input.title !== undefined && typeof handoff.input.title !== 'string')) return null;
+      (handoff.input.title !== undefined && typeof handoff.input.title !== 'string') ||
+      (handoff.input.delivery !== undefined && !isAllowedScheduleDelivery(handoff.input.delivery))) return null;
   return handoff;
 }
 
@@ -117,15 +121,6 @@ function ownerMatches(value, owner) {
     stored.botId === owner.botId &&
     stored.conversationId === owner.conversationId
   );
-}
-
-function ownerEq(a, b) {
-  const ob = ownerOf(b);
-  return ownerMatches(a, {
-    deviceId: ob.deviceId,
-    botId: ob.botId,
-    conversationId: ob.conversationId,
-  });
 }
 
 function latestRunSummary(runs, taskId) {
@@ -160,19 +155,48 @@ const SUMMARY_DTO_KEYS = [
   'title',
   'repeat',
   'time',
+  'times',
   'date',
   'weekday',
   'weekdays',
   'monthDay',
+  'cron',
+  'calendarFilter',
+  'intervalMinutes',
+  'delivery',
+  'missedPolicy',
   'nextRunAt',
 ];
 
-function taskSummaryDTO(task, runs = null, { includeLatestRun = false } = {}) {
+const DETAIL_DTO_KEYS = [
+  ...SUMMARY_DTO_KEYS,
+  'prompt',
+  'intervalAnchorAt',
+  'alarmMode',
+  'vibrate',
+  'sourceTaskId',
+  'createdAt',
+  'updatedAt',
+];
+
+function copyTaskDtoFields(task, keys) {
   const dto = {};
-  for (const key of SUMMARY_DTO_KEYS) {
-    if (task[key] !== undefined) {
-      dto[key] = Array.isArray(task[key]) ? task[key].slice() : task[key];
-    }
+  for (const key of keys) {
+    const value = task[key];
+    if (value === undefined) continue;
+    if (key === 'delivery' && value === 'always') continue;
+    if (key === 'missedPolicy' && value === 'skip') continue;
+    if (key === 'calendarFilter' && value === 'all') continue;
+    dto[key] = Array.isArray(value) ? value.slice() : value;
+  }
+  return dto;
+}
+
+function taskSummaryDTO(task, runs = null, { includeLatestRun = false, nextRuns = undefined } = {}) {
+  const dto = copyTaskDtoFields(task, SUMMARY_DTO_KEYS);
+  if (nextRuns !== undefined) {
+    dto.nextRuns = nextRuns;
+    if (task.intervalAnchorAt !== undefined) dto.intervalAnchorAt = task.intervalAnchorAt;
   }
   if (includeLatestRun && Array.isArray(runs)) {
     const latestRun = latestRunSummary(runs, task.id);
@@ -183,34 +207,12 @@ function taskSummaryDTO(task, runs = null, { includeLatestRun = false } = {}) {
   return dto;
 }
 
-function taskDTO(task, runs) {
-  const dto = {};
-  const keys = [
-    'id',
-    'revision',
-    'enabled',
-    'title',
-    'prompt',
-    'repeat',
-    'time',
-    'date',
-    'weekday',
-    'weekdays',
-    'monthDay',
-    'alarmMode',
-    'vibrate',
-    'deleteAfterRun',
-    'nextRunAt',
-    'sourceTaskId',
-    'createdAt',
-    'updatedAt',
-  ];
-  for (const key of keys) {
-    if (task[key] !== undefined) {
-      dto[key] = Array.isArray(task[key]) ? task[key].slice() : task[key];
-    }
-  }
+function taskDTO(task, runs, nextRuns = undefined) {
+  const dto = copyTaskDtoFields(task, DETAIL_DTO_KEYS);
   dto.skills = task.skills?.slice() ?? [];
+  if (nextRuns !== undefined) {
+    dto.nextRuns = nextRuns;
+  }
   dto.latestRun = latestRunSummary(runs, task.id);
   return dto;
 }
@@ -229,9 +231,13 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
 
     return {
       start() {},
+      notifyOffline() {},
       notifyOnline() {},
       async execute(bot, input, options = {}) {
         const normalized = normalizeScheduleTaskInput(input);
+        const bridgeArgs = normalized.cron === undefined
+          ? normalized
+          : { ...normalized, cronFields: compileScheduleCron(normalized.cron) };
         const taskId =
           Number.isSafeInteger(options.taskId) && options.taskId > 0 ? options.taskId : 1;
         options.signal?.throwIfAborted();
@@ -240,7 +246,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
             tool: 'schedule_task',
             actor: actorFor(bot),
             taskId,
-            arguments: normalized,
+            arguments: bridgeArgs,
           },
           { signal: options.signal },
         );
@@ -293,6 +299,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
   let db = null;
   let closed = false;
   let ready = false;
+  let disconnected = false;
   let alarmTimer = null;
   let wakeTimer = null;
   let inflight = null;
@@ -426,6 +433,41 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
     }
   }
 
+  function computeTaskNextRuns(task, zoneId) {
+    if (task.enabled === false) return [];
+    const first = typeof task.nextRunAt === 'number' && task.nextRunAt > 0 ? task.nextRunAt : 0;
+    try {
+      const rule = ScheduleRule.fromJson(task);
+      if (first > 0) {
+        if (rule.repeat === 'once') return [first];
+        const runs = [first];
+        try {
+          runs.push(...rule.nextRuns(first, zoneId, calendar, NEXT_RUNS_COUNT - 1));
+        } catch {
+          /* no additional occurrence within search horizon after first */
+        }
+        return runs;
+      }
+      return rule.nextRuns(Date.now(), zoneId, calendar, NEXT_RUNS_COUNT);
+    } catch {
+      return first > 0 ? [first] : [];
+    }
+  }
+
+  function normalizeTaskOptions(task) {
+    if (task.delivery === 'always') delete task.delivery;
+    if (task.missedPolicy === 'skip') delete task.missedPolicy;
+    if (task.calendarFilter === 'all') {
+      delete task.calendarFilter;
+    }
+    if (typeof task.cron === 'string') {
+      task.cron = task.cron.trim();
+    }
+    if (Array.isArray(task.times)) {
+      task.times = task.times.slice().sort();
+    }
+  }
+
   function alarmStatus(st, zoneId) {
     return {
       exactAlarmGranted: true,
@@ -454,7 +496,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
     const zoneId = resolveSystemTimeZone();
     const result = {
       ...alarmStatus(st, zoneId),
-      task: taskSummaryDTO(task),
+      task: taskSummaryDTO(task, null, { nextRuns: computeTaskNextRuns(task, zoneId) }),
     };
     describeStatutory(result, [task], zoneId);
     return result;
@@ -463,7 +505,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
   function indexOfTask(st, owner, id) {
     for (let i = 0; i < st.tasks.length; i += 1) {
       const task = st.tasks[i];
-      if (task.id === id && (owner === null || ownerMatches(task, owner))) {
+      if (task.id === id && ownerMatches(task, owner)) {
         return i;
       }
     }
@@ -492,6 +534,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
     const title = typeof task.title === 'string' && task.title.trim() !== ''
       ? task.title.trim().slice(0, 200)
       : undefined;
+    const delivery = isAllowedScheduleDelivery(task.delivery) ? task.delivery : undefined;
     return {
       id: randomUUID(),
       taskId,
@@ -499,10 +542,10 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
       occurrence,
       requestId: stableRequestId(taskId, revision, occurrence),
       ...(title ? { title } : {}),
+      ...(delivery ? { delivery } : {}),
       prompt: task.prompt,
       skills: task.skills?.slice() ?? [],
       vibrate: Boolean(task.vibrate),
-      deleteAfterRun: Boolean(task.deleteAfterRun),
       owner: {
         deviceId: taskOwner.deviceId,
         botId: taskOwner.botId,
@@ -514,32 +557,18 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
   }
 
   function newTask(owner, input, id, sourceTaskId, now, zoneId) {
+    // normalizeScheduleTaskInput already validated and copied the public fields.
+    const { action, ...fields } = input;
     const task = {
-      id,
-      revision: 1,
-      enabled: true,
-      sourceTaskId,
-      createdAt: now,
-      updatedAt: now,
-      owner: {
-        deviceId: owner.deviceId,
-        botId: owner.botId,
-        conversationId: owner.conversationId,
-      },
-      title: input.title,
-      prompt: input.prompt,
-      skills: input.skills?.slice() ?? [],
-      repeat: input.repeat,
-      time: input.time,
+      ...fields, id, revision: 1, enabled: true, sourceTaskId,
+      createdAt: now, updatedAt: now, owner,
       alarmMode: input.alarmMode ?? 'alarmClock',
-      vibrate: Boolean(input.vibrate),
-      deleteAfterRun: Boolean(input.deleteAfterRun),
+      vibrate: input.vibrate ?? false,
     };
-    if (input.date !== undefined) task.date = input.date;
-    if (input.weekday !== undefined) task.weekday = input.weekday;
-    if (input.weekdays !== undefined) task.weekdays = input.weekdays.slice();
-    if (input.monthDay !== undefined) task.monthDay = input.monthDay;
-    validateScheduleTaskFields(task);
+    normalizeTaskOptions(task);
+    if (task.repeat === 'interval') {
+      task.intervalAnchorAt = now;
+    }
     task.nextRunAt = nextAfter(task, now, zoneId);
     return task;
   }
@@ -550,7 +579,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
       alarmTimer = null;
     }
     st.schedulingError = '';
-    if (closed || !ready) return;
+    if (closed || !ready || disconnected) return;
     let earliest = Infinity;
     for (const task of st.tasks) {
       if (task.enabled === false) continue;
@@ -566,40 +595,57 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
     alarmTimer.unref?.();
   }
 
-  function dispatchOccurrence(st, task, due, now, zoneId) {
-    const run = newRun(task.id, task, due, task.revision);
-    if (activeRunCount(st) >= MAX_ACTIVE_RUNS) {
-      run.status = 'skipped_capacity';
-      run.reason = 'capacity';
-      run.finishedAt = now;
-      run.submitted = true;
-    } else {
-      run.status = 'dispatching';
-      run.submitted = false;
-    }
-    st.runs.push(run);
-    trimRuns(st);
-    if (task.repeat === 'once') {
-      task.enabled = false;
-      task.nextRunAt = 0;
-    } else {
-      task.nextRunAt = nextAfter(task, now, zoneId);
+  function dispatchDueLocked(st, { offline }) {
+    const now = Date.now();
+    const zoneId = resolveSystemTimeZone();
+    for (let i = 0; i < st.tasks.length; i += 1) {
+      const task = st.tasks[i];
+      if (task.enabled === false) continue;
+      const due = typeof task.nextRunAt === 'number' ? task.nextRunAt : 0;
+      if (due <= 0 || due > now) continue;
+      const requestId = stableRequestId(task.id, task.revision, due);
+      if (!st.runs.some((r) => r.requestId === requestId)) {
+        const run = newRun(task.id, task, due, task.revision);
+        const skipOffline = offline && task.missedPolicy !== 'once';
+        if (skipOffline || activeRunCount(st) >= MAX_ACTIVE_RUNS) {
+          run.status = skipOffline ? 'skipped_offline' : 'skipped_capacity';
+          run.reason = skipOffline ? 'offline' : 'capacity';
+          run.finishedAt = now;
+          run.submitted = true;
+        } else {
+          run.status = 'dispatching';
+          run.submitted = false;
+        }
+        if (task.repeat === 'once') {
+          // Only a consumed one-shot can be submitted without a live definition.
+          run.consumedOnce = true;
+        }
+        st.runs.push(run);
+        trimRuns(st);
+      }
+      if (task.repeat === 'once') {
+        st.tasks.splice(i, 1);
+        i -= 1;
+      } else {
+        try {
+          task.nextRunAt = nextAfter(task, now, zoneId);
+        } catch {
+          // Bounded search found no future candidate; disable this task without stalling others.
+          task.enabled = false;
+          task.nextRunAt = 0;
+          task.revision = (task.revision || 1) + 1;
+          task.updatedAt = now;
+        }
+      }
     }
   }
 
-  function onAlarm() {
-    if (closed || !ready) return;
+  function onAlarm(offline = false) {
+    if (closed || !ready || disconnected) return;
     try {
       inTx((database) => {
         const st = loadFromDb(database);
-        const now = Date.now();
-        const zoneId = resolveSystemTimeZone();
-        for (const task of st.tasks) {
-          if (task.enabled === false) continue;
-          const due = typeof task.nextRunAt === 'number' ? task.nextRunAt : 0;
-          if (due <= 0 || due > now) continue;
-          dispatchOccurrence(st, task, due, now, zoneId);
-        }
+        dispatchDueLocked(st, { offline });
         saveToDb(database, st);
         scheduleAlarmsLocked(st);
         saveToDb(database, st);
@@ -622,27 +668,8 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
     }
   }
 
-  function markMissedLocked(st) {
-    const now = Date.now();
-    const zoneId = resolveSystemTimeZone();
-    for (const task of st.tasks) {
-      if (task.enabled === false) continue;
-      const due = typeof task.nextRunAt === 'number' ? task.nextRunAt : 0;
-      if (due <= 0 || due > now) continue;
-      const run = newRun(task.id, task, due, task.revision);
-      run.status = 'skipped_offline';
-      run.reason = 'offline';
-      run.finishedAt = now;
-      run.submitted = true;
-      st.runs.push(run);
-      trimRuns(st);
-      if (task.repeat === 'once') {
-        task.enabled = false;
-        task.nextRunAt = 0;
-      } else {
-        task.nextRunAt = nextAfter(task, now, zoneId);
-      }
-    }
+  function taskDeleted(st, run) {
+    return run.consumedOnce !== true && !st.tasks.some((task) => task.id === run.taskId);
   }
 
   function scheduleWakeIfActive() {
@@ -698,11 +725,11 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
             // timeout, an invalid response, or a previously accepted receipt.
             const retry = supportsHandoff && missingRunIds.has(run.id);
             if (retry) {
-              const task = st.tasks.find((t) => t.id === run.taskId);
+              const deleted = taskDeleted(st, run);
               const bot = host.getBot(ownerOf(run).botId);
-              if (!task || !bot || bot.archivedAt) {
+              if (deleted || !bot || bot.archivedAt) {
                 run.status = 'skipped_offline';
-                run.reason = !task ? 'task_deleted' : 'bot_unavailable';
+                run.reason = deleted ? 'task_deleted' : 'bot_unavailable';
                 run.finishedAt = Date.now();
                 run.submitted = true;
                 missingRunIds.delete(run.id);
@@ -722,11 +749,11 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
               }
               continue;
             }
-            const task = st.tasks.find((t) => t.id === run.taskId);
+            const deleted = taskDeleted(st, run);
             const bot = host.getBot(ownerOf(run).botId);
-            if (!task || !bot || bot.archivedAt) {
+            if (deleted || !bot || bot.archivedAt) {
               run.status = 'skipped_offline';
-              run.reason = !task ? 'task_deleted' : 'bot_unavailable';
+              run.reason = deleted ? 'task_deleted' : 'bot_unavailable';
               run.finishedAt = Date.now();
               run.submitted = true;
               saveToDb(database, st);
@@ -771,24 +798,11 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
     }
   }
 
-  function finishDoneLocked(st, run) {
-    const task = st.tasks.find((t) => t.id === run.taskId);
-    if (task && task.revision === run.revision && ownerEq(task, run) && run.deleteAfterRun) {
-      const idx = indexOfTask(st, null, run.taskId);
-      if (idx >= 0) {
-        st.tasks.splice(idx, 1);
-        return true;
-      }
-    }
-    return false;
-  }
-
   function settle(step, result, error) {
     if (inflight !== step) return;
     inflight = null;
     if (closed || !ready) return;
     let status = null;
-    let deleted = false;
     let continueNow = false;
     try {
       status = inTx((database) => {
@@ -814,6 +828,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
             const runTitle = typeof run.title === 'string' && run.title.trim() !== ''
               ? run.title.trim().slice(0, 200)
               : undefined;
+            const runDelivery = isAllowedScheduleDelivery(run.delivery) ? run.delivery : undefined;
             run.handoff = {
               version: HANDOFF_VERSION,
               state: 'pending',
@@ -821,6 +836,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
                 requestId: run.requestId,
                 text: scheduleText(run),
                 ...(runTitle ? { title: runTitle } : {}),
+                ...(runDelivery ? { delivery: runDelivery } : {}),
               },
               stopEpoch: result.stopEpoch,
             };
@@ -896,13 +912,6 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
           }
         }
         saveToDb(database, st);
-        if (run.status === 'done') {
-          deleted = finishDoneLocked(st, run);
-          if (deleted) {
-            scheduleAlarmsLocked(st);
-          }
-          saveToDb(database, st);
-        }
         return run.status;
       });
     } catch {
@@ -918,7 +927,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
   }
 
   function drive() {
-    if (closed || !ready || inflight) return;
+    if (closed || !ready || disconnected || inflight) return;
     if (wakeTimer) {
       clearTimeout(wakeTimer);
       wakeTimer = null;
@@ -1004,17 +1013,44 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
       if (task.revision !== revision) {
         throw conflictError('任务已被修改，请刷新后重试');
       }
-      const merged = structuredClone(task);
-      for (const [key, value] of Object.entries(input)) {
-        if (key === 'action' || key === 'id' || key === 'revision') continue;
-        merged[key] = Array.isArray(value) ? value.slice() : value;
+      const merged = { ...task };
+      const repeat = input.repeat ?? task.repeat;
+      // Drop inherited fields before merging, so explicit conflicts still fail validation.
+      if (input.time !== undefined || repeat === 'once') delete merged.times;
+      if (input.times !== undefined) delete merged.time;
+      if (repeat !== 'weekly' || input.weekday !== undefined) delete merged.weekdays;
+      if (repeat !== 'weekly' || input.weekdays !== undefined || merged.weekdays) delete merged.weekday;
+      if (repeat !== 'monthly') delete merged.monthDay;
+      if (repeat !== 'once') delete merged.date;
+      if (repeat !== 'cron') {
+        delete merged.cron;
+        delete merged.calendarFilter;
       }
-      if (input.weekday !== undefined && input.weekdays === undefined) delete merged.weekdays;
-      if (input.weekdays !== undefined && input.weekday === undefined) delete merged.weekday;
-      if (input.date === null || (input.date === undefined && merged.repeat !== 'once')) delete merged.date;
+      if (repeat !== 'interval') {
+        delete merged.intervalMinutes;
+        delete merged.intervalAnchorAt;
+      }
+      if (repeat === 'cron' || repeat === 'interval') {
+        delete merged.time;
+        delete merged.times;
+      }
+      const { action, ...patch } = input;
+      Object.assign(merged, patch);
+      if (input.date === null) delete merged.date;
       validateScheduleTaskFields(merged);
+      normalizeTaskOptions(merged);
       const now = Date.now();
       const zoneId = resolveSystemTimeZone();
+      if (merged.repeat === 'interval') {
+        const intervalChanged =
+          task.repeat !== 'interval' ||
+          merged.intervalMinutes !== task.intervalMinutes ||
+          !Number.isSafeInteger(merged.intervalAnchorAt) ||
+          merged.intervalAnchorAt < 0;
+        if (intervalChanged) {
+          merged.intervalAnchorAt = now;
+        }
+      }
       if (merged.enabled !== false) {
         merged.nextRunAt = nextAfter(merged, now, zoneId);
       } else {
@@ -1095,7 +1131,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
       const zoneId = resolveSystemTimeZone();
       const result = {
         ...alarmStatus(st, zoneId),
-        task: taskDTO(task, st.runs),
+        task: taskDTO(task, st.runs, computeTaskNextRuns(task, zoneId)),
       };
       describeStatutory(result, [task], zoneId);
       return result;
@@ -1137,7 +1173,7 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
         inTx((database) => {
           const st = loadFromDb(database);
           neutralizeNeverAttempted(st);
-          markMissedLocked(st);
+          dispatchDueLocked(st, { offline: true });
           saveToDb(database, st);
           ready = true;
           scheduleAlarmsLocked(st);
@@ -1149,9 +1185,20 @@ export function createScheduleManager({ host, getRuntime, isOnline, nativeBridge
       drive();
     },
 
+    notifyOffline() {
+      // Keep the original due time durable. A reconnect drains at most one
+      // occurrence per task; maintenance and ordinary configuration refreshes do not.
+      disconnected = true;
+      clearTimeout(alarmTimer);
+      clearTimeout(wakeTimer);
+      alarmTimer = wakeTimer = null;
+    },
+
     notifyOnline() {
       if (closed || !ready) return;
-      drive();
+      if (!disconnected) return drive();
+      disconnected = false;
+      onAlarm(true);
     },
 
     async execute(bot, input, options = {}) {

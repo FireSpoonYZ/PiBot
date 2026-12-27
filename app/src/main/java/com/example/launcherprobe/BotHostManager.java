@@ -131,6 +131,11 @@ public final class BotHostManager {
                     handleReady(Gen.this, process, ready);
                 }
 
+                @Override public void onScheduleConnection(BotHostProcess process, boolean online) {
+                    BotHostSchedules schedules = BotHostSchedules.instanceIfPresent();
+                    if (schedules != null) schedules.onConnectionChanged(process, online);
+                }
+
                 @Override public void onNativeFrame(BotHostProcess process, JSONObject frame) {
                     Gen self = Gen.this;
                     if (!self.closed && gen == self && self.process == process) {
@@ -199,6 +204,7 @@ public final class BotHostManager {
     private final Object lock = new Object();
     private final SharedPreferences prefs;
     private final SharedPreferences credentialPrefs;
+    final PhoneApps phoneApps;
     private final String workspacePath;
 
     private volatile Phase phase = Phase.STOPPED;
@@ -221,6 +227,8 @@ public final class BotHostManager {
         this.context = context.getApplicationContext();
         this.prefs = this.context.getSharedPreferences(PREFS_BOT_HOST, Context.MODE_PRIVATE);
         this.credentialPrefs = this.context.getSharedPreferences(PREFS_CREDENTIALS, Context.MODE_PRIVATE);
+        phoneApps = new PhoneApps(credentialPrefs, this.context.getSharedPreferences("phone_app_receipts", Context.MODE_PRIVATE),
+                new PhoneAppConnection(this.context), this::phoneCenterPaired, new PhoneLocation(this.context));
         this.workspacePath = new File(this.context.getFilesDir(), "bot-host/workspaces").getAbsolutePath();
         // 进程冷启动：持久化运行中/启动中/停止中一律视为已停止（子进程守父退出）。
         this.lastDeviceId = prefs.getString(PREF_DEVICE_ID, null);
@@ -324,6 +332,10 @@ public final class BotHostManager {
             SharedPreferences.Editor editor = credentialPrefs.edit()
                     .putString(PREF_CENTER_URL, url).putString(PREF_CENTER_CA, ca);
             if (!token.isEmpty()) editor.putString(PREF_CENTER_TOKEN, token);
+            if (!url.equals(previousUrl) || (!token.isEmpty() && !token.equals(previousToken))
+                    || !ca.equals(previousCa == null ? "" : previousCa)) {
+                phoneApps.resetBinding(editor);
+            }
             boolean saved;
             try { saved = editor.commit(); } catch (RuntimeException failure) { saved = false; }
             if (!saved) {
@@ -349,6 +361,23 @@ public final class BotHostManager {
 
     boolean centerSettingsConfirmed() {
         synchronized (lock) { return !centerSettingsUnconfirmed; }
+    }
+
+    private boolean phoneCenterPaired() {
+        BotHostClient.ClipboardCredentials client = BotHostClient.get(context).clipboardSyncCredentials();
+        return client != null && client.matchesHost(credentialPrefs.getString(PREF_CENTER_URL, ""), lastDeviceId,
+                credentialPrefs.getString(PREF_CENTER_TOKEN, ""), credentialPrefs.getString(PREF_CENTER_CA, ""));
+    }
+
+    /** Only the local settings screen may change grants. Never hold the generation lock during Binder discovery. */
+    CompletableFuture<JSONObject> phoneAppSettings(JSONObject input, BooleanSupplier sessionOpen) {
+        return onControl(() -> {
+            boolean paired = phoneCenterPaired();
+            synchronized (lock) {
+                if (!sessionOpen.getAsBoolean()) return failedFuture(new CancellationException());
+                return phoneApps.settings(input, paired && !centerSettingsUnconfirmed, running(gen));
+            }
+        });
     }
 
     // ---------- 生命周期 ----------
@@ -751,8 +780,25 @@ public final class BotHostManager {
                     if (!currentRunning(g) || center == null || !"ready".equals(center.optString("state"))) {
                         return failedFuture(new BridgeException("NOT_CONNECTED", "not-sent", "中心未连接"));
                     }
+                    JSONObject input = p.optJSONObject("input");
+                    if (input != null && input.has("cronFields")) {
+                        return failedFuture(new BridgeException("INVALID_ARGUMENT", "not-sent", "未知参数"));
+                    }
+                    if (routesUiScheduleToHost(input)) {
+                        try {
+                            JSONObject adapterParams = new JSONObject()
+                                    .put("botId", p.optString("botId"))
+                                    .put("input", input);
+                            JSONObject fields = new JSONObject()
+                                    .put("method", "scheduleTask")
+                                    .put("params", adapterParams);
+                            return processRequest(g, "call", fields);
+                        } catch (JSONException e) {
+                            return failedFuture(new BridgeException("INVALID_ARGUMENT", "not-sent", "请求字段无效"));
+                        }
+                    }
                     return BotHostSchedules.get(context).applyUi(g.deviceId, p.optString("botId"),
-                            p.optString("conversationId"), p.optJSONObject("input")).thenApply(res -> {
+                            p.optString("conversationId"), input).thenApply(res -> {
                         try {
                             return new JSONObject().put("type", "result").put("id", "ui-schedule").put("result", res);
                         } catch (JSONException e) {
@@ -773,6 +819,12 @@ public final class BotHostManager {
                 return failedFuture(new BridgeException("INVALID_ARGUMENT", "not-sent", "请求字段无效"));
             }
         });
+    }
+
+    private static boolean routesUiScheduleToHost(JSONObject input) {
+        if (input == null || !input.has("cron")) return false;
+        String action = input.optString("action");
+        return "create".equals(action) || "update".equals(action);
     }
 
     /** Schedule 引擎专用（package-private）：仅调度交接与回执方法，且必须仍是同一 RUNNING 代才发送。 */

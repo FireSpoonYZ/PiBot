@@ -1,6 +1,8 @@
 // Read-only Host execution protocol. Existing queues, SDK submissions/tasks and
 // GlobalTask records remain authoritative; this module never schedules or stores.
 // Inputs must come from trusted Host records, never from model text or wire hints.
+import { trustedSenderScheduleDelivery } from './turn-delivery.js';
+
 const HOST_SOURCES = ['schedule', 'webhook', 'task_dispatch', 'google-workspace-rule', 'google-workspace-assistant'];
 const SOURCES = new Set(['user', 'peer', 'host', ...HOST_SOURCES]);
 const CHANNELS = new Set(['primary', 'dm', 'room', 'host']);
@@ -39,12 +41,15 @@ function sender(value) {
   // Match existing attribution's conservative fallback: malformed authors never
   // gain the authority of the device user or Host.
   const kind = ['user', 'bot', 'host'].includes(value?.kind) ? value.kind : 'bot';
+  const sourceType = kind === 'host' && HOST_SOURCES.includes(value?.sourceType)
+    ? value.sourceType : undefined;
+  const scheduleDelivery = trustedSenderScheduleDelivery(value);
   return {
     kind,
     ...(text(value?.deviceId) ? { deviceId: value.deviceId } : {}),
     ...(kind === 'bot' && text(value?.botId) ? { botId: value.botId } : {}),
-    ...(kind === 'host' && HOST_SOURCES.includes(value?.sourceType)
-      ? { sourceType: value.sourceType } : {}),
+    ...(sourceType !== undefined ? { sourceType } : {}),
+    ...(scheduleDelivery !== null ? { scheduleDelivery } : {}),
   };
 }
 

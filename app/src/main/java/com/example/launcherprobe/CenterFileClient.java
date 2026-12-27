@@ -921,7 +921,7 @@ final class CenterFileClient {
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
         try {
-            context.startActivity(chooser);
+            MainDisplay.startActivity(context, chooser);
         } catch (ActivityNotFoundException none) {
             throw new BridgeException("NOT_AVAILABLE", "not-sent", "没有可打开该文件的应用");
         } catch (SecurityException | IllegalArgumentException failure) {

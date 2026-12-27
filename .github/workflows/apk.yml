@@ -102,7 +102,7 @@ jobs:
           fi
           rustup toolchain install 1.99.1 --profile minimal --no-self-update
           rustup default 1.99.1
-          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup target add aarch64-linux-android x86_64-linux-android wasm32-unknown-unknown
           rustc --version
           cargo --version
 

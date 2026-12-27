@@ -18,8 +18,9 @@ interface IShowerService {
     ParcelFileDescriptor requestScreenshot(int displayId, int maxWidth, int maxHeight);
     boolean hasDisplay(int displayId);
     boolean setPreviewSurface(int displayId, in Surface surface, IShowerClient viewer);
-    boolean injectTouch(int displayId, in MotionEvent event);
+    boolean injectTouch(int displayId, in MotionEvent event, boolean preview);
     int[] getDisplaySize(int displayId);
     // Private: 0 applied, 1 unsupported, 2 failed/unconfirmed, 3 cancelled.
     int secretInput(int displayId, int x, int y, String text, IShowerGesture cancellation);
+    ParcelFileDescriptor nextVideo(int displayId, int after, int fps, int bitrateKbps, boolean refresh);
 }

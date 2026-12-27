@@ -14,6 +14,7 @@ import {
   CENTER_TASKS_CHANGED_EVENT,
   normalizeTaskChangesResult,
 } from '../center-contract/host-events.js';
+import { isValidReadingBotGroups } from '../center-contract/reading-sync.js';
 import { createHash } from 'node:crypto';
 import { assertId } from './message-protocol.js';
 import { assertPendingBusinessKey, assertUuid } from './pending-store.js';
@@ -26,6 +27,7 @@ import {
   compareBotDirectoryEntries,
   copyDirectoryBot,
   createBotSyncState,
+  toBotDirectoryEntry,
 } from './bot-directory-sync.js';
 import { createLocalControlAdapter } from './local-control-adapter.js';
 import { openRemoteControl } from './remote-control-client.js';
@@ -929,10 +931,10 @@ export function openDesktopClient(options) {
 
   function syncReading(params, signal) {
     if (!isBoundCenterRelay()) throw brokerError('NOT_CONNECTED', 'not-sent', 'reading sync requires the active Center relay');
-    rejectUnknownFields(params, new Set(['groupId', 'keys', 'updates', 'pins']), 'reading sync');
+    rejectUnknownFields(params, new Set(['groupId', 'keys', 'updates', 'pins', 'botGroups']), 'reading sync');
     const validKey = key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key);
     const validKeys = (keys, limit) => Array.isArray(keys) && keys.length <= limit && keys.every(validKey);
-    const { keys, groupId, updates, pins } = params;
+    const { keys, groupId, updates, pins, botGroups } = params;
     if (!validKeys(keys, 256) || (groupId !== undefined &&
         (typeof groupId !== 'string' || !groupId || groupId.length > 128))) throw invalid('invalid reading query');
     if (updates !== undefined) {
@@ -948,6 +950,7 @@ export function openDesktopClient(options) {
           !validKeys(pins.keys, 128) || new Set(pins.keys).size !== pins.keys.length) throw invalid('invalid pin order');
       rejectUnknownFields(pins, new Set(['revision', 'keys']), 'reading pins');
     }
+    if (botGroups !== undefined && !isValidReadingBotGroups(botGroups)) throw invalid('invalid bot groups');
     return runCenterAction(client => client.syncReading(params, signal));
   }
 
@@ -1690,33 +1693,6 @@ export function openDesktopClient(options) {
       centerDevice.hostSessionSeq ?? 0,
       botSig,
     ]);
-  }
-
-  function toBotDirectoryEntry(bot, device, online) {
-    const resolvedModel = bot.resolvedModel ?? undefined;
-    const effectiveRef = resolvedModel ? resolvedModel.effectiveModelRef : (bot.modelRef ?? null);
-    const deviceName = device?.displayName || nonEmptyText(bot.deviceName) || bot.deviceId;
-    const platform = nonEmptyText(device?.platform) || nonEmptyText(bot.platform);
-    return {
-      ...bot,
-      role: typeof bot.role === 'string' && bot.role ? bot.role : (typeof bot.name === 'string' ? bot.name : bot.botId),
-      description: bot.description ?? '',
-      cwd: bot.cwd ?? '',
-      modelRef: effectiveRef,
-      ...(resolvedModel ? { resolvedModel } : {}),
-      primaryConversationId: bot.primaryConversationId ?? '',
-      createdAt: bot.createdAt ?? '',
-      isPrimary: Boolean(bot.isPrimary),
-      lastActivityAt: bot.lastActivityAt ?? null,
-      lastPreview: bot.lastPreview ?? null,
-      archivedAt: bot.archivedAt ?? null,
-      deviceName,
-      ...(platform ? { platform } : {}),
-      online: Boolean(online),
-      avatar: bot.avatar ?? null,
-      avatarRevision: bot.avatarRevision ?? 0,
-      cwdRevision: bot.cwdRevision ?? 0,
-    };
   }
 
   function mergeLiveBotsWithCenter(liveBots, device, knownByKey) {
@@ -2667,7 +2643,8 @@ export function openDesktopClient(options) {
     if (observations.has(params.observationId)) {
       throw invalid(`observationId already active: ${params.observationId}`);
     }
-    const isScope = !connection && normTarget?.kind === 'scopes';
+    const isScope = normTarget?.kind === 'scopes';
+    const isShower = normTarget?.kind === 'shower';
     if (connection) {
       for (const obs of observations.values()) {
         if (obs.connection) {
@@ -2676,8 +2653,8 @@ export function openDesktopClient(options) {
           observations.delete(obs.id);
         }
       }
-    } else if (
-      [...observations.values()].filter((obs) => !obs.connection && Boolean(obs.isScope) === isScope).length >=
+    } else if (!isShower &&
+      [...observations.values()].filter(obs => !obs.connection && !obs.isShower && obs.isScope === isScope).length >=
       (isScope ? DESKTOP_MAX_SCOPE_OBSERVATIONS : DESKTOP_MAX_OBSERVATIONS)
     ) {
       throw brokerError('RPC_BUSY', 'not-sent', 'maximum concurrent observations reached');
@@ -2699,7 +2676,7 @@ export function openDesktopClient(options) {
       id: observationId,
       controller,
       generation: sessionGen,
-      isScope,
+      isScope, isShower,
       promise: null,
       settled: false,
     };
@@ -2720,7 +2697,8 @@ export function openDesktopClient(options) {
       if (directBrowser || session?.kind === 'local') {
         iterable = (directBrowser ?? session.adapter).live(params.targetDeviceId, normTarget, {
           signal: controller.signal,
-          ...(normTarget.kind === 'browser' ? { caller: { transport: 'local', clientId: `local:${clientId}` } } : {}),
+          ...(normTarget.kind === 'browser' || normTarget.kind === 'shower' ? { caller: { transport: 'local', clientId: `local:${clientId}` } } : {}),
+          onSend: write => { record.sendShower = write; },
         });
       } else {
         // 主私聊选用字段增量：UI 已按 snapshot/update 合并本机流，同一契约用于远端，
@@ -2729,6 +2707,7 @@ export function openDesktopClient(options) {
           signal: controller.signal,
           ...(normTarget.kind === 'primary' ? { deltas: true } : {}),
         });
+        if (normTarget.kind === 'shower') record.sendShower = iterable.send;
       }
     } catch (err) {
       observations.delete(observationId);
@@ -2786,6 +2765,16 @@ export function openDesktopClient(options) {
     record.promise.catch(() => {});
 
     return { observationId };
+  }
+
+  // Input follows the already-open route. Acknowledges local enqueue, not remote execution.
+  function opShowerSend({ observationId, events }) {
+    const record = observations.get(observationId);
+    if (!record?.sendShower || record.settled || record.controller.signal.aborted) {
+      throw brokerError('SHOWER_SESSION_MISMATCH', 'not-sent', 'Shower viewer closed');
+    }
+    for (const event of events) record.sendShower(event);
+    return {};
   }
 
   async function opUnobserve(params) {
@@ -2850,6 +2839,7 @@ export function openDesktopClient(options) {
     ['ui_get', opUiGet],
     ['ui_set', opUiSet],
     ['observe', opObserve],
+    ['shower_send', opShowerSend],
     ['unobserve', opUnobserve],
   ]);
 

@@ -959,8 +959,8 @@ function hostPhaseLabel(phase: HostSnapshot['phase'], t: Translate): string {
   }
 }
 
-/** 通知/后台电池/Shizuku/本机 Host 真实状态区：按钮仅发起系统动作，回到应用后重查。 */
-export function OnboardingPermissions() {
+/** 权限请求只发起系统动作。共享页重查实际应用能力，普通权限页只需要本机节点快照。 */
+export function useDevicePermissions(checkApps?: () => void) {
   const t = useText();
   const centerConn = useCenterConnection();
   const { notify, dismiss } = useNotice();
@@ -991,12 +991,16 @@ export function OnboardingPermissions() {
         if (issued === epoch.current) setStatusFailed(true);
       },
     );
+    if (checkApps) {
+      checkApps();
+      return;
+    }
     void BotHost.snapshot()
       .then(next => {
         if (issued === epoch.current) setHost(next);
       })
       .catch(() => {});
-  }, []);
+  }, [checkApps]);
 
   useEffect(() => {
     // StrictMode 重挂时 setup 会再次执行并恢复 true。
@@ -1005,19 +1009,18 @@ export function OnboardingPermissions() {
     const onVisible = () => {
       if (!document.hidden) refresh();
     };
-    const onFocus = () => refresh();
     // 权限对话框/系统设置页不一定触发 visibilitychange，回前台 focus 兜底重查。
     document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', onFocus);
+    window.addEventListener('focus', onVisible);
     return () => {
       mounted.current = false;
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', onVisible);
       if (followUp.current) clearTimeout(followUp.current);
       // 查询代递增：在途 refresh 回执一律失效，不再 setState。
       epoch.current += 1;
     };
-  }, [refresh]);
+  }, [refresh, centerConn.ready]);
 
   const run = (action: OnboardingActionName) => {
     if (pending) return;
@@ -1034,7 +1037,7 @@ export function OnboardingPermissions() {
         if (followUp.current) clearTimeout(followUp.current);
         followUp.current = setTimeout(() => {
           followUp.current = undefined;
-          refresh();
+          if (!document.hidden) refresh();
         }, 1500);
       },
       error => {
@@ -1089,23 +1092,23 @@ export function OnboardingPermissions() {
       ? {
           tone: 'neutral',
           label: t('未安装', 'Not installed'),
-          detail: t('可选增强能力；安装并启动 Shizuku 后可用于系统级操作', 'Optional; install and start Shizuku for system-level automation'),
-          action: 'shizuku-manager',
-          button: t('打开管理器', 'Open manager'),
+          detail: t('未安装。安装后，请用无线调试或电脑启动 Shizuku。', 'Not installed. After installing, start Shizuku using wireless debugging or a computer.'),
+          action: 'shizuku-download',
+          button: t('官方下载页', 'Download page'),
         }
       : !status.shizukuRunning
         ? {
             tone: 'warning',
             label: t('未运行', 'Not running'),
-            detail: t('重启手机后需在 Shizuku 管理器中重新启动服务', 'After a reboot, start the service again in Shizuku manager'),
+            detail: t('未运行。请在管理器中启动，手机重启后需再次启动。', 'Stopped. Start Shizuku in the manager and restart it after rebooting.'),
             action: 'shizuku-manager',
-            button: t('启动服务', 'Start service'),
+            button: t('打开管理器', 'Open manager'),
           }
         : !status.shizukuGranted
           ? {
               tone: 'warning',
               label: t('未授权', 'Not granted'),
-              detail: t('向 PiBot 授予 Shizuku 权限以启用对应功能', 'Grant Shizuku permission to PiBot to enable these features'),
+              detail: t('尚未授权。请在系统弹窗中允许 PiBot 使用 Shizuku。', 'Not granted. Allow PiBot to use Shizuku when prompted.'),
               action: 'shizuku-permission',
               button: t('授予权限', 'Grant access'),
             }
@@ -1148,6 +1151,13 @@ export function OnboardingPermissions() {
     };
   }, [dismiss]);
 
+  return { status, statusFailed, host, shizuku, pending, run, repair, repairResult, refresh };
+}
+
+export function OnboardingPermissions() {
+  const t = useText();
+  const centerConn = useCenterConnection();
+  const { status, statusFailed, host, shizuku, pending, run, repair, repairResult, refresh } = useDevicePermissions();
   const hostPhaseLabels = [
     t('运行中', 'Running'),
     t('启动中', 'Starting'),
@@ -1257,7 +1267,7 @@ export function OnboardingPermissions() {
                 {!status ? (
                   <Skeleton variant="text" width={110} height={12} inline />
                 ) : status.batteryUnrestricted ? (
-                  t('已豁免电池优化，后台连接可保持稳定', 'Exempt from battery optimization for steady background sync')
+                  t('已豁免系统电池优化，厂商省电策略仍可能中断连接', 'Exempt from Android battery optimization. Device power policies can still interrupt the connection.')
                 ) : (
                   t('系统电池优化可能中断后台连接，请设为不受限制', 'Battery optimization may pause background sync; set to unrestricted')
                 )}

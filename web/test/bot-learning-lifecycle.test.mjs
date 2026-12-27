@@ -14,7 +14,7 @@ import { openLearningService } from '../../center-server/learning/index.js';
 import { openOperations } from '../../center-server/operations/index.js';
 import { openPackageManager } from '../../center-server/packages/index.js';
 import { openSkillManager } from '../../center-server/skills/index.js';
-import { createBotLearning } from '../../host-core/bot-learning.js';
+import { BotLearningBoundary, createBotLearning } from '../../host-core/bot-learning.js';
 import { createBotManagementTools } from '../../host-core/bot-management-tools.js';
 import { normalizeLiveSnapshot } from '../../host-core/remote-live-protocol.js';
 import { normalizeSkillReviewInput } from '../../host-core/skill-review-protocol.js';
@@ -584,21 +584,35 @@ test('center learning defaults consolidate=false and restores automatic review c
       assert.equal(initial.settings.curator.archiveAfterDays, 30);
       assert.equal(initial.settings.review.memoryEvery, 10);
       assert.equal(initial.settings.review.skillEvery, 10);
+      assert.deepEqual(initial.policy, {
+        globalEnabled: false,
+        globalRevision: 0,
+        overrideEnabled: null,
+        effectiveEnabled: false,
+        enabledEpoch: null,
+      });
+      assert.equal(initial.settings.review.enabled, false);
+      assert.equal(initial.settings.enabled, false);
+      assert.equal(initial.settings.curator.enabled, false);
+      assert.equal(initial.settings.curator.paused, true);
 
-      // Configure lower thresholds and toggle consolidate on/off.
+      // Explicitly enable botA and configure lower thresholds and consolidate=true.
       const configured = await learning.execute(botA, {
         action: 'configure',
         expectedRevision: initial.settings.revision,
         config: {
-          review: { memoryEvery: 2, skillEvery: 4 },
+          review: { enabled: true, memoryEvery: 2, skillEvery: 4 },
           curator: { consolidate: true },
         },
       });
       assert.equal(configured.settings.curator.consolidate, true);
       assert.equal(configured.settings.review.memoryEvery, 2);
       assert.equal(configured.settings.review.skillEvery, 4);
+      assert.equal(configured.policy.effectiveEnabled, true);
+      const policyEpoch = configured.policy.enabledEpoch;
+      assert.ok(Number.isSafeInteger(policyEpoch) && policyEpoch > 0);
 
-      const snapshot = {
+      const baseSnapshot = {
         messages: [
           { role: 'user', content: 'Run deployment checks' },
           { role: 'assistant', content: 'Done.' },
@@ -615,10 +629,11 @@ test('center learning defaults consolidate=false and restores automatic review c
         action: 'start',
         mode: 'review',
         automatic: true,
+        policyEpoch,
         requestId: 'auto-review-1',
         turns: 2,
         iterations: 4,
-        snapshot,
+        snapshot: { ...baseSnapshot, span: { afterEntryId: 0, throughEntryId: 4 } },
       });
       assert.ok(started.jobId);
       assert.equal(started.status, 'queued');
@@ -636,10 +651,11 @@ test('center learning defaults consolidate=false and restores automatic review c
         action: 'start',
         mode: 'review',
         automatic: true,
+        policyEpoch,
         requestId: 'auto-review-2',
         turns: 0,
         iterations: 0,
-        snapshot,
+        snapshot: { ...baseSnapshot, span: { afterEntryId: 4, throughEntryId: 4 } },
       });
       assert.ok(retried.jobId, 'expected restored counters to trigger review on next idle window');
       activeSignals.at(-1)?.resolveNow({ status: 'completed', summary: 'Nothing to save.' });
@@ -666,55 +682,86 @@ test('center learning defaults consolidate=false and restores automatic review c
   );
 });
 
-test('automatic review can be disabled per Bot through the learning tool or authorized MCP', async () => {
+test('automatic learning defaults off, honors 3-state precedence, unifies review/curate gating, enforces boundary epochs, and migrates legacy settings', async () => {
   const runs = [];
-  const runJob = async ({ mode, config }, { signal }) => {
-    runs.push({ mode, automatic: config.automatic });
-    if (runs.length === 1) {
+  let holdNextJob = false;
+  const runJob = async ({ mode, snapshot, config }, { signal }) => {
+    runs.push({ mode, automatic: config.automatic, messageCount: (snapshot?.messages ?? []).length });
+    if (holdNextJob) {
+      holdNextJob = false;
       await new Promise((_, reject) => {
+        if (signal.aborted) return reject(signal.reason);
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       });
     }
     return { summary: 'Done.' };
   };
-  await withSkillHarness(async ({ dataRoot, store, getSkills, learning }) => {
-    const target = { deviceId: 'dev-1', botId: 'bot-a' };
-    using legacy = new DatabaseSync(path.join(dataRoot, 'learning.sqlite'));
-    legacy.prepare('INSERT INTO learning_settings VALUES (?, ?, ?, ?)').run(
-      target.deviceId, target.botId, JSON.stringify({ review: { memoryEvery: 2, skillEvery: 4 } }), 1,
-    );
-    const status = () => learning.execute(target, { action: 'status' });
-    assert.equal((await status()).settings.review.enabled, true);
-    const start = {
-      action: 'start', mode: 'review', automatic: true, requestId: 'review-before-disable',
-      turns: 2, iterations: 4,
-      snapshot: {
-        model: 'gpt-test',
-        sessionId: 'conv-1',
-        span: { afterEntryId: 0, throughEntryId: 4 },
-        memory: { enabled: true, canRead: true, canWrite: true, mode: 'read-write' },
-      },
-    };
-    const active = await learning.execute(target, start);
-    assert.ok(active.jobId);
+  await withSkillHarness(async ({ dataRoot, store, getSkills, learning: initialLearning }) => {
+    const botA = { deviceId: 'dev-1', botId: 'bot-a' };
+    const botB = { deviceId: 'dev-1', botId: 'bot-b' };
+    const botC = { deviceId: 'dev-2', botId: 'bot-c' };
 
+    // Simulate a pre-v1 legacy learning.sqlite with omitted enabled, default-filled enabled=true + 10000, and explicit enabled=false.
+    await initialLearning.close();
+    {
+      using legacy = new DatabaseSync(path.join(dataRoot, 'learning.sqlite'));
+      legacy.exec('DROP TABLE IF EXISTS learning_policy; PRAGMA user_version = 0;');
+      legacy.prepare('INSERT INTO learning_settings VALUES (?, ?, ?, ?)').run(
+        botA.deviceId, botA.botId, JSON.stringify({ review: { memoryEvery: 2, skillEvery: 4 } }), 1,
+      );
+      legacy.prepare('INSERT INTO learning_settings VALUES (?, ?, ?, ?)').run(
+        botB.deviceId, botB.botId, JSON.stringify({ review: { enabled: true, memoryEvery: 10000, skillEvery: 10000 } }), 2,
+      );
+      legacy.prepare('INSERT INTO learning_settings VALUES (?, ?, ?, ?)').run(
+        botC.deviceId, botC.botId, JSON.stringify({ review: { enabled: false, memoryEvery: 3, skillEvery: 6 } }), 1,
+      );
+    }
+
+    const learning = await openLearningService({ dataRoot, store, skills: getSkills(), runLearningJob: runJob });
     const driver = createBotLearning({
-      host: { deviceId: target.deviceId, getBot: () => target },
+      host: { deviceId: botA.deviceId, getBot: (id) => (id === 'bot-a' ? { ...botA, primaryConversationId: 'conv-1' } : null) },
       getCenterClient: () => ({
         botLearning: (deviceId, botId, input) => learning.execute({ deviceId, botId }, input),
       }),
     });
     try {
+      // 1. v0 -> v1 migration: global defaults OFF; omitted and legacy true become null (inherit); explicit false and 10000 preserved.
+      assert.equal(learning.getPolicy().enabled, false);
+      assert.equal(learning.getPolicy().revision, 0);
+      assert.equal(learning.getPolicy().enabledEpoch, 0);
+      const statusA0 = await learning.execute(botA, { action: 'status' });
+      assert.deepEqual(statusA0.policy, {
+        globalEnabled: false, globalRevision: 0, overrideEnabled: null, effectiveEnabled: false, enabledEpoch: null,
+      });
+      assert.deepEqual(statusA0.settings.review, { enabled: false, memoryEvery: 2, skillEvery: 4 });
+      assert.equal(statusA0.settings.revision, 1);
+      assert.equal(statusA0.settings.curator.enabled, false);
+      assert.equal(statusA0.settings.curator.paused, true);
+
+      const statusB0 = await learning.execute(botB, { action: 'status' });
+      assert.equal(statusB0.policy.overrideEnabled, null);
+      assert.equal(statusB0.policy.effectiveEnabled, false);
+      assert.equal(statusB0.settings.review.memoryEvery, 10000);
+      assert.equal(statusB0.settings.review.skillEvery, 10000);
+
+      const statusC0 = await learning.execute(botC, { action: 'status' });
+      assert.equal(statusC0.policy.overrideEnabled, false);
+      assert.equal(statusC0.policy.effectiveEnabled, false);
+
+      // 2. Tool & authorized MCP schema + authorization checks.
       const tool = createBotManagementTools({
         collaboration: { manageBotLearning: ({ botId, input }) => driver.manageBotLearning(botId, input) },
-        memoRequestId: () => 'disable-auto-review',
-      }).find(tool => tool.name === 'manage_bot_learning');
-      assert.equal(tool.properties.config.properties.review.properties.enabled.type, 'boolean');
-      const patch = { ...target, expectedRevision: 1, config: { review: { enabled: false } } };
+        memoRequestId: () => 'configure-auto-learning',
+      }).find((item) => item.name === 'manage_bot_learning');
+      assert.deepEqual(tool.properties.config.properties.review.properties.enabled.type, ['boolean', 'null']);
+
       const operations = openOperations({
         store,
         bridge: { call: () => assert.fail('Configuring learning must not require a Host bridge call') },
         owner: (method, route, { params, body }) => {
+          if (route === '/api/learning-policy') {
+            return method === 'GET' ? learning.getPolicy() : learning.putPolicy(body);
+          }
           assert.equal(method, 'POST');
           assert.equal(route, '/api/devices/:deviceId/bots/:botId/learning');
           return learning.execute(params, body);
@@ -724,57 +771,162 @@ test('automatic review can be disabled per Bot through the learning tool or auth
       const configureMcp = (permission, args) => operations.call({
         ...oauth, scopes: [`pibot:capabilities:${permission}`],
       }, 'capability_learning_configure', args);
-      await assert.rejects(configureMcp('read', patch), { code: 'FORBIDDEN' });
-      await assert.rejects(configureMcp('write', { ...patch, config: { review: { enabled: 'false' } } }),
-        { code: 'INVALID_ARGUMENT' });
-      const disabled = await tool.run({ ...patch, action: 'configure' }, target, null, {}, {});
-      assert.deepEqual(disabled.settings.review, { enabled: false, memoryEvery: 2, skillEvery: 4 });
-      assert.equal((await learning.execute(target, { action: 'next', jobId: active.jobId })).status, 'cancelled');
-      assert.equal((await learning.execute({ ...target, botId: 'bot-b' }, { action: 'status' })).settings.review.enabled, true);
+      await assert.rejects(configureMcp('read', { ...botA, expectedRevision: 1, config: { review: { enabled: true } } }), { code: 'FORBIDDEN' });
+      await assert.rejects(configureMcp('write', { ...botA, expectedRevision: 1, config: { review: { enabled: 'false' } } }), { code: 'INVALID_ARGUMENT' });
 
-      const newTurn = {
-        ...start, requestId: 'review-while-disabled',
-        snapshot: { ...start.snapshot, span: { afterEntryId: 4, throughEntryId: 8 } },
+      // 3. Explicit per-Bot enable overrides global OFF; old Host missing policyEpoch and stale policyEpoch are deferred safely.
+      const enabledA = await tool.run(
+        { ...botA, action: 'configure', expectedRevision: 1, config: { review: { enabled: true } } },
+        botA, null, {}, {},
+      );
+      assert.equal(enabledA.policy.overrideEnabled, true);
+      assert.equal(enabledA.policy.effectiveEnabled, true);
+      const botAEpoch = enabledA.policy.enabledEpoch;
+      assert.ok(Number.isSafeInteger(botAEpoch) && botAEpoch > 0);
+      assert.equal((await learning.execute(botB, { action: 'status' })).policy.effectiveEnabled, false);
+
+      const baseStart = {
+        action: 'start', mode: 'review', automatic: true,
+        turns: 2, iterations: 4,
+        snapshot: {
+          model: 'gpt-test',
+          sessionId: 'conv-1',
+          span: { afterEntryId: 0, throughEntryId: 4 },
+          memory: { enabled: true, canRead: true, canWrite: true, mode: 'read-write' },
+        },
       };
-      const beforeDisabledStart = await status();
-      assert.deepEqual(await learning.execute(target, newTurn), { status: 'deferred', jobId: null, reason: 'disabled' });
-      assert.deepEqual((await status()).counters, beforeDisabledStart.counters);
+      const beforeBoundaryChecks = await learning.execute(botA, { action: 'status' });
+      assert.deepEqual(
+        await learning.execute(botA, { ...baseStart, requestId: 'old-host-no-epoch' }),
+        { status: 'deferred', jobId: null, reason: 'policy-boundary-required' },
+      );
+      assert.deepEqual(
+        await learning.execute(botA, { ...baseStart, policyEpoch: botAEpoch + 99, requestId: 'stale-epoch-start' }),
+        { status: 'deferred', jobId: null, reason: 'policy-changed' },
+      );
+      assert.deepEqual((await learning.execute(botA, { action: 'status' })).counters, beforeBoundaryChecks.counters);
 
-      for (const [mode, automatic] of [['review', false], ['curate', true]]) {
-        const receipt = await learning.execute(target, { ...start, mode, automatic, requestId: `while-off-${mode}` });
-        assert.ok(receipt.jobId);
-        assert.equal((await learning.execute(target, { action: 'next', jobId: receipt.jobId })).status, 'completed');
+      // 4. Active automatic review on explicitly-enabled botA survives global ON -> OFF toggle undisturbed.
+      holdNextJob = true;
+      const activeA = await learning.execute(botA, {
+        ...baseStart, policyEpoch: botAEpoch, requestId: 'review-before-disable',
+      });
+      assert.ok(activeA.jobId);
+
+      const globalOn = learning.putPolicy({ expectedRevision: 0, enabled: true });
+      assert.equal(globalOn.enabled, true);
+      assert.equal((await learning.execute(botB, { action: 'status' })).policy.effectiveEnabled, true);
+      assert.equal((await learning.execute(botC, { action: 'status' })).policy.effectiveEnabled, false, 'explicit false overrides global ON');
+      assert.equal((await learning.execute(botA, { action: 'status' })).policy.enabledEpoch, botAEpoch);
+
+      const globalOff = learning.putPolicy({ expectedRevision: globalOn.revision, enabled: false });
+      assert.equal(globalOff.enabled, false);
+      assert.equal((await learning.execute(botB, { action: 'status' })).policy.effectiveEnabled, false);
+      const statusAWhileGlobalOff = await learning.execute(botA, { action: 'status' });
+      assert.equal(statusAWhileGlobalOff.policy.effectiveEnabled, true);
+      assert.equal(statusAWhileGlobalOff.policy.enabledEpoch, botAEpoch);
+      assert.equal(statusAWhileGlobalOff.activeJob?.jobId, activeA.jobId, 'global toggle must not cancel explicitly enabled Bot job');
+
+      // 5. Explicitly disabling botA cancels active automatic review without restoring counters and blocks BOTH auto review & auto curate.
+      const disabledA = await tool.run(
+        { ...botA, action: 'configure', expectedRevision: enabledA.settings.revision, config: { review: { enabled: false } } },
+        botA, null, {}, {},
+      );
+      assert.deepEqual(disabledA.settings.review, { enabled: false, memoryEvery: 2, skillEvery: 4 });
+      assert.equal(disabledA.policy.overrideEnabled, false);
+      assert.equal(disabledA.policy.effectiveEnabled, false);
+      assert.equal((await learning.execute(botA, { action: 'next', jobId: activeA.jobId })).status, 'cancelled');
+      const afterDisableA = await learning.execute(botA, { action: 'status' });
+      assert.equal(afterDisableA.counters.turnsSinceMemoryReview, 0, 'policy-disabled cancellation must not restore counters');
+      assert.equal(afterDisableA.counters.itersSinceSkillReview, 0);
+
+      for (const blocked of [
+        { ...baseStart, policyEpoch: botAEpoch, requestId: 'review-while-disabled' },
+        { ...baseStart, requestId: 'old-host-review-while-disabled' },
+        { action: 'start', mode: 'curate', automatic: true, requestId: 'curate-while-disabled', snapshot: { sessionId: 'conv-1', messages: [{ role: 'user', content: 'should-strip' }] } },
+      ]) {
+        assert.deepEqual(await learning.execute(botA, blocked), { status: 'deferred', jobId: null, reason: 'disabled' });
       }
+      assert.deepEqual((await learning.execute(botA, { action: 'status' })).counters, afterDisableA.counters);
+
+      // Manual review and manual curate (with messages stripped to empty) remain allowed while disabled.
+      for (const [mode, snapshot] of [
+        ['review', baseStart.snapshot],
+        ['curate', { model: 'gpt-test', sessionId: 'conv-1', messages: [{ role: 'user', content: 'never-keep-in-curate' }] }],
+      ]) {
+        const receipt = await learning.execute(botA, {
+          action: 'start', mode, automatic: false, requestId: `manual-while-off-${mode}`, snapshot,
+        });
+        assert.ok(receipt.jobId);
+        assert.equal((await learning.execute(botA, { action: 'next', jobId: receipt.jobId })).status, 'completed');
+      }
+      assert.equal(runs.at(-1)?.mode, 'curate');
+      assert.equal(runs.at(-1)?.messageCount, 0, 'curate must strip chat messages');
+
+      // 6. Restart preserves explicit override=false even when global turns ON; restoring null follows global with a fresh epoch & anchor cursor.
+      await learning.close();
       const reopened = await openLearningService({ dataRoot, store, skills: getSkills(), runLearningJob: runJob });
       try {
-        assert.equal((await reopened.execute(target, { action: 'status' })).settings.review.enabled, false);
+        const globalOnAgain = reopened.putPolicy({ expectedRevision: globalOff.revision, enabled: true });
+        const reopenedA = await reopened.execute(botA, { action: 'status' });
+        assert.equal(reopenedA.policy.overrideEnabled, false);
+        assert.equal(reopenedA.policy.effectiveEnabled, false);
+
+        const operationsReopened = openOperations({
+          store,
+          bridge: { call: () => assert.fail('Configuring learning must not require a Host bridge call') },
+          owner: (_method, _route, { params, body }) => reopened.execute(params, body),
+        });
+        const inherited = await operationsReopened.call(
+          { ...oauth, scopes: ['pibot:capabilities:write'] },
+          'capability_learning_configure',
+          { ...botA, expectedRevision: reopenedA.settings.revision, config: { review: { enabled: null } } },
+        );
+        assert.equal(inherited.policy.overrideEnabled, null);
+        assert.equal(inherited.policy.effectiveEnabled, true);
+        const resumedEpoch = inherited.policy.enabledEpoch;
+        assert.ok(resumedEpoch > botAEpoch);
+
+        // First automatic review in new epoch accepts Host-anchored afterEntryId skipping disabled entries 5..10.
+        const resumed = await reopened.execute(botA, {
+          ...baseStart,
+          policyEpoch: resumedEpoch,
+          requestId: 'review-after-reenable-skip-off-period',
+          snapshot: { ...baseStart.snapshot, span: { afterEntryId: 10, throughEntryId: 14 } },
+        });
+        assert.ok(resumed.jobId);
+        assert.equal((await reopened.execute(botA, { action: 'next', jobId: resumed.jobId })).status, 'completed');
+        assert.deepEqual((await reopened.execute(botA, { action: 'status' })).counters.reviewCursor, {
+          sessionId: 'conv-1', throughEntryId: 14, epoch: resumedEpoch,
+        });
+
+        // 7. Global disable also cancels an active automatic curate job on an inheriting Bot.
+        holdNextJob = true;
+        const activeCurateB = await reopened.execute(botB, {
+          action: 'start', mode: 'curate', automatic: true,
+          policyEpoch: globalOnAgain.enabledEpoch,
+          requestId: 'auto-curate-b-before-global-off',
+          snapshot: { model: 'gpt-test', sessionId: 'conv-b', messages: [] },
+        });
+        assert.ok(activeCurateB.jobId);
+        reopened.putPolicy({ expectedRevision: globalOnAgain.revision, enabled: false });
+        assert.equal((await reopened.execute(botB, { action: 'next', jobId: activeCurateB.jobId })).status, 'cancelled');
       } finally {
         await reopened.close();
       }
-
-      const enabled = await configureMcp('write', {
-        ...target, expectedRevision: disabled.settings.revision, config: { review: { enabled: true } },
-      });
-      assert.deepEqual(enabled.settings.review, { enabled: true, memoryEvery: 2, skillEvery: 4 });
-      const resumed = await learning.execute(target, { ...newTurn, requestId: 'review-after-enable' });
-      assert.ok(resumed.jobId);
-      assert.deepEqual(runs, [
-        { mode: 'review', automatic: true }, { mode: 'review', automatic: false },
-        { mode: 'curate', automatic: true }, { mode: 'review', automatic: true },
-      ]);
     } finally {
       await driver.close();
+      await learning.close();
     }
   }, { runLearningJob: runJob });
 });
 
 test('host bot-learning waits for idle settle, preempts on foreground activity, includes delegated Scope work turns, and emits live mascot states', async () => {
   let botIdle = true;
-  let autoReviewDisabled = true;
   let snapshotReads = 0;
   const liveStates = [];
   const centerCalls = [];
-  const entries = [
+  const allEntries = [
     {
       id: 1,
       kind: 'input',
@@ -823,6 +975,7 @@ test('host bot-learning waits for idle settle, preempts on foreground activity, 
       model: [{ role: 'assistant', content: [{ type: 'text', text: 'Completed delegated work.' }] }],
     },
   ];
+  const entries = [];
   const submissions = new Map([
     ['sub-1', { type: 'input', entry: 1, answer: 2 }],
     ['sub-2', { type: 'input', entry: 3, answer: 4 }],
@@ -866,12 +1019,16 @@ test('host bot-learning waits for idle settle, preempts on foreground activity, 
         centerCalls.push(payload);
         if (payload.action === 'status') {
           return {
+            policy: {
+              globalEnabled: true, globalRevision: 1, overrideEnabled: null,
+              effectiveEnabled: true, enabledEpoch: 1,
+            },
             settings: {
               reviewModelRef: null, curatorModelRef: null, curator: { minIdleHours: 2 },
-              ...(autoReviewDisabled ? { review: { enabled: false } } : {}),
+              review: { enabled: true },
             },
             counters: {
-              reviewCursor: activeJobCounter > 0 ? { sessionId: 'conv-1', throughEntryId: 6 } : null,
+              reviewCursor: activeJobCounter > 0 ? { sessionId: 'conv-1', throughEntryId: 6, epoch: 1 } : null,
               jobsCancelled,
               jobsInterrupted: 0,
             },
@@ -922,11 +1079,22 @@ test('host bot-learning waits for idle settle, preempts on foreground activity, 
   });
 
   try {
+    // 0. Default OFF (before snapshot) and legacy snapshots without learningPolicy make ZERO Center calls and ZERO conversation reads.
+    botLearning.noteCompletedSubmission('bot-a', { status: 'done', submissionId: 'sub-1' });
+    botLearning.noteCompletedWorkTurn('bot-a', { unified: true, submissionId: 'sub-work-1' });
+    await botLearning.applyLearningSnapshot({ protocol: 1, revision: 1 });
     botLearning.noteCompletedSubmission('bot-a', { status: 'done', submissionId: 'sub-1' });
     await new Promise((resolve) => setTimeout(resolve, 80));
-    assert.deepEqual(centerCalls.map((call) => call.action), ['status']);
-    assert.equal(snapshotReads, 0, 'disabled automatic review must not build a transcript snapshot');
-    autoReviewDisabled = false;
+    assert.deepEqual(centerCalls, [], 'disabled automatic learning must not poll Center status or start');
+    assert.equal(snapshotReads, 0, 'disabled automatic learning must not read the primary conversation');
+
+    // Enable automatic learning on an empty conversation (anchors cutoffEntryId = 0), then append post-enable turns.
+    await botLearning.applyLearningSnapshot({
+      protocol: 1,
+      revision: 2,
+      learningPolicy: { enabled: true, enabledEpoch: 1, bots: { 'bot-a': { effectiveEnabled: true, enabledEpoch: 1 } } },
+    });
+    entries.push(...allEntries);
 
     // 1. Trigger submission, then immediately preempt before the 40ms settle window expires.
     botLearning.noteCompletedSubmission('bot-a', { status: 'done', submissionId: 'sub-1' });
@@ -946,6 +1114,7 @@ test('host bot-learning waits for idle settle, preempts on foreground activity, 
     await new Promise((r) => setTimeout(r, 80));
     const startCall = centerCalls.find((c) => c.action === 'start');
     assert.ok(startCall, 'expected settled idle window to send coalesced start');
+    assert.equal(startCall.policyEpoch, 1);
     assert.equal(startCall.turns, 3, '2 primary user turns + 1 delegated Scope work turn');
     assert.equal(startCall.iterations, 4, '4 assistant iterations across primary + Scope work turns');
     assert.equal(startCall.snapshot.messages.length, 8, 'full multi-turn trajectory preserved');
@@ -987,11 +1156,12 @@ test('host bot-learning waits for idle settle, preempts on foreground activity, 
   }
 });
 
-test('host automatic curator tick short-circuits before snapshot/upload until Center nextCuratorEligibleAt is due', async (t) => {
+test('host automatic curator tick stays silent when disabled, never reads chat messages, and respects Center nextCuratorEligibleAt when enabled', async (t) => {
   const fixedNow = Date.parse('2026-12-02T10:00:00.000Z');
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: fixedNow });
   // 'future' | 'due' | 'null' (first run) | 'missing' (older Center)
   let eligibility = 'future';
+  let omitStatusPolicy = false;
   let snapshotReads = 0;
   let idleChecks = 0;
   let modelChecks = 0;
@@ -1003,7 +1173,7 @@ test('host automatic curator tick short-circuits before snapshot/upload until Ce
     lastActivityAt: new Date(fixedNow - 3 * 3_600_000).toISOString(),
   };
   const entries = [
-    { id: 1, kind: 'input', data: { turn: { sender: { kind: 'user' } } }, model: [{ role: 'user', content: 'Task' }] },
+    { id: 1, kind: 'input', data: { turn: { sender: { kind: 'user' } } }, model: [{ role: 'user', content: 'Private task' }] },
     { id: 2, kind: 'answer', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Done.' }] }] },
   ];
   const botLearning = createBotLearning({
@@ -1021,6 +1191,12 @@ test('host automatic curator tick short-circuits before snapshot/upload until Ce
         centerCalls.push(payload);
         if (payload.action === 'status') {
           const status = {
+            ...(omitStatusPolicy ? {} : {
+              policy: {
+                globalEnabled: true, globalRevision: 1, overrideEnabled: null,
+                effectiveEnabled: true, enabledEpoch: 1,
+              },
+            }),
             settings: { reviewModelRef: null, curatorModelRef: 'openai/gpt-test', curator: { minIdleHours: 2 } },
             counters: { reviewCursor: null },
             activeJob: null,
@@ -1070,41 +1246,517 @@ test('host automatic curator tick short-circuits before snapshot/upload until Ce
   const statuses = () => centerCalls.filter((call) => call.action === 'status');
 
   try {
-    // Not yet eligible: consecutive idle ticks only read Center status.
+    // Default OFF and old Center snapshot lacking learningPolicy: zero status polling, zero reads, zero starts.
     for (let i = 0; i < 3; i += 1) await tick();
-    assert.equal(statuses().length, 3);
-    assert.equal(snapshotReads, 0, 'future eligibility must not read the primary conversation');
-    assert.equal(starts().length, 0, 'future eligibility must not POST start');
+    await botLearning.applyLearningSnapshot({ protocol: 1, revision: 0 });
+    for (let i = 0; i < 3; i += 1) await tick();
+    assert.equal(statuses().length, 0);
+    assert.equal(snapshotReads, 0);
+    assert.equal(starts().length, 0);
     assert.equal(idleChecks, 0);
     assert.equal(modelChecks, 0);
 
-    // Manual curate is not gated by the automatic interval.
+    // Manual curate works while disabled and never reads or transmits chat messages.
     await botLearning.manageBotLearning('bot-a', { action: 'curate' });
-    assert.equal(snapshotReads, 1);
+    assert.equal(snapshotReads, 0, 'manual curate must not read primary conversation');
     assert.equal(starts().length, 1);
-    assert.equal(starts()[0].automatic, false);
-
-    // Due (boundary equals now): existing idle path builds the snapshot and starts automatically.
-    eligibility = 'due';
-    await tick();
-    assert.equal(snapshotReads, 2);
-    assert.equal(starts().length, 2);
     assert.deepEqual(
-      { mode: starts()[1].mode, automatic: starts()[1].automatic, messages: starts()[1].snapshot.messages.length },
-      { mode: 'curate', automatic: true, messages: 2 },
+      {
+        mode: starts()[0].mode,
+        automatic: starts()[0].automatic,
+        messages: starts()[0].snapshot.messages,
+        model: starts()[0].snapshot.model,
+        provider: starts()[0].snapshot.provider,
+        sessionId: starts()[0].snapshot.sessionId,
+      },
+      { mode: 'curate', automatic: false, messages: [], model: 'gpt-test', provider: 'openai', sessionId: 'conv-1' },
     );
 
-    // First run (null) and older Centers (missing field) keep deferring to Center admission.
-    for (const [index, value] of ['null', 'missing'].entries()) {
+    // Enable automatic learning -> anchors boundary once (head read), then future eligibility ticks only poll Center status.
+    await botLearning.applyLearningSnapshot({
+      protocol: 1,
+      revision: 1,
+      learningPolicy: { enabled: true, enabledEpoch: 1, bots: { 'bot-a': { effectiveEnabled: true, enabledEpoch: 1 } } },
+    });
+    const readsAfterAnchor = snapshotReads;
+    const statusesBeforeTicks = statuses().length;
+    for (let i = 0; i < 3; i += 1) await tick();
+    assert.equal(statuses().length, statusesBeforeTicks + 3);
+    assert.equal(snapshotReads, readsAfterAnchor, 'future eligibility must not read the primary conversation');
+    assert.equal(starts().length, 1, 'future eligibility must not POST start');
+    assert.equal(idleChecks, 0);
+    assert.equal(modelChecks, 1, 'only manual curate checked curatorModelRef so far');
+
+    // Due (boundary equals now), first run (null), and missing field start automatic curate with empty messages & policyEpoch.
+    for (const [index, value] of ['due', 'null', 'missing'].entries()) {
       eligibility = value;
       await tick();
-      assert.equal(snapshotReads, 3 + index, `${value} eligibility keeps the existing path`);
-      assert.equal(starts().length, 3 + index);
-      assert.equal(starts().at(-1).automatic, true);
+      assert.equal(snapshotReads, readsAfterAnchor, `automatic curate (${value}) must not read primary conversation`);
+      assert.equal(starts().length, 2 + index);
+      assert.deepEqual(
+        {
+          mode: starts().at(-1).mode,
+          automatic: starts().at(-1).automatic,
+          policyEpoch: starts().at(-1).policyEpoch,
+          messages: starts().at(-1).snapshot.messages,
+          model: starts().at(-1).snapshot.model,
+          provider: starts().at(-1).snapshot.provider,
+          sessionId: starts().at(-1).snapshot.sessionId,
+        },
+        { mode: 'curate', automatic: true, policyEpoch: 1, messages: [], model: 'gpt-test', provider: 'openai', sessionId: 'conv-1' },
+      );
     }
+
+    // Missing status.policy (older Center response) fails closed without starting automatic curate.
+    omitStatusPolicy = true;
+    const startsBeforeMissingPolicy = starts().length;
+    const idleChecksBeforeMissingPolicy = idleChecks;
+    await tick();
+    assert.equal(starts().length, startsBeforeMissingPolicy, 'missing status.policy must fail closed');
+    assert.equal(idleChecks, idleChecksBeforeMissingPolicy, 'missing status.policy must stop before idle check');
+    omitStatusPolicy = false;
+
+    // Disabling automatic learning stops curator timer polling completely.
+    await botLearning.applyLearningSnapshot({
+      protocol: 1,
+      revision: 2,
+      learningPolicy: { enabled: false, enabledEpoch: 1, bots: { 'bot-a': { effectiveEnabled: false, enabledEpoch: null } } },
+    });
+    const statusesAfterDisable = statuses().length;
+    const startsAfterDisable = starts().length;
+    for (let i = 0; i < 3; i += 1) await tick();
+    assert.equal(statuses().length, statusesAfterDisable, 'disabled policy must stop curator status polling');
+    assert.equal(starts().length, startsAfterDisable);
+
+    // Re-enabling then receiving a legacy snapshot lacking learningPolicy also stops curator timer completely.
+    await botLearning.applyLearningSnapshot({
+      protocol: 1,
+      revision: 3,
+      learningPolicy: { enabled: true, enabledEpoch: 2, bots: { 'bot-a': { effectiveEnabled: true, enabledEpoch: 2 } } },
+    });
+    await botLearning.applyLearningSnapshot({ protocol: 1, revision: 4 });
+    const statusesAfterLegacy = statuses().length;
+    for (let i = 0; i < 3; i += 1) await tick();
+    assert.equal(statuses().length, statusesAfterLegacy, 'legacy snapshot without learningPolicy must stop curator timer');
   } finally {
     await botLearning.close();
   }
+});
+
+test('host bot-learning isolates disabled-period history across first enable/new bot, disable/re-enable, restart, offline/fast-toggle, edit fork, out-of-order configure, and privacy', async () => {
+  const waitFor = async (predicate, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.fail('Timed out waiting for expected learning state');
+  };
+
+  const holdSessionIds = new Set();
+  const startedSnapshots = [];
+  const runJob = async ({ mode, snapshot, config }, { signal }) => {
+    startedSnapshots.push({ mode, automatic: config.automatic, snapshot: structuredClone(snapshot) });
+    if (snapshot?.sessionId && holdSessionIds.has(snapshot.sessionId)) {
+      holdSessionIds.delete(snapshot.sessionId);
+      await new Promise((_, reject) => {
+        const onAbort = () => reject(signal.reason);
+        if (signal.aborted) return onAbort();
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+    return { summary: 'Done.' };
+  };
+
+  await withSkillHarness(async ({ store, learning }) => {
+    // Configure fast 1-iteration trigger while keeping both Bots inheriting global (enabled: null).
+    for (const botId of ['bot-a', 'bot-b']) {
+      const st = await learning.execute({ deviceId: 'dev-1', botId }, { action: 'status' });
+      await learning.execute({ deviceId: 'dev-1', botId }, {
+        action: 'configure',
+        expectedRevision: st.settings.revision,
+        config: { review: { memoryEvery: 1, skillEvery: 1 } },
+      });
+    }
+
+    // Shared durable store backing BotLearningBoundary across Host restarts (matches pi-durable defineDoc shape).
+    const boundaryKind = BotLearningBoundary.definition.kind;
+    assert.equal(boundaryKind, 'host.bot-learning-boundary');
+    const durableDocs = new Map();
+    const entriesByBot = { 'bot-a': [], 'bot-b': [] };
+    const convIdByBot = { 'bot-a': 10, 'bot-b': 20 };
+    const submissionsByBot = { 'bot-a': new Map(), 'bot-b': new Map() };
+    let nextEntryId = 0;
+    let nextSubId = 0;
+    let taintedAfterEntryId = null;
+    let delayConfigureResponse = null;
+    let onConfigureReachedCenter = null;
+
+    const appendTurn = (botId, userText, assistantText) => {
+      const userId = ++nextEntryId;
+      const answerId = ++nextEntryId;
+      entriesByBot[botId].push(
+        { id: userId, kind: 'host.user-message', data: { turn: { sender: { kind: 'user' } } }, model: [{ role: 'user', content: userText }] },
+        { id: answerId, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: assistantText }] }] },
+      );
+      const subId = `sub-${++nextSubId}`;
+      submissionsByBot[botId].set(subId, { type: 'input', entry: userId, answer: answerId });
+      return { subId, userId, answerId };
+    };
+
+    const botRecords = {
+      'bot-a': {
+        botId: 'bot-a', deviceId: 'dev-1', name: 'Bot A', cwd: process.cwd(),
+        primaryConversationId: 'conv-a', archivedAt: null,
+        createdAt: new Date(Date.now() - 86_400_000).toISOString(),
+        lastActivityAt: new Date().toISOString(),
+      },
+      'bot-b': {
+        botId: 'bot-b', deviceId: 'dev-1', name: 'Bot B', cwd: process.cwd(),
+        primaryConversationId: 'conv-b', archivedAt: null,
+        createdAt: new Date(Date.now() - 86_400_000).toISOString(),
+        lastActivityAt: new Date().toISOString(),
+      },
+    };
+
+    const centerCalls = [];
+    let conversationReads = 0;
+    const createHostDriver = () => createBotLearning({
+      host: {
+        deviceId: 'dev-1',
+        getBot: (id) => botRecords[id] ?? null,
+        listBots: () => Object.values(botRecords),
+        getBotSoul: (id) => ({ text: `Soul for ${id}` }),
+      },
+      getHarness: () => ({
+        snapshot: async (docDef) => {
+          const kind = docDef.definition.kind;
+          return durableDocs.has(kind) ? structuredClone(durableDocs.get(kind)) : undefined;
+        },
+        commit: async (fn) => fn({
+          doc: async (docDef) => {
+            const { kind, initial } = docDef.definition;
+            if (!durableDocs.has(kind)) durableDocs.set(kind, initial());
+            return durableDocs.get(kind);
+          },
+          entry: (entryId) => Object.values(entriesByBot).flat().find((e) => e.id === entryId) ?? null,
+        }),
+        submission: async (subId) => {
+          for (const map of Object.values(submissionsByBot)) {
+            if (map.has(subId)) return { status: async () => map.get(subId) };
+          }
+          return null;
+        },
+      }),
+      models: { getModel: () => ({ id: 'gpt-test' }) },
+      getBotModels: () => Object.fromEntries(Object.keys(botRecords).map((id) => [id, { modelRef: 'openai/gpt-test' }])),
+      getCenterClient: () => ({
+        botLearning: async (deviceId, botId, payload) => {
+          centerCalls.push({ botId, payload: structuredClone(payload) });
+          const res = await learning.execute({ deviceId, botId }, payload);
+          if (payload.action === 'configure' && delayConfigureResponse) {
+            const gate = delayConfigureResponse;
+            delayConfigureResponse = null;
+            onConfigureReachedCenter?.();
+            onConfigureReachedCenter = null;
+            await gate;
+          }
+          return res;
+        },
+      }),
+      plugins: {
+        actionByName: async () => {
+          throw Object.assign(new Error('disabled'), { code: 'EXTENSION_DISABLED' });
+        },
+      },
+      schedules: { learningSkillCall: async () => [] },
+      getUsableModelRefs: () => new Set(['openai/gpt-test']),
+      registry: { install: () => {}, uninstall: () => {} },
+      context: {},
+      openPrimaryConversation: async (bot) => {
+        conversationReads += 1;
+        const list = entriesByBot[bot.botId] ?? [];
+        if (list.length === 0) return null;
+        return {
+          id: convIdByBot[bot.botId],
+          entries: async (_query, limit) => {
+            const desc = [...list].reverse();
+            return { items: typeof limit === 'number' ? desc.slice(0, limit) : desc, next: null };
+          },
+        };
+      },
+      dropEnvFor: () => {},
+      isBotIdle: async () => true,
+      idleSettleMs: 15,
+      dataPrivacy: {
+        filterConversationEntriesForLearning: async (_id, list) => {
+          if (taintedAfterEntryId === null) {
+            return { cleanEntries: list, isolatedCount: 0, tainted: false, taintStartEntryId: null };
+          }
+          const cleanEntries = list.filter((e) => e.id < taintedAfterEntryId);
+          return {
+            cleanEntries,
+            isolatedCount: list.length - cleanEntries.length,
+            tainted: cleanEntries.length < list.length,
+            taintStartEntryId: taintedAfterEntryId,
+          };
+        },
+        isConversationTainted: async () => false,
+      },
+    });
+
+    const host1 = createHostDriver();
+    let host2 = null;
+    let host3 = null;
+    try {
+      // 1. Default OFF: disabled-period Turn 1 causes ZERO Center calls and ZERO primary conversation reads.
+      const turn1 = appendTurn('bot-a', 'Disabled secret turn 1', 'Reply 1');
+      host1.noteCompletedSubmission('bot-a', { status: 'done', submissionId: turn1.subId });
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(centerCalls.length, 0);
+      assert.equal(conversationReads, 0);
+
+      // Manual review and manual curate still work while OFF; manual curate never reads primary conversation.
+      const manualCurate = await host1.manageBotLearning('bot-a', { action: 'curate' });
+      assert.ok(manualCurate.jobId);
+      await host1.waitForJobs();
+      assert.equal(conversationReads, 0, 'manual curate must not read primary conversation');
+      assert.deepEqual(startedSnapshots.at(-1)?.snapshot.messages, []);
+
+      const manualReview = await host1.manageBotLearning('bot-a', { action: 'review' });
+      assert.ok(manualReview.jobId);
+      await host1.waitForJobs();
+      assert.match(JSON.stringify(startedSnapshots.at(-1)?.snapshot.messages), /Disabled secret turn 1/);
+
+      // 2. First enable globally (epoch 1) -> anchors bot-a at turn1.answerId and new empty bot-new at 0.
+      const p1 = learning.putPolicy({ expectedRevision: 0, enabled: true });
+      await host1.applyLearningSnapshot({ protocol: 1, revision: 1, learningPolicy: learning.getDeviceLearningPolicy('dev-1') });
+      assert.deepEqual(durableDocs.get(boundaryKind)?.byBot?.['bot-a'], {
+        epoch: p1.enabledEpoch, sessionId: 'conv-a', cutoffEntryId: turn1.answerId,
+      });
+
+      // Newly created Bot while global is ON syncs snapshot before first input -> very first message IS learned.
+      botRecords['bot-new'] = {
+        botId: 'bot-new', deviceId: 'dev-1', name: 'Bot New', cwd: process.cwd(),
+        primaryConversationId: 'conv-new', archivedAt: null,
+        createdAt: new Date().toISOString(), lastActivityAt: new Date().toISOString(),
+      };
+      entriesByBot['bot-new'] = [];
+      convIdByBot['bot-new'] = 30;
+      submissionsByBot['bot-new'] = new Map();
+      store.replaceDeviceBots('dev-1', [
+        { deviceId: 'dev-1', botId: 'bot-a', name: 'Bot A', isPrimary: true },
+        { deviceId: 'dev-1', botId: 'bot-b', name: 'Bot B', isPrimary: false },
+        { deviceId: 'dev-1', botId: 'bot-new', name: 'Bot New', isPrimary: false },
+      ]);
+      const stNew = await learning.execute({ deviceId: 'dev-1', botId: 'bot-new' }, { action: 'status' });
+      await learning.execute({ deviceId: 'dev-1', botId: 'bot-new' }, {
+        action: 'configure', expectedRevision: stNew.settings.revision, config: { review: { memoryEvery: 1, skillEvery: 1 } },
+      });
+      await host1.applyLearningSnapshot({ protocol: 1, revision: 2, learningPolicy: learning.getDeviceLearningPolicy('dev-1') });
+      assert.deepEqual(durableDocs.get(boundaryKind)?.byBot?.['bot-new'], {
+        epoch: p1.enabledEpoch, sessionId: 'conv-new', cutoffEntryId: 0,
+      });
+      const firstNewTurn = appendTurn('bot-new', 'Very first message of new Bot', 'Welcome reply');
+      host1.noteCompletedSubmission('bot-new', { status: 'done', submissionId: firstNewTurn.subId });
+      await waitFor(() => centerCalls.some((c) => c.botId === 'bot-new' && c.payload.action === 'start' && c.payload.automatic === true));
+      await host1.drainAdmissions();
+      await host1.waitForJobs();
+      const newBotStart = centerCalls.find((c) => c.botId === 'bot-new' && c.payload.action === 'start' && c.payload.automatic === true).payload;
+      assert.equal(newBotStart.policyEpoch, p1.enabledEpoch);
+      assert.deepEqual(newBotStart.snapshot.span, { afterEntryId: 0, throughEntryId: firstNewTurn.answerId, truncated: 0 });
+      assert.match(JSON.stringify(newBotStart.snapshot.messages), /Very first message of new Bot/);
+
+      // Turn 2 on bot-a after enable: automatic review sends ONLY Turn 2, excluding Disabled secret turn 1!
+      const turn2 = appendTurn('bot-a', 'Post-enable turn 2', 'Reply 2');
+      host1.noteCompletedSubmission('bot-a', { status: 'done', submissionId: turn2.subId });
+      await waitFor(() => centerCalls.some((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true));
+      await host1.drainAdmissions();
+      await host1.waitForJobs();
+
+      const autoStart1 = centerCalls.find((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).payload;
+      assert.equal(autoStart1.policyEpoch, p1.enabledEpoch);
+      assert.deepEqual(autoStart1.snapshot.span, { afterEntryId: turn1.answerId, throughEntryId: turn2.answerId, truncated: 0 });
+      assert.equal(autoStart1.turns, 1);
+      assert.equal(autoStart1.iterations, 1);
+      const start1Text = JSON.stringify(autoStart1.snapshot.messages);
+      assert.ok(start1Text.includes('Post-enable turn 2'));
+      assert.ok(!start1Text.includes('Disabled secret turn 1'), 'disabled-period messages must never enter automatic review');
+
+      // 3. Host restart while STILL enabled at the same epoch keeps persisted cutoffEntryId and learns unreviewed post-enable Turn 3.
+      const turn3 = appendTurn('bot-a', 'Post-enable turn 3 before restart', 'Reply 3');
+      await host1.close();
+
+      host2 = createHostDriver();
+      await host2.applyLearningSnapshot({ protocol: 1, revision: 3, learningPolicy: learning.getDeviceLearningPolicy('dev-1') });
+      assert.equal(durableDocs.get(boundaryKind)?.byBot?.['bot-a']?.cutoffEntryId, turn1.answerId, 'restart at same epoch must preserve persisted cutoff');
+
+      const autoStartsBeforeTurn3 = centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).length;
+      host2.noteCompletedSubmission('bot-a', { status: 'done', submissionId: turn3.subId });
+      await waitFor(() => centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).length > autoStartsBeforeTurn3);
+      await host2.drainAdmissions();
+      await host2.waitForJobs();
+
+      const autoStart2 = centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).at(-1).payload;
+      assert.equal(autoStart2.policyEpoch, p1.enabledEpoch);
+      assert.deepEqual(autoStart2.snapshot.span, { afterEntryId: turn2.answerId, throughEntryId: turn3.answerId, truncated: 0 });
+      const start2Text = JSON.stringify(autoStart2.snapshot.messages);
+      assert.ok(start2Text.includes('Post-enable turn 3 before restart'));
+      assert.ok(!start2Text.includes('Disabled secret turn 1'), 'restart must keep disabled-period messages isolated');
+
+      // 4. Cross-Bot isolation: explicit override on bot-b keeps running while global disable aborts inheriting bot-a's active auto job.
+      const stB = await learning.execute({ deviceId: 'dev-1', botId: 'bot-b' }, { action: 'status' });
+      await host2.manageBotLearning('bot-b', {
+        action: 'configure', expectedRevision: stB.settings.revision, config: { review: { enabled: true } },
+      });
+      await host2.applyLearningSnapshot({ protocol: 1, revision: 4, learningPolicy: learning.getDeviceLearningPolicy('dev-1') });
+
+      holdSessionIds.add('conv-a');
+      holdSessionIds.add('conv-b');
+      const turn4 = appendTurn('bot-a', 'Turn 4 triggers running job', 'Reply 4');
+      const turnB1 = appendTurn('bot-b', 'Bot B explicit job', 'Reply B1');
+      host2.noteCompletedSubmission('bot-a', { status: 'done', submissionId: turn4.subId });
+      host2.noteCompletedSubmission('bot-b', { status: 'done', submissionId: turnB1.subId });
+      await waitFor(() => host2.isActive('bot-a') && host2.isActive('bot-b'));
+
+      // Disable globally -> bot-a active automatic job cancelled; explicitly enabled bot-b keeps running undisturbed!
+      const pOff = learning.putPolicy({ expectedRevision: p1.revision, enabled: false });
+      await host2.applyLearningSnapshot({ protocol: 1, revision: 5, learningPolicy: learning.getDeviceLearningPolicy('dev-1') });
+      await waitFor(() => !host2.isActive('bot-a'));
+      assert.equal(host2.isActive('bot-b'), true, 'global disable must not cancel explicitly enabled Bot B job');
+      // Disabling bot-b via Host configure stops its active automatic job immediately even before SSE snapshot arrives.
+      const stBActive = await learning.execute({ deviceId: 'dev-1', botId: 'bot-b' }, { action: 'status' });
+      await host2.manageBotLearning('bot-b', {
+        action: 'configure', expectedRevision: stBActive.settings.revision, config: { review: { enabled: false } },
+      });
+      await waitFor(() => !host2.isActive('bot-b'));
+      await host2.waitForJobs();
+
+      // 5. While OFF: disabled-period Turn 5 & Turn 6 occur; offline fast-toggle ON(epoch A) -> OFF -> ON(epoch B) skips intermediate snapshots!
+      const turn5 = appendTurn('bot-a', 'Disabled period secret 5', 'Reply 5');
+      const turn6 = appendTurn('bot-a', 'Disabled period secret 6', 'Reply 6');
+      host2.notifyOffline();
+      const pFast1 = learning.putPolicy({ expectedRevision: pOff.revision, enabled: true });
+      const pFastOff = learning.putPolicy({ expectedRevision: pFast1.revision, enabled: false });
+      const pFast2 = learning.putPolicy({ expectedRevision: pFastOff.revision, enabled: true });
+      assert.ok(pFast2.enabledEpoch > pFast1.enabledEpoch);
+
+      await host2.applyLearningSnapshot({ protocol: 1, revision: 6, learningPolicy: learning.getDeviceLearningPolicy('dev-1') });
+      host2.resume();
+      assert.deepEqual(durableDocs.get(boundaryKind)?.byBot?.['bot-a'], {
+        epoch: pFast2.enabledEpoch, sessionId: 'conv-a', cutoffEntryId: turn6.answerId,
+      });
+
+      // Turn 7 after fast-toggle re-enable: ONLY Turn 7 enters automatic review — ZERO disabled-period history!
+      const turn7 = appendTurn('bot-a', 'Fresh post-reenable turn 7', 'Reply 7');
+      const autoStartsBeforeTurn7 = centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).length;
+      host2.noteCompletedSubmission('bot-a', { status: 'done', submissionId: turn7.subId });
+      await waitFor(() => centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).length > autoStartsBeforeTurn7);
+      await host2.drainAdmissions();
+      await host2.waitForJobs();
+
+      const autoStart3 = centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).at(-1).payload;
+      assert.equal(autoStart3.policyEpoch, pFast2.enabledEpoch);
+      assert.deepEqual(autoStart3.snapshot.span, { afterEntryId: turn6.answerId, throughEntryId: turn7.answerId, truncated: 0 });
+      assert.equal(autoStart3.turns, 1);
+      assert.equal(autoStart3.iterations, 1);
+      const start3Text = JSON.stringify(autoStart3.snapshot.messages);
+      assert.ok(start3Text.includes('Fresh post-reenable turn 7'));
+      for (const forbidden of ['Disabled secret turn 1', 'Post-enable turn 2', 'Disabled period secret 5', 'Disabled period secret 6']) {
+        assert.ok(!start3Text.includes(forbidden), `must not leak pre-reenable message: ${forbidden}`);
+      }
+      assert.deepEqual((await learning.execute({ deviceId: 'dev-1', botId: 'bot-a' }, { action: 'status' })).counters.reviewCursor, {
+        sessionId: 'conv-a', throughEntryId: turn7.answerId, epoch: pFast2.enabledEpoch,
+      });
+
+      // 6. History edit / fork: forked conversation copies disabled-period entries (<= cutoffEntryId) and appends new monotonic entries (> cutoffEntryId).
+      convIdByBot['bot-a'] = 11;
+      entriesByBot['bot-a'] = entriesByBot['bot-a'].filter((e) => e.id <= turn6.answerId);
+      const turn8Edited = appendTurn('bot-a', 'Post-fork edited turn 8', 'Edited reply 8');
+      const autoStartsBeforeFork = centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).length;
+      host2.noteCompletedSubmission('bot-a', { status: 'done', submissionId: turn8Edited.subId });
+      await waitFor(() => centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).length > autoStartsBeforeFork);
+      await host2.drainAdmissions();
+      await host2.waitForJobs();
+
+      const autoStartFork = centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).at(-1).payload;
+      assert.equal(autoStartFork.policyEpoch, pFast2.enabledEpoch);
+      assert.deepEqual(autoStartFork.snapshot.span, { afterEntryId: turn7.answerId, throughEntryId: turn8Edited.answerId, truncated: 0 });
+      const forkText = JSON.stringify(autoStartFork.snapshot.messages);
+      assert.ok(forkText.includes('Post-fork edited turn 8'));
+      for (const forbidden of ['Disabled secret turn 1', 'Disabled period secret 5', 'Disabled period secret 6']) {
+        assert.ok(!forkText.includes(forbidden), `forked conversation must keep disabled-period message isolated: ${forbidden}`);
+      }
+
+      // 7. Google Workspace privacy isolation remains enforced on post-enable turns.
+      const turn9Tainted = appendTurn('bot-a', 'Confidential Google Workspace email', 'Budget summary');
+      taintedAfterEntryId = turn9Tainted.userId;
+      const autoStartsBeforeTainted = centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).length;
+      host2.noteCompletedSubmission('bot-a', { status: 'done', submissionId: turn9Tainted.subId });
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(
+        centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).length,
+        autoStartsBeforeTainted,
+        'Google Workspace tainted post-enable turn must remain isolated from automatic review',
+      );
+      taintedAfterEntryId = null;
+
+      // 8. Out-of-order delayed configure response must NOT overwrite a newer applyLearningSnapshot disable or regress boundary epoch.
+      let releaseDelayedConfigure;
+      let configureArrived;
+      const configureReached = new Promise((resolve) => { configureArrived = resolve; });
+      onConfigureReachedCenter = configureArrived;
+      delayConfigureResponse = new Promise((resolve) => { releaseDelayedConfigure = resolve; });
+      const stABeforeRace = await learning.execute({ deviceId: 'dev-1', botId: 'bot-a' }, { action: 'status' });
+      const inflightConfigure = host2.manageBotLearning('bot-a', {
+        action: 'configure', expectedRevision: stABeforeRace.settings.revision, config: { review: { enabled: true } },
+      });
+      await configureReached;
+      // While the configure response is delayed, a newer global+bot disable snapshot arrives and wins.
+      const stAAfterEnable = await learning.execute({ deviceId: 'dev-1', botId: 'bot-a' }, { action: 'status' });
+      await learning.execute({ deviceId: 'dev-1', botId: 'bot-a' }, {
+        action: 'configure', expectedRevision: stAAfterEnable.settings.revision, config: { review: { enabled: false } },
+      });
+      await host2.applyLearningSnapshot({ protocol: 1, revision: 7, learningPolicy: learning.getDeviceLearningPolicy('dev-1') });
+      releaseDelayedConfigure();
+      await inflightConfigure;
+
+      const callsAfterRaceDisable = centerCalls.length;
+      const turn10 = appendTurn('bot-a', 'Turn 10 while disabled after configure race', 'Reply 10');
+      host2.noteCompletedSubmission('bot-a', { status: 'done', submissionId: turn10.subId });
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(centerCalls.length, callsAfterRaceDisable, 'stale delayed configure must not re-enable automatic learning over newer snapshot');
+
+      // 9. Missing/corrupted persisted boundary in flushIdleReview fails CLOSED (re-anchors at head instead of defaulting to 0).
+      await host2.close();
+      const stAReenable = await learning.execute({ deviceId: 'dev-1', botId: 'bot-a' }, { action: 'status' });
+      const reenabled = await learning.execute({ deviceId: 'dev-1', botId: 'bot-a' }, {
+        action: 'configure', expectedRevision: stAReenable.settings.revision, config: { review: { enabled: true } },
+      });
+      // Wipe durable boundary after snapshot to simulate corrupted/missing durable boundary before flushIdleReview.
+      host3 = createHostDriver();
+      await host3.applyLearningSnapshot({ protocol: 1, revision: 8, learningPolicy: learning.getDeviceLearningPolicy('dev-1') });
+      durableDocs.delete(boundaryKind);
+      // Also test direct boundary-missing check by simulating a sessionId mismatch on a fresh host.
+      botRecords['bot-a'] = { ...botRecords['bot-a'], primaryConversationId: 'conv-a-changed' };
+      const autoStartsBeforeFailClosed = centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).length;
+      host3.noteCompletedSubmission('bot-a', { status: 'done', submissionId: turn10.subId });
+      await new Promise((r) => setTimeout(r, 60));
+      await host3.drainAdmissions();
+      assert.equal(
+        centerCalls.filter((c) => c.botId === 'bot-a' && c.payload.action === 'start' && c.payload.automatic === true).length,
+        autoStartsBeforeFailClosed,
+        'missing or session-mismatched boundary must fail closed and re-anchor instead of uploading old entries from 0',
+      );
+      assert.deepEqual(durableDocs.get(boundaryKind)?.byBot?.['bot-a'], {
+        epoch: reenabled.policy.enabledEpoch, sessionId: 'conv-a-changed', cutoffEntryId: turn10.answerId,
+      });
+    } finally {
+      await host1.close();
+      await host2?.close();
+      await host3?.close();
+    }
+  }, { runLearningJob: runJob });
 });
 
 test('skill-review-protocol and remote-live-protocol preserve learned-skills actions and live learning state', () => {

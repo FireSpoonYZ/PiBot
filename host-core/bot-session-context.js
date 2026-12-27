@@ -5,6 +5,7 @@
 // scopeMessageAttribution 对未知/畸形 author 一律回退 bot，不采信发送方声称的 user。
 import { defineDoc } from '@earendil-works/pi-durable';
 import { isTrustedHostSourceType } from './google-workspace-privacy.js';
+import { isAllowedScheduleDelivery, trustedSenderScheduleDelivery } from './turn-delivery.js';
 
 export const SCOPE_MESSAGE_KIND = 'host.scope-message';
 export const WORK_TRIGGER_KIND = 'host.work-trigger';
@@ -17,7 +18,10 @@ const ATTRIBUTION_CHANNELS = new Set(['primary', 'dm', 'room']);
 const ATTRIBUTION_CATEGORIES = new Set(['public', 'notice', 'request', 'reply']);
 const ATTRIBUTION_DIRECTIONS = new Set(['incoming', 'outgoing']);
 export const GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE = 'google-workspace-assistant';
-const PRIVATE_HOST_SOURCE_TYPES = new Set(['schedule', 'task_dispatch']);
+export const SCHEDULE_SOURCE_TYPE = 'schedule';
+export const SCHEDULE_DELIVERY_ON_CHANGE = 'onChange';
+export const SCHEDULE_DELIVERY_SILENT = 'silent';
+const PRIVATE_HOST_SOURCE_TYPES = new Set([SCHEDULE_SOURCE_TYPE, 'task_dispatch']);
 
 /** Host 侧合法的受信事件来源白名单（含 Google Workspace 规则/主动助手与内部 schedule/task_dispatch）。 */
 export function isAllowedHostSourceType(value) {
@@ -26,6 +30,21 @@ export function isAllowedHostSourceType(value) {
     value === GOOGLE_WORKSPACE_ASSISTANT_SOURCE_TYPE ||
     PRIVATE_HOST_SOURCE_TYPES.has(value)
   );
+}
+
+
+/**
+ * 合并单次 SDK run 内多个输入的定时可见性：任一输入非可抑制定时（人类/普通定时/其他来源）
+ * 即返回 null（不抑制混合轮）；全为 silent 返回 silent；含 onChange 返回 onChange。
+ */
+export function combineScheduleDeliveries(deliveries) {
+  if (!Array.isArray(deliveries) || deliveries.length === 0) return null;
+  let combined = SCHEDULE_DELIVERY_SILENT;
+  for (const delivery of deliveries) {
+    if (!isAllowedScheduleDelivery(delivery)) return null;
+    if (delivery === SCHEDULE_DELIVERY_ON_CHANGE) combined = SCHEDULE_DELIVERY_ON_CHANGE;
+  }
+  return combined;
 }
 
 export const BOT_SESSION_CHECKPOINT_INTERVAL = 128;
@@ -86,6 +105,8 @@ export function senderAttribution(author, deviceId) {
   if (device) sender.deviceId = device;
   if (kind === 'host' && cleanString(author?.name)) sender.name = author.name.slice(0, 200);
   if (kind === 'host' && isAllowedHostSourceType(author?.sourceType)) sender.sourceType = author.sourceType;
+  const delivery = trustedSenderScheduleDelivery(author);
+  if (delivery !== null) sender.scheduleDelivery = delivery;
   return sender;
 }
 

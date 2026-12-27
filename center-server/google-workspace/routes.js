@@ -11,6 +11,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DEFAULT_GOOGLE_ASSISTANT_SOUL } from '../../center-contract/google-workspace.js';
 import { applyBotModelOverridePatch } from '../../center-contract/model-selection.js';
+import { BOT_THINKING_LEVELS } from '../../center-contract/operations/bots.js';
 import {
   GOOGLE_ACTION_BODY_LIMIT,
   GOOGLE_CALLBACK_PATH,
@@ -316,15 +317,7 @@ const ASSISTANT_CREATE_BOT_FIELDS = new Set([
   'thinkingLevel',
   'cwd',
 ]);
-const ASSISTANT_THINKING_LEVELS = new Set([
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+const ASSISTANT_THINKING_LEVELS = new Set(BOT_THINKING_LEVELS);
 const ASSISTANT_MODEL_REF_RE = /^[^/\s]+\/.+$/u;
 
 function isAbsoluteBotPath(value) {

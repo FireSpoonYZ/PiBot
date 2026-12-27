@@ -1,14 +1,16 @@
 import { createRef, Fragment, PureComponent, useCallback, useId, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronRight, ChevronUp, TriangleAlert } from 'lucide-react';
 import { REVEAL_MATCH_EVENT } from './chat-enhancements/findHighlight';
 import {
   formatTurnDuration,
   groupProcessTimelineSteps,
   partitionAssistantTurnBlocks,
   pendingToolPrompts,
+  resolveTurnNoticeText,
   type ChatToolCallItem,
   type ChatTurn,
   type ChatTurnBlock,
+  type TurnNotice,
 } from './chatTurnModel';
 import {
   collectRunningTools,
@@ -432,6 +434,35 @@ class FinalAnswer extends PureComponent<FinalAnswerProps, object, AnswerSelectio
   }
 }
 
+export function TurnNoticesList({
+  notices,
+  isLive = false,
+  t,
+}: {
+  notices: readonly TurnNotice[] | undefined;
+  isLive?: boolean;
+  t: (zh: string, en: string) => string;
+}) {
+  if (!notices || notices.length === 0) return null;
+  return (
+    <div className="turn-notices" aria-label={t('本轮状态提示', 'Turn notices')}>
+      {notices.map((notice) => (
+        <div
+          key={notice.code}
+          className="turn-notice-item"
+          data-turn-notice-code={notice.code}
+          data-turn-notice-impact={notice.impact}
+          role={isLive ? 'status' : 'note'}
+          aria-live={isLive ? 'polite' : undefined}
+        >
+          <TriangleAlert size={15} className="turn-notice-icon" aria-hidden="true" />
+          <span className="turn-notice-text">{resolveTurnNoticeText(notice, t)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export interface AssistantTurnBodyProps {
   turn: ChatTurn;
   isLive: boolean;
@@ -595,6 +626,7 @@ export function AssistantTurnBody({
             />
           );
         })}
+        <TurnNoticesList notices={turn.notices} isLive={isLive} t={t} />
       </>
     );
   }
@@ -608,6 +640,7 @@ export function AssistantTurnBody({
           <Markdown text={turn.text} onOpenLink={onOpenLink} foldLongCode />
         </div>
       ) : turn.text ? <Markdown text={turn.text} onOpenLink={onOpenLink} foldLongCode /> : null}
+      <TurnNoticesList notices={turn.notices} isLive={isLive} t={t} />
     </>
   );
 }

@@ -89,11 +89,19 @@
   overflow-wrap: anywhere;
 }
 
-.pet-voice-settings input:focus-visible,
+.pet-voice-settings input[type="checkbox"]:focus-visible,
+.pet-voice-settings input[type="radio"]:focus-visible,
+.pet-voice-settings input[type="range"]:focus-visible,
 .pet-voice-settings select:focus-visible,
 .pet-voice-settings summary:focus-visible {
-  outline: 2px solid var(--signal-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: 1px;
+}
+.pet-voice-settings input:not([type="checkbox"], [type="radio"], [type="range"]):focus,
+.pet-voice-settings input:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible {
+  outline: none;
+  border-color: var(--signal-primary);
+  box-shadow: var(--focus-field-ring);
 }
 
 .pet-voice-settings .pet-voice-checkbox {

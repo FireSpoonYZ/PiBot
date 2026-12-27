@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import { ResetEntry } from '@earendil-works/pi-durable';
 import { getPrimaryConversation } from './runtime-docs.js';
 import { BotSessionState, augmentSessionTurnByTask, questionnaireWaitKey } from './bot-session-context.js';
-import { GenerationFailureState } from './generation-failure.js';
+import { GenerationFailureState, TurnNoticeState } from './generation-failure.js';
 import { normalizeBotBoardParams } from './bot-board-protocol.js';
 import { readBotBoardDetails, projectBotBoardItem } from './runtime-bot-board.js';
 import { historyLineage } from './runtime-history.js';
@@ -677,6 +677,13 @@ export function createRuntimeLive({ host, getHarness, resolveWorkContext, getWai
           // 空闲/手动压缩读取各压缩任务的持久 startedAt。同一装载循环内完成，
           // 读取失败回落 null——投影以安全通用文案/无起点降级，绝不抛错断流。
           let extras = effectiveResetId > 0 ? { resetEntryId: effectiveResetId } : null;
+          if (!board && state.nativeId !== null) {
+            try {
+              const turnNoticesDoc = await getHarness().snapshot(TurnNoticeState, state.nativeId, CTX);
+              if (state.endReason !== null) return;
+              if (turnNoticesDoc != null) (extras ??= {}).turnNoticesDoc = turnNoticesDoc;
+            } catch { /* 非阻断告警读取失败不中断 live 帧 */ }
+          }
           const live = view?.docs?.['pi.live'];
           if (live != null && state.nativeId !== null) {
             extras ??= {};

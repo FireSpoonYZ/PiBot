@@ -141,6 +141,11 @@ final class BotHostNativeTools {
     }
 
     private String validate(JSONObject frame) {
+        if ("phone_apps".equals(frame.optString("tool"))) {
+            if (!PhoneApps.validFrame(frame)) return "手机应用调用上下文无效";
+            return deviceId != null && deviceId.equals(frame.optJSONObject("context").opt("deviceId"))
+                    ? null : "调用设备与当前代不符";
+        }
         if (!TOOLS.contains(frame.optString("tool"))) return "未知原生工具";
         Object arguments = frame.opt("arguments");
         if (arguments != null && !(arguments instanceof JSONObject)) return "参数必须是对象";
@@ -306,6 +311,8 @@ final class BotHostNativeTools {
         if (arguments == null) arguments = new JSONObject();
         JSONObject context = frame.getJSONObject("context");
         return switch (tool) {
+            case "phone_apps" -> BotHostManager.get(appContext).phoneApps.execute(arguments,
+                    () -> !closed.get() && !cancelled.get() && boundProcess.isAlive());
             case "android_apps" -> apps(arguments);
             case "android_shower" -> shower(context, arguments, cancelled::get);
             case "shower_surface" -> ShowerSurfaceBridge.execute(showerTools, context, arguments,

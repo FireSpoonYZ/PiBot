@@ -7,6 +7,12 @@ by Anthony Fu, based on the [QR Code generator by Project Nayuki](https://github
 Its [MIT license and copyright notices](assets/licenses/uqr-0.1.3-MIT.txt) ship as
 `licenses/uqr-0.1.3-MIT.txt` in the Android, desktop and standalone Center web assets.
 
+## Croner (schedule expressions)
+
+The Host and shared schedule editor use [Croner 11.2.0](https://github.com/Hexagon/croner),
+Copyright (c) 2015–2026 Hexagon. The [MIT license](assets/licenses/croner-11.2.0-MIT.txt)
+ships in the Android, desktop and standalone Center web assets.
+
 ## Bitwarden Password Manager CLI
 
 The center image bundles the unmodified official npm OSS build of
@@ -51,14 +57,48 @@ The required corresponding source is kept in this repository rather than represe
 | `showerclient/.../ShowerController.kt`, `ShowerBinderRegistry.kt` | `app/src/main/java/com/example/launcherprobe/ShowerController.java`, `ShowerManager.java` | Java host integration using the existing Shizuku permission channel and one controller-owned virtual display. Adds authenticated Binder handoff, strict coordinates, real error propagation and explicit release. |
 | `showerclient/.../ShowerServerManager.kt` | `OwnPermissionService.java`, `ShowerManager.java` | Replaces `/sdcard/Download/Operit`, broad `pkill`, Kotlin coroutines and a separate permission framework. The existing UID-checked UserService copies the generated asset directly to an app-owned `/data/local/tmp/e-launcher-shower-<uid>` directory, tracks and stops only its validated PID, and waits asynchronously for Binder handoff. |
 | `showerclient/.../IShowerService.java`, `ShowerBinderContainer.java` | `app/src/main/aidl/com/ai/assistance/shower/IShowerService.aidl`, `app/src/main/java/com/ai/assistance/shower/ShowerBinderContainer.java` | Equivalent Binder contract converted to AIDL and narrowed to used functions. Screenshots use `ParcelFileDescriptor` instead of Binder byte arrays. The parcelable container and broadcast action/key stay protocol-compatible. |
-| `tools/shower/app/src/main/java/com/ai/assistance/shower/` | `shower-server/src/main/` | Binder-only server with no Compose/video UI dependencies. Keeps Operit's virtual-display, capture, hidden-API workaround and display-scoped input implementation; enforces the host UID, forbids display 0, owns only one display, scales captures before PNG encoding, returns screenshot pipes, reports launch/input failures, sends swipe events at their actual timestamps, checks per-call Binder cancellation between gesture events, and exits only when no display is active. |
+| `tools/shower/app/src/main/java/com/ai/assistance/shower/` | `shower-server/src/main/` | Binder-only server with no Compose/video UI dependencies. Keeps Operit's virtual-display, capture, hidden-API workaround and display-scoped input implementation; enforces the host UID, forbids display 0, scopes each display to its owner, delivers bounded H.264 packets and a display-specific app picker capability, scales captures before PNG encoding, returns screenshot pipes, reports launch/input failures, sends swipe events at their actual timestamps, checks per-call Binder cancellation between gesture events, and exits only when no display is active. |
 | `showerclient/src/main/assets/shower-server.jar` | `shower-server/build.gradle`, `app/build.gradle` | The 1.08 MiB upstream prebuilt artifact is not copied. Gradle reproducibly builds the modified, source-present server APK and packages it under the expected `shower-server.jar` asset name. |
 
-The application uses the source-present Binder-only Shower server and a native `TextureView` overlay; no upstream video UI or scrcpy code is bundled.
+The application uses the source-present Binder-only Shower server and a native `TextureView` overlay; no Operit video UI or scrcpy code is bundled.
 
 Network requests use [OkHttp 3.14.9](https://github.com/square/okhttp/tree/parent-3.14.9), Copyright 2019 Square, Inc., under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
 The selected upstream source files contain no individual copyright headers. Attribution for retained derived sources is kept here and at their Java file headers; historical removed-source mappings are documented above; the Free Software Foundation copyright in the license text refers to that document, not authorship of Ogesture's code. No upstream license notice has been removed.
+
+## RustDesk 1.5.5 — Shower video and input
+
+Copyright © 2026 Purslane Tech Pte. Ltd. and the RustDesk contributors.
+[Upstream source](https://github.com/rustdesk/rustdesk/tree/c8fcee54fa301850cbe22190e0c2dc38ba4f67bf),
+revision `c8fcee54fa301850cbe22190e0c2dc38ba4f67bf`. Licensed under the GNU
+Affero General Public License, version 3 ([full text](LICENSE)). PiBot changes
+dated 2026-12-20 are distributed under the same license, without warranty.
+
+- `host-core/third-party/rustdesk/message.proto` is the complete, unchanged
+  `libs/base/protos/message.proto`. PiBot adds its own display, gesture and JPEG
+  metadata at runtime in `host-core/shower-rustdesk.js`, not in the upstream file.
+- `host-core/third-party/rustdesk/video_qos.rs` derives from `src/server/video_qos.rs`.
+  PiBot supplies imports and a monotonic clock, enables ABR, selects the Linux
+  first-reply behavior at runtime, and omits the RustDesk UI setting and trace
+  hooks. The seven files under `video_qos/tests/` are unchanged upstream tests.
+- `codec.rs` extracts quality presets, `Quality` and `base_bitrate` from
+  `libs/scrap/src/common/codec.rs` and the Android/H.264 branches of
+  `HwRamEncoder::calc_bitrate` from `libs/scrap/src/common/hwcodec.rs`. The
+  adapter uses actual encoded dimensions and the Host platform rather than
+  RustDesk's capture scaling or compile-time platform. PiBot's `lib.rs` and
+  `host-core/build-shower-qos.js` build this code as `rustdesk-qos.wasm`.
+- Adaptations, not verbatim copies: `src/server/{connection,video_service}.rs`
+  (delay probes, encoder sharing and pacing), `src/common.rs` and `src/client.rs`
+  (mouse masks, input and decode-rate sampling), `src/client/io_loop.rs`
+  (queue recovery and FPS feedback), and
+  `flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/{InputService,MainService}.kt`
+  (mouse gestures and ImageReader fallback). PiBot retains its own authenticated
+  transport, virtual-display capture, display-specific input and user interfaces.
+
+The corresponding source and build scripts are included in this repository.
+`protobufjs` is used to parse the schema; its license is included in the
+generated npm dependency notices. RustDesk's standalone application, public
+infrastructure and desktop-sharing service are not bundled.
 
 ## China mainland holiday arrangements
 
@@ -426,3 +466,49 @@ APKs do not bundle Linux binaries.
 - License: Apache License 2.0; the full upstream license text is retained at
   [`licenses/rtk-1.3.0-Apache-2.0.txt`](licenses/rtk-1.3.0-Apache-2.0.txt) and
   bundled inside `rtk.tgz` as `LICENSE-RTK-APACHE-2.0.txt`.
+
+## Mi Home (`miot-mcp`, `mijiaAPI`, and Python `mcp`)
+
+The Center's Mi Home connector invokes a separate local Python stdio MCP
+process whose pinned direct dependencies are listed in
+[`center-server/mijia/requirements.txt`](center-server/mijia/requirements.txt).
+PiBot does not vendor or embed the source code of these Python packages:
+
+- **Public distributions** (official GitHub Releases `pibot-center` `.deb`
+  packages and published GHCR `pibot-center` container images built with
+  `INSTALL_MIJIA=false`): do **not** bundle or redistribute `miot-mcp`,
+  `mijiaAPI`, or Python `mcp`. They include only PiBot's pinned requirement
+  list and `scripts/install-mijia.mjs` so each operator's deployment can fetch
+  prebuilt wheels directly from PyPI into an isolated virtualenv on first start
+  (opt out with `PIBOT_MIJIA_INSTALL=false`).
+- **Self-built local images** (`Dockerfile` default `INSTALL_MIJIA=true`):
+  pre-install the pinned wheels into `/opt/pibot-mijia` at build time for the
+  builder's own use. Anyone who redistributes a container image built with
+  `INSTALL_MIJIA=true` must satisfy all applicable upstream license obligations
+  (including GPL-3.0-or-later corresponding source requirements for `mijiaAPI`
+  and license notices for installed transitive wheels).
+
+Pinned direct packages:
+
+- **miot-mcp 2.1.0** (<https://github.com/javen-yan/miot-mcp>, commit
+  `4ba9dcc51bd6f0e09fd8849b06a3aa2deab71fd9`,
+  <https://pypi.org/project/miot-mcp/2.1.0/>): MIT License
+  (`Copyright (c) 2025 ealine`).
+- **mijiaAPI 5.0.0** (<https://github.com/Do1e/mijia-api>,
+  <https://pypi.org/project/mijiaAPI/5.0.0/>): Package metadata declares
+  `GPL-3.0-or-later` and ships the verbatim GPL-3.0 license text (retained in
+  this repository at [`licenses/GPL-3.0.txt`](licenses/GPL-3.0.txt)). GPL-3.0
+  itself does not prohibit commercial use; however, the upstream repository
+  README separately includes a study-only / non-commercial notice
+  ("仅供学习交流使用，不得用于商业用途"), creating an unresolved upstream
+  licensing ambiguity that operators should review before commercial use or
+  redistribution.
+- **mcp 1.30.0** (Model Context Protocol Python SDK,
+  <https://github.com/modelcontextprotocol/python-sdk>,
+  <https://pypi.org/project/mcp/1.30.0/>): MIT License
+  (`Copyright (c) 2024 Anthropic, PBC`).
+
+Transitive wheels installed from PyPI carry their upstream license files inside
+each package's `.dist-info` metadata directory (permissive licenses such as
+MIT, BSD, Apache-2.0, PSF-2.0, MIT-CMU, and MIT-0, plus `certifi` under
+MPL-2.0).

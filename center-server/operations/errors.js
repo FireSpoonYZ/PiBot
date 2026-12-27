@@ -76,6 +76,28 @@ const OPERATION_ERRORS = Object.freeze({
   FILE_QUOTA_EXCEEDED: Object.freeze({ status: 507, message: 'File storage quota exceeded' }),
   STORAGE_FULL: Object.freeze({ status: 507, message: 'Server storage is full' }),
 
+  // Shared phone apps: no platform exceptions, arguments or app content in errors.
+  PHONE_DEVICE_REQUIRED: Object.freeze({ status: 400, message: 'Select a deviceId from phone_apps_list' }),
+  PHONE_APPS_DISABLED: Object.freeze({ status: 403, message: 'Sharing for this operation is off on the phone' }),
+  PHONE_APP_UNSUPPORTED: Object.freeze({ status: 409, message: 'Phone or app does not support this operation' }),
+  PHONE_APP_REJECTED: Object.freeze({ status: 409, message: 'Phone app rejected this operation' }),
+  PHONE_WRITE_UNCONFIRMED: Object.freeze({ status: 409, message: 'Write outcome unknown. Check the original app; do not retry with a new requestId' }),
+  PHONE_APPS_UNAVAILABLE: Object.freeze({ status: 503, message: 'Check the phone Host, Shizuku and app availability' }),
+
+  PHONE_LOCATION_PERMISSION: Object.freeze({ status: 403, message: 'Grant location permission on the phone' }),
+  PHONE_LOCATION_OFF: Object.freeze({ status: 409, message: 'Location services are off on the phone' }),
+  PHONE_LOCATION_UNAVAILABLE: Object.freeze({ status: 503, message: 'No current phone location available' }),
+  PHONE_LOCATION_TIMEOUT: Object.freeze({ status: 504, message: 'Phone location request timed out' }),
+  PHONE_LOCATION_CANCELLED: Object.freeze({ status: 409, message: 'Phone location request cancelled' }),
+
+  // Cloud connectors: never forward provider errors or transaction details.
+  AMAP_UNAVAILABLE: Object.freeze({ status: 503, message: 'Check Amap service, key and quota; verify any booking in Amap' }),
+  AMAP_AUTH_REQUIRED: Object.freeze({ status: 403, message: 'Check your Web Service key and authorization in Amap' }),
+  MIJIA_UNAVAILABLE: Object.freeze({ status: 503, message: 'Mi Home service unavailable' }),
+  MIJIA_LOGIN_REQUIRED: Object.freeze({ status: 409, message: 'Reconnect Mi Home in Center settings' }),
+  MIJIA_CONTROL_UNCONFIRMED: Object.freeze({ status: 409, message: 'Check the device in Mi Home; do not retry automatically' }),
+  MIJIA_UNSUPPORTED: Object.freeze({ status: 409, message: 'Unsupported Mi Home device operation' }),
+
   // Availability & timeouts (503 / 504)
   DEVICE_OFFLINE: Object.freeze({ status: 503, message: 'Device offline' }),
   CENTER_OFFLINE: Object.freeze({ status: 503, message: 'Center offline' }),

@@ -9,7 +9,6 @@ import {
   BRIDGE_ALLOW_RULE,
   ensureIsolatedProfile,
   resolveProfile,
-  sessionBridgeServerName,
 } from '../../center-server/antigravity/profile.ts';
 import { AcpConnection, buildAcpChildEnv, SessionRouter } from '../../center-server/antigravity/vendor/acp/connection.ts';
 import { AcpDriver } from '../../center-server/antigravity/vendor/acp/driver.ts';
@@ -22,13 +21,13 @@ import {
 
 const MODEL_ID = 'gemini-4-neon';
 
-test('profile writes static pibot-center agent + PreInvocation tool-image hook, preserves settings + BRIDGE_ALLOW_RULE, and scopes deterministic bridge server names', () => {
+test('profile writes static pibot-center agent + PreInvocation tool-image hook, preserves settings and migrates the bridge allow rule', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-profile-'));
   try {
     const profile = resolveProfile({ dataRoot: root, geminiHome: path.join(root, 'gemini') });
     fs.mkdirSync(path.dirname(profile.settingsPath), { recursive: true });
     fs.writeFileSync(profile.settingsPath, JSON.stringify({
-      permissions: { allow: ['mcp(existing/*)'], deny: ['run_command'] },
+      permissions: { allow: ['mcp(existing/*)', 'mcp(pibot-bridge*)'], deny: ['run_command'] },
       existingSetting: true,
     }));
 
@@ -60,12 +59,9 @@ test('profile writes static pibot-center agent + PreInvocation tool-image hook, 
     const agentDirs = fs.readdirSync(path.join(profile.geminiHome, 'config', 'agents'));
     assert.deepEqual(agentDirs, [AGENT_NAME]);
 
-    // Deterministic per-session MCP bridge server names avoid collisions across concurrent sessions.
-    const srvA = sessionBridgeServerName('["dev-1","sess-1"]');
-    const srvB = sessionBridgeServerName('["dev-1","sess-2"]');
-    assert.match(srvA, /^pibot-bridge-[0-9a-f]{12}$/);
-    assert.equal(srvA, sessionBridgeServerName('["dev-1","sess-1"]'));
-    assert.notEqual(srvA, srvB);
+    assert.ok(defaultAgent.includes('`pibot-bridge`'));
+    assert.ok(!defaultAgent.includes('pibot-bridge*'));
+    assert.equal(BRIDGE_ALLOW_RULE, 'mcp(pibot-bridge/*)');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -585,7 +581,9 @@ for (const rl of [createInterface({ input: process.stdin })]) {
       const newFrames = frames.filter((f) => f.method === 'session/new');
       const promptFrames = frames.filter((f) => f.method === 'session/prompt');
       assert.equal(newFrames.length, 2);
-      assert.notEqual(newFrames[0].params.mcpServers[0].name, newFrames[1].params.mcpServers[0].name);
+      const bridges = newFrames.map((frame) => frame.params.mcpServers[0]);
+      assert.deepEqual(bridges.map((bridge) => bridge.name), ['pibot-bridge', 'pibot-bridge']);
+      assert.equal(new Set(bridges.map((bridge) => bridge.headers.find((h) => h.name === 'x-bridge-token').value)).size, 2);
 
       if (advertiseAppend) {
         const appends = newFrames.map((f) => f.params._meta?.antigravity?.systemPrompt?.append).sort();

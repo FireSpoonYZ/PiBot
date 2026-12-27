@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { registerAuth } from '../../center-server/auth.js';
 import { openCenterStore } from '../../center-server/data/index.js';
@@ -49,8 +49,19 @@ function artifactMultipartBody(bytes, filename) {
   return { body, contentType: `multipart/form-data; boundary=${boundary}` };
 }
 
-async function makePluginArchive(workDir, { packageId, pkgName, displayName, version }) {
-  const stage = path.join(workDir, `${pkgName}-${version}`);
+async function makePluginArchive(
+  workDir,
+  {
+    packageId,
+    pkgName,
+    displayName,
+    version,
+    configSchema = { type: 'object', properties: {}, additionalProperties: false },
+    actions,
+  },
+) {
+  const safeName = pkgName.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  const stage = path.join(workDir, `${safeName}-${version}`);
   fs.mkdirSync(stage, { recursive: true });
   fs.writeFileSync(
     path.join(stage, 'package.json'),
@@ -71,7 +82,8 @@ async function makePluginArchive(workDir, { packageId, pkgName, displayName, ver
         platforms: ['windows', 'linux', 'android'],
         configSchema: 'config.schema.json',
         stateVersion: 1,
-        contributions: ['tools'],
+        contributions: actions?.length ? ['tools', 'actions'] : ['tools'],
+        ...(actions ? { actions } : {}),
       },
       null,
       2,
@@ -79,7 +91,7 @@ async function makePluginArchive(workDir, { packageId, pkgName, displayName, ver
   );
   fs.writeFileSync(
     path.join(stage, 'config.schema.json'),
-    JSON.stringify({ type: 'object', properties: {}, additionalProperties: false }, null, 2),
+    JSON.stringify(configSchema, null, 2),
   );
   fs.writeFileSync(path.join(stage, 'entry.js'), `export default function () { return { version: '${version}' }; }\n`);
   fs.writeFileSync(
@@ -96,9 +108,50 @@ async function makePluginArchive(workDir, { packageId, pkgName, displayName, ver
       2,
     ),
   );
-  const archive = path.join(workDir, `${pkgName}-${version}.tgz`);
+  const archive = path.join(workDir, `${safeName}-${version}.tgz`);
   await tar.create({ cwd: stage, file: archive, gzip: true, portable: true }, fs.readdirSync(stage));
   return fs.readFileSync(archive);
+}
+
+async function createIsolatedBuiltinFixture(entries) {
+  const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-builtin-fixture-'));
+  const builtinDir = path.join(fixtureRoot, 'build', 'builtin-plugins');
+  const serverDir = path.join(fixtureRoot, 'center-server');
+  fs.mkdirSync(builtinDir, { recursive: true });
+  fs.mkdirSync(serverDir, { recursive: true });
+  fs.writeFileSync(path.join(fixtureRoot, 'package.json'), JSON.stringify({ type: 'module' }) + '\n');
+
+  const manifest = [];
+  for (const entry of entries) {
+    const { archiveBytes, ...item } = entry;
+    manifest.push(item);
+    if (archiveBytes) fs.writeFileSync(path.join(builtinDir, item.file), archiveBytes);
+  }
+  fs.writeFileSync(path.join(builtinDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+
+  const builtinCopy = path.join(serverDir, 'builtin-plugins.js');
+  fs.copyFileSync(path.join(ROOT, 'center-server', 'builtin-plugins.js'), builtinCopy);
+  const { initializeBuiltinPlugins } = await import(pathToFileURL(builtinCopy).href);
+  return {
+    initializeBuiltinPlugins,
+    cleanup() {
+      fs.rmSync(fixtureRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    },
+  };
+}
+
+function openOfflinePackages(dataRoot, store) {
+  return openPackageManager({
+    dataRoot,
+    store,
+    npmPath: NPM_CLI,
+    onChange: () => {},
+    withActivation: async (_id, publish) => {
+      await publish();
+      return true;
+    },
+    probeCenterMcp: async () => ({ tools: [] }),
+  });
 }
 
 async function openCenter() {
@@ -421,4 +474,244 @@ test('admin UI capability detail drawer wires explicit artifact in-place upgrade
   assert.match(source, /source:\s*\{\s*type:\s*'artifact',\s*artifactRef:\s*uploaded\.artifactRef\s*\}/);
   assert.match(source, /UNSUPPORTED_FORM_DATA/);
   assert.match(source, /operation\?\.phase === 'failed' && operation\.error\?\.message/);
+});
+
+test('initializeBuiltinPlugins upgrades e-launcher.hindsight 1.3.2 -> 1.3.3 in place while preserving policy, user choices, and non-allowlisted built-ins', async () => {
+  const readPluginJson = (name, file) => JSON.parse(fs.readFileSync(path.join(ROOT, 'plugins', name, file), 'utf8'));
+  const hindsightSpec = {
+    configSchema: readPluginJson('hindsight', 'config.schema.json'),
+    actions: readPluginJson('hindsight', 'capability.json').actions,
+  };
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'el-hindsight-upgrade-archives-'));
+  const builtinEntry = async (name, displayName, version, enabled, extra) => {
+    const { id } = readPluginJson(name, 'capability.json');
+    const { name: pkgName } = readPluginJson(name, 'package.json');
+    return {
+      id,
+      kind: 'plugin',
+      version,
+      displayName,
+      enabled,
+      file: `${name}.tgz`,
+      archiveBytes: await makePluginArchive(workDir, { packageId: id, pkgName, displayName, version, ...extra }),
+    };
+  };
+  const buildFixture = async ({ hindsight, bc, webfox }) => createIsolatedBuiltinFixture(await Promise.all([
+    builtinEntry('hindsight', 'Hindsight（需配置服务地址）', hindsight, true, hindsightSpec),
+    builtinEntry('billion-context', 'Billion Context', bc, true),
+    builtinEntry('webfox', 'Webfox（需配置搜索服务）', webfox, false),
+  ]));
+
+  let fixtureV1 = null;
+  let fixtureV2 = null;
+  try {
+    const bc105 = (await builtinEntry('billion-context', 'Billion Context', '1.0.5', true)).archiveBytes;
+    fixtureV1 = await buildFixture({ hindsight: '1.3.2', bc: '1.0.4', webfox: '1.1.0' });
+    fixtureV2 = await buildFixture({ hindsight: '1.3.3', bc: '1.0.6', webfox: '1.1.1' });
+
+    // 1. Existing configured Hindsight upgrades 1.3.2 -> 1.3.3 in place; custom BC@1.0.5 and Webfox@1.1.0 stay untouched.
+    {
+      const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-hs-upgrade-inplace-'));
+      const encryptionKey = new Uint8Array(32).fill(13);
+      let store = null;
+      let packages = null;
+      try {
+        store = openCenterStore({ dataRoot, encryptionKey });
+        packages = await openOfflinePackages(dataRoot, store);
+
+        store.replaceDeviceBots('dev-1', [
+          { deviceId: 'dev-1', botId: 'bot-a', name: 'Bot A', isPrimary: true },
+          { deviceId: 'dev-1', botId: 'bot-b', name: 'Bot B', isPrimary: false },
+        ]);
+        store.putCredential('cred-hs', { expectedRevision: null, value: 'hs-secret-token' });
+
+        // Pre-seed a custom/out-of-band Billion Context 1.0.5 installation before built-in initialization.
+        const bcCustomUpload = await packages.uploadArtifact([bc105]);
+        const bcCustomInstall = await packages.install({
+          requestId: randomUUID(),
+          kind: 'plugin',
+          target: 'host',
+          displayName: 'Billion Context',
+          source: { type: 'artifact', artifactRef: bcCustomUpload.artifactRef },
+        });
+        await packages.idle();
+        const bcCustomInstId = store.getOperation(bcCustomInstall.operationId).installationId;
+        await packages.enable(bcCustomInstId, { requestId: randomUUID() });
+        await packages.idle();
+
+        await fixtureV1.initializeBuiltinPlugins({ dataRoot, store, packages });
+
+        const hsV1 = store.listInstallations().find(inst => inst.packageId === 'e-launcher.hindsight');
+        const bcV1 = store.listInstallations().find(inst => inst.packageId === 'e-launcher.billion-context');
+        const wfV1 = store.listInstallations().find(inst => inst.packageId === 'e-launcher.webfox');
+        assert.ok(hsV1 && bcV1 && wfV1);
+        assert.equal(hsV1.targetVersion, '1.3.2');
+        assert.equal(hsV1.enabled, true);
+        assert.equal(bcV1.installationId, bcCustomInstId);
+        assert.equal(bcV1.targetVersion, '1.0.5');
+        assert.equal(bcV1.source.artifactRef, bcCustomUpload.artifactRef);
+        assert.equal(wfV1.targetVersion, '1.1.0');
+        assert.equal(wfV1.enabled, false);
+
+        const globalPolicy0 = store.getMemoryPolicy();
+        store.putMemoryPolicy({
+          expectedRevision: globalPolicy0.revision,
+          mode: 'hindsight',
+          hindsightGlobalConfig: {
+            baseUrl: 'http://127.0.0.1:8888',
+            apiKeyRef: 'cred-hs',
+            mode: 'read-write',
+          },
+        });
+        const botAPolicy0 = store.getBotMemoryPolicy('dev-1', 'bot-a');
+        store.putBotMemoryPolicy('dev-1', 'bot-a', {
+          expectedRevision: botAPolicy0.revision,
+          overrideMode: 'hindsight',
+          hindsightOverrides: { projectId: 'proj-alpha', sharedMemory: true },
+        });
+        const botBPolicy0 = store.getBotMemoryPolicy('dev-1', 'bot-b');
+        store.putBotMemoryPolicy('dev-1', 'bot-b', {
+          expectedRevision: botBPolicy0.revision,
+          overrideMode: 'off',
+          hindsightOverrides: {},
+        });
+
+        const botABefore = store.getBotCapability('dev-1', 'bot-a', hsV1.installationId);
+        const botBBefore = store.getBotCapability('dev-1', 'bot-b', hsV1.installationId);
+        assert.equal(botABefore.enabled, true);
+        assert.deepEqual(botABefore.overrides, { projectId: 'proj-alpha', sharedMemory: true });
+        assert.equal(botBBefore.enabled, false);
+
+        // Restart Center with Hindsight bumped to 1.3.3.
+        await packages.close();
+        packages = null;
+        store.close();
+        store = null;
+
+        store = openCenterStore({ dataRoot, encryptionKey });
+        packages = await openOfflinePackages(dataRoot, store);
+        await fixtureV2.initializeBuiltinPlugins({ dataRoot, store, packages });
+
+        const hsInstalls = store.listInstallations().filter(inst => inst.packageId === 'e-launcher.hindsight');
+        assert.equal(hsInstalls.length, 1);
+        const hsV2 = hsInstalls[0];
+        assert.equal(hsV2.installationId, hsV1.installationId);
+        assert.equal(hsV2.targetVersion, '1.3.3');
+        assert.notEqual(hsV2.source.artifactRef, hsV1.source.artifactRef);
+        assert.equal(hsV2.enabled, true);
+        assert.equal(hsV2.activation?.status, 'enabled');
+        assert.deepEqual(store.getInstallationConfig(hsV2.installationId).globalConfig, {
+          baseUrl: 'http://127.0.0.1:8888',
+          apiKeyRef: 'cred-hs',
+          mode: 'read-write',
+        });
+
+        const botAAfter = store.getBotCapability('dev-1', 'bot-a', hsV2.installationId);
+        const botBAfter = store.getBotCapability('dev-1', 'bot-b', hsV2.installationId);
+        assert.equal(botAAfter.enabled, true);
+        assert.deepEqual(botAAfter.overrides, { projectId: 'proj-alpha', sharedMemory: true });
+        assert.equal(botAAfter.revision, botABefore.revision);
+        assert.equal(botBAfter.enabled, false);
+        assert.equal(botBAfter.revision, botBBefore.revision);
+        assert.equal(store.getMemoryPolicy().mode, 'hindsight');
+        assert.deepEqual(store.getBotMemoryPolicy('dev-1', 'bot-a').hindsight.overrides, {
+          projectId: 'proj-alpha',
+          sharedMemory: true,
+        });
+        assert.equal(store.getBotMemoryPolicy('dev-1', 'bot-b').overrideMode, 'off');
+
+        const hsPlan = store.listDeploymentPlans('dev-1').find(plan => plan.installationId === hsV2.installationId);
+        assert.ok(hsPlan);
+        assert.equal(hsPlan.targetVersion, '1.3.3');
+        assert.equal(hsPlan.artifactRef, hsV2.source.artifactRef);
+        assert.equal(hsPlan.action, 'update');
+
+        const receipt = JSON.parse(fs.readFileSync(path.join(dataRoot, 'builtin-plugins.json'), 'utf8'));
+        assert.equal(receipt['e-launcher.hindsight'], '1.3.3');
+
+        // Non-allowlisted built-ins are never auto-upgraded or overwritten.
+        const bcV2 = store.listInstallations().find(inst => inst.packageId === 'e-launcher.billion-context');
+        const wfV2 = store.listInstallations().find(inst => inst.packageId === 'e-launcher.webfox');
+        assert.equal(bcV2.installationId, bcCustomInstId);
+        assert.equal(bcV2.targetVersion, '1.0.5');
+        assert.equal(bcV2.source.artifactRef, bcCustomUpload.artifactRef);
+        assert.equal(bcV2.enabled, true);
+        assert.equal(wfV2.installationId, wfV1.installationId);
+        assert.equal(wfV2.targetVersion, '1.1.0');
+        assert.equal(wfV2.source.artifactRef, wfV1.source.artifactRef);
+        assert.equal(wfV2.enabled, false);
+
+        // Subsequent startup at 1.3.3 is an idempotent no-op.
+        const opsBefore = store.listOperations().length;
+        await fixtureV2.initializeBuiltinPlugins({ dataRoot, store, packages });
+        assert.equal(store.listOperations().length, opsBefore);
+      } finally {
+        if (packages) await packages.close();
+        if (store) store.close();
+        fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+
+    // 2. Globally disabled Hindsight upgrades in place to 1.3.3 without re-enabling.
+    {
+      const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-hs-upgrade-disabled-'));
+      let store = null;
+      let packages = null;
+      try {
+        store = openCenterStore({ dataRoot, encryptionKey: new Uint8Array(32).fill(14) });
+        packages = await openOfflinePackages(dataRoot, store);
+
+        await fixtureV1.initializeBuiltinPlugins({ dataRoot, store, packages });
+        const hsV1 = store.listInstallations().find(inst => inst.packageId === 'e-launcher.hindsight');
+        assert.ok(hsV1);
+        await packages.disable(hsV1.installationId, { requestId: randomUUID() });
+        await packages.idle();
+        assert.equal(store.getInstallation(hsV1.installationId).enabled, false);
+
+        await fixtureV2.initializeBuiltinPlugins({ dataRoot, store, packages });
+        const hsV2 = store.getInstallation(hsV1.installationId);
+        assert.equal(hsV2.targetVersion, '1.3.3');
+        assert.equal(hsV2.enabled, false);
+        assert.equal(hsV2.activation?.status, 'disabled');
+        const receipt = JSON.parse(fs.readFileSync(path.join(dataRoot, 'builtin-plugins.json'), 'utf8'));
+        assert.equal(receipt['e-launcher.hindsight'], '1.3.3');
+      } finally {
+        if (packages) await packages.close();
+        if (store) store.close();
+        fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+
+    // 3. Removed Hindsight installation row is never reinstalled; receipt advances to 1.3.3.
+    {
+      const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-hs-upgrade-removed-'));
+      let store = null;
+      let packages = null;
+      try {
+        fs.writeFileSync(
+          path.join(dataRoot, 'builtin-plugins.json'),
+          JSON.stringify({
+            'e-launcher.hindsight': '1.3.2',
+            'e-launcher.billion-context': '1.0.4',
+            'e-launcher.webfox': '1.1.0',
+          }) + '\n',
+        );
+        store = openCenterStore({ dataRoot, encryptionKey: new Uint8Array(32).fill(15) });
+        packages = await openOfflinePackages(dataRoot, store);
+
+        await fixtureV2.initializeBuiltinPlugins({ dataRoot, store, packages });
+        assert.equal(store.listInstallations().length, 0);
+        const receipt = JSON.parse(fs.readFileSync(path.join(dataRoot, 'builtin-plugins.json'), 'utf8'));
+        assert.equal(receipt['e-launcher.hindsight'], '1.3.3');
+      } finally {
+        if (packages) await packages.close();
+        if (store) store.close();
+        fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+  } finally {
+    fixtureV1?.cleanup();
+    fixtureV2?.cleanup();
+    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });

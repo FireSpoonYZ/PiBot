@@ -6,7 +6,7 @@ All tools take `deviceId` + `botId` for the TARGET Bot — which may be another 
 
 `list_bots({offset?, limit?, includeArchived?})` pages the device+Bot directory. Archived read-only Bots are excluded by default; pass `includeArchived: true` to inspect or unarchive them (they cannot accept DMs or tasks). Entries are `{type:'device'|'bot'|'error'}`; Bot entries carry `botId, name, description, isPrimary, archivedAt, deviceId, deviceName, platform, online`. Follow `nextOffset` until null; per-device errors appear as error entries, not silent gaps.
 
-`get_bot({deviceId, botId})` returns full metadata, workspace `cwd`, primary/archive status, last activity.
+`get_bot({deviceId, botId})` returns full metadata, workspace `cwd`, primary/archive status, last activity and `computerUseMode` on current Hosts. `pibot_bot_get` also reports the live mode (null if unavailable). Only the user may change real-desktop access in the Bot's Tools & Plugins settings.
 
 ## Create and profile
 
@@ -29,7 +29,7 @@ All tools take `deviceId` + `botId` for the TARGET Bot — which may be another 
 ## Model selection
 
 - `get_bot_model({deviceId, botId, includeCatalog?})` → Center-managed `modelRef` (provider/modelId) and `thinkingLevel` (pass `includeCatalog: true` only when you need the available model catalog).
-- `set_bot_model({deviceId, botId, modelRef?, thinkingLevel?, codemode?, codemodeOnly?, expectedRevision?})` — `thinkingLevel` is one of `off|minimal|low|medium|high|xhigh|max`; `null` clears an override. CAS via `expectedRevision`.
+- `set_bot_model({deviceId, botId, modelRef?, thinkingLevel?, codemode?, codemodeOnly?, expectedRevision?})` — `thinkingLevel` is one of `off|minimal|low|medium|high|xhigh|max|persistent`; `null` clears an override. CAS via `expectedRevision`.
 
 ## Capabilities
 

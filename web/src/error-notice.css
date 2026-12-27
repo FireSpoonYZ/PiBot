@@ -5,7 +5,7 @@
   --notice-bg: var(--state-danger-soft);
   --notice-muted: var(--ink-secondary);
   --notice-hover: var(--surface-hover);
-  --notice-focus: var(--signal-primary);
+  --notice-focus: var(--focus-ring-color);
   display: block;
   min-width: 0;
   margin: var(--space-2) 0;

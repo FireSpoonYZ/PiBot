@@ -22,6 +22,8 @@ import type {
   PendingListPage,
   LiveTarget,
   BrowserLiveFrame,
+  ShowerLiveFrame,
+  ShowerStreamEvent,
   TaskActionInput,
 } from './index.js';
 import type {
@@ -42,8 +44,10 @@ import type {
   RuntimeBotReceipt,
   RuntimeCapabilityError,
 } from '../center-contract/index.js';
+import type { SyncedBotGroups } from '../center-contract/reading-sync.js';
 
 /** Re-exported contract shapes so UI files only need this module. */
+export type { SyncedBotGroup, SyncedBotGroups } from '../center-contract/reading-sync.js';
 export type {
   ActivationStatus as CenterCapabilityActivationStatus,
   BodyPart,
@@ -198,6 +202,8 @@ export type DesktopLiveFrame =
   | RemoteLiveSnapshot
   | RemoteLiveEnd
   | BrowserLiveFrame
+  | ShowerLiveFrame
+  | { type: 'shower-input-error'; code: string }
   | ScopeDirectorySnapshotFrame
   | ScopeDirectoryUpdateFrame
   | ScopeDirectoryEndFrame;
@@ -271,12 +277,14 @@ export interface ReadingSyncRequest {
   keys: string[];
   updates?: { key: string; position: number }[];
   pins?: ReadingPins;
+  botGroups?: SyncedBotGroups & { revision: number };
 }
 export type ReadingSyncResponse = { enabled: false } | {
   enabled: true;
   groupId: string;
   positions: Record<string, number>;
   pins: ReadingPins;
+  botGroups?: SyncedBotGroups & { revision: number };
 };
 
 export interface DesktopOperationMap {
@@ -356,6 +364,10 @@ export interface DesktopOperationMap {
       };
     }[keyof RemoteControlMethodMap];
     result: RemoteControlMethodMap[keyof RemoteControlMethodMap]['result'];
+  };
+  shower_send: {
+    params: { observationId: string; events: ShowerStreamEvent[] };
+    result: Record<string, never>;
   };
   settings_get: {
     params: { targetDeviceId: string };

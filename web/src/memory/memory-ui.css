@@ -195,7 +195,7 @@
 .mem-inherited-settings { background: transparent; border: 0; }
 .mem-inherited-settings > summary { padding: var(--space-2) 0; min-height: var(--tap-compact); color: var(--ink-secondary); cursor: pointer; font-weight: var(--weight-medium); }
 .mem-inherited-settings[open] > summary { border: 0; }
-.mem-inherited-settings > summary:focus-visible { outline: 2px solid var(--signal-primary); outline-offset: -2px; }
+.mem-inherited-settings > summary:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: -2px; }
 .mem-inherited-settings > .mem-readonly-kv { margin: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .mem-readonly-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3, 12px); font-size: var(--text-xs, 0.75rem); }
 .mem-readonly-row dt { color: var(--mem-ink-secondary); flex: none; }

@@ -116,7 +116,7 @@
 }
 
 .pb-collapse-toggle:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 2px;
 }
 
@@ -191,7 +191,7 @@
 }
 
 .pb-quote-popover-btn:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 2px;
 }
 
@@ -241,7 +241,7 @@
 }
 
 .pb-user-rail-tick:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 1px;
 }
 
@@ -434,7 +434,7 @@
 
 .pb-user-rail-item:focus-visible,
 .pb-user-rail-search-clear:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 1px;
 }
 
@@ -628,7 +628,7 @@
 }
 
 .pb-find-btn:focus-visible {
-  outline: 2px solid var(--signal-primary, var(--color-primary, var(--accent)));
+  outline: 2px solid var(--focus-ring-color, var(--color-primary, var(--accent)));
   outline-offset: 1px;
 }
 
