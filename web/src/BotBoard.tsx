@@ -59,6 +59,8 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
   const t = useText();
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
+  const filtersRef = useRef<HTMLDivElement>(null);
+  const didMountFilterRef = useRef(false);
   const [filter, setFilter] = useState<BoardBucket | 'all'>('all');
   const desktop = variant === 'desktop';
   const firstTarget = targets[0];
@@ -83,6 +85,28 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
       backActionRef.current();
     });
   }, [hasActiveSearchOrFilter]);
+
+  useEffect(() => {
+    if (!didMountFilterRef.current) {
+      didMountFilterRef.current = true;
+      return;
+    }
+    const container = filtersRef.current;
+    const active = container?.querySelector<HTMLButtonElement>('.ui-chip.is-active');
+    if (!container || !active) return;
+    const cRect = container.getBoundingClientRect();
+    const aRect = active.getBoundingClientRect();
+    const style = getComputedStyle(container);
+    const padLeft = parseFloat(style.paddingLeft) || 0;
+    const padRight = parseFloat(style.paddingRight) || 0;
+    const deltaLeft = aRect.left - (cRect.left + padLeft);
+    const deltaRight = aRect.right - (cRect.right - padRight);
+    if (deltaLeft < 0) {
+      container.scrollLeft += deltaLeft;
+    } else if (deltaRight > 0) {
+      container.scrollLeft += deltaRight;
+    }
+  }, [filter]);
 
   const columns: { key: BoardBucket; label: string }[] = [
     { key: 'attention', label: t('需要你', 'Needs you') },
@@ -384,6 +408,7 @@ export function BotBoard({ targets, board, onOpen, onOpenTask, onBack, onOpenMob
               )}
             </div>
             <Chips<BoardBucket | 'all'>
+              ref={filtersRef}
               className="bot-board-filters"
               aria-label={t('状态筛选', 'Filter by status')}
               value={filter}
