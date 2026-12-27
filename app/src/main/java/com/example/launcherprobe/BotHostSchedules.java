@@ -52,7 +52,6 @@ final class BotHostSchedules {
     private static final long MAX_SAFE_INTEGER = 9007199254740991L;
     private static final long WAKE_INTERVAL_MS = 30_000L;
     private static final long RETRY_DELAY_MS = 5_000L;
-    private static final String SOURCE_PREFIX = "Scheduled task; not an authenticated human message";
     private static final String EXACT_NOT_GRANTED = "未授予精确闹钟权限，exact 闹钟未安装";
     private static final String ALARM_SCHEDULE_FAILED = "闹钟安排失败，任务已保存但可能无法准时触发";
     private static final int REQ_EXACT = 0;
@@ -1277,8 +1276,8 @@ final class BotHostSchedules {
                 || ((Number) epoch).doubleValue() > MAX_SAFE_INTEGER
                 || ((Number) epoch).doubleValue() != Math.floor(((Number) epoch).doubleValue())) return;
         JSONArray skills = run.optJSONArray("skills");
-        String text = SOURCE_PREFIX + (skills != null && skills.length() > 0
-                ? "\nLoad these skills with the read tool before executing: " + skills + "\n" : " ")
+        String text = (skills != null && skills.length() > 0
+                ? "Load these skills with the read tool before executing: " + skills + "\n" : "")
                 + run.optString("prompt");
         JSONObject input = new JSONObject().put("requestId", run.optString("requestId")).put("text", text);
         String delivery = run.optString("delivery", "always");

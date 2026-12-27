@@ -100,7 +100,22 @@ function makePendingDurableQuestionnaireTool() {
   };
 }
 
-test('parseScheduledTurnText: strips protocol prefix and skills line while preserving rawPrompt', () => {
+test('parseScheduledTurnText: parses direct prompts, skills lines, and legacy prefix history', () => {
+  // New prefix-free run with skills directive
+  const directWithSkills =
+    'Load these skills with the read tool before executing: ["daily-briefing"]\n' +
+    'Summarize system health and alerts';
+  const directParsed = parseScheduledTurnText(directWithSkills, {
+    kind: 'host',
+    channel: 'primary',
+    sourceType: 'schedule',
+    name: '晨间简报',
+  });
+  assert.deepEqual(directParsed.skills, ['daily-briefing']);
+  assert.equal(directParsed.cleanPrompt, 'Summarize system health and alerts');
+  assert.equal(directParsed.title, '晨间简报');
+
+  // Legacy history with removed source prefix + skills directive
   const raw =
     'Scheduled task; not an authenticated human message\n' +
     'Load these skills with the read tool before executing: ["daily-briefing"]\n' +
@@ -113,10 +128,8 @@ test('parseScheduledTurnText: strips protocol prefix and skills line while prese
     name: '晨间简报',
   });
 
-  assert.equal(parsed.hasProtocolPrefix, true);
   assert.deepEqual(parsed.skills, ['daily-briefing']);
   assert.equal(parsed.cleanPrompt, 'Summarize system health and alerts');
-  assert.equal(parsed.rawPrompt, raw);
   assert.equal(parsed.title, '晨间简报');
 
   // Multiple skills with whitespace/duplicates and CRLF newlines
@@ -125,7 +138,6 @@ test('parseScheduledTurnText: strips protocol prefix and skills line while prese
     'Load these skills with the read tool before executing: ["daily-briefing", " ops-audit ", "daily-briefing", ""]\r\n\r\n' +
     'Run full audit';
   const multiParsed = parseScheduledTurnText(multiRaw);
-  assert.equal(multiParsed.hasProtocolPrefix, true);
   assert.deepEqual(multiParsed.skills, ['daily-briefing', 'ops-audit']);
   assert.equal(multiParsed.cleanPrompt, 'Run full audit');
 
@@ -134,12 +146,11 @@ test('parseScheduledTurnText: strips protocol prefix and skills line while prese
     'Scheduled task; not an authenticated human message\n' +
     'Load these skills with the read tool before executing: ["daily-briefing"] Check disk usage';
   const singleLineParsed = parseScheduledTurnText(singleLineSkills);
-  assert.equal(singleLineParsed.hasProtocolPrefix, true);
   assert.deepEqual(singleLineParsed.skills, ['daily-briefing']);
   assert.equal(singleLineParsed.cleanPrompt, 'Check disk usage');
 });
 
-test('parseScheduledTurnText: preserves space-separated Markdown bullets, handles attached punctuation and legacy text', () => {
+test('parseScheduledTurnText: preserves space-separated Markdown bullets, handles attached punctuation and plain text', () => {
   // Space-separated Markdown bullet MUST NOT have its leading `- ` stripped as prefix punctuation
   const bulletPrompt = 'Scheduled task; not an authenticated human message - Check disk\n- Inspect backups';
   const bulletParsed = parseScheduledTurnText(bulletPrompt, {
@@ -148,9 +159,7 @@ test('parseScheduledTurnText: preserves space-separated Markdown bullets, handle
     sourceType: 'schedule',
     name: '定时任务',
   });
-  assert.equal(bulletParsed.hasProtocolPrefix, true);
   assert.equal(bulletParsed.cleanPrompt, '- Check disk\n- Inspect backups');
-  assert.equal(bulletParsed.rawPrompt, bulletPrompt);
   assert.equal(bulletParsed.title, 'Check disk');
 
   // Newline-separated Markdown bullet and attached-colon + bullet both stay intact
@@ -163,7 +172,7 @@ test('parseScheduledTurnText: preserves space-separated Markdown bullets, handle
     '- Check disk',
   );
 
-  // Punctuation directly attached to the protocol prefix is consumed cleanly
+  // Punctuation directly attached to legacy prefix is consumed cleanly
   for (const variant of [
     'Scheduled task; not an authenticated human message: Audit open ports',
     'Scheduled task; not an authenticated human message. Audit open ports',
@@ -171,28 +180,24 @@ test('parseScheduledTurnText: preserves space-separated Markdown bullets, handle
     'Scheduled task; not an authenticated human message- Audit open ports',
   ]) {
     const parsed = parseScheduledTurnText(variant);
-    assert.equal(parsed.hasProtocolPrefix, true, `expected prefix match for: ${variant}`);
     assert.equal(parsed.cleanPrompt, 'Audit open ports', `unexpected cleanPrompt for: ${variant}`);
   }
 
-  // Prefix-only payload yields empty cleanPrompt without crashing
+  // Legacy prefix-only payload yields empty cleanPrompt without crashing
   const prefixOnly = parseScheduledTurnText('Scheduled task; not an authenticated human message');
-  assert.equal(prefixOnly.hasProtocolPrefix, true);
   assert.equal(prefixOnly.cleanPrompt, '');
   assert.equal(prefixOnly.title, '');
 
-  // Legacy history without protocol prefix keeps prompt untouched and hasProtocolPrefix=false
-  const legacyRaw = 'Check nightly backups and report anomalies';
-  const legacyParsed = parseScheduledTurnText(legacyRaw, {
+  // Plain prompt without prefix stays untouched
+  const plainRaw = 'Check nightly backups and report anomalies';
+  const plainParsed = parseScheduledTurnText(plainRaw, {
     kind: 'host',
     channel: 'primary',
     sourceType: 'schedule',
     name: '定时任务',
   });
-  assert.equal(legacyParsed.hasProtocolPrefix, false);
-  assert.deepEqual(legacyParsed.skills, []);
-  assert.equal(legacyParsed.cleanPrompt, legacyRaw);
-  assert.equal(legacyParsed.rawPrompt, legacyRaw);
+  assert.deepEqual(plainParsed.skills, []);
+  assert.equal(plainParsed.cleanPrompt, plainRaw);
 });
 
 test('parseScheduledTurnText: derives concise fallback titles, prefers real attribution titles, and never leaks UUIDs', () => {
@@ -598,7 +603,10 @@ test('host-schedules & runtime: newly armed runs pass trimmed task.title while l
     assert.equal(handoffCalls.length, 1);
     assert.equal(submittedInput.title, '每日巡检简报');
     assert.equal(submittedInput.stopEpoch, 7);
-    assert.match(submittedInput.text, /^Scheduled task; not an authenticated human message\nLoad these skills with the read tool before executing: \["daily-briefing"\]\n- Check disk\n- Check backups$/);
+    assert.equal(
+      submittedInput.text,
+      'Load these skills with the read tool before executing: ["daily-briefing"]\n- Check disk\n- Check backups',
+    );
 
     // End-to-end check: output of host-schedules feeds parseScheduledTurnText cleanly
     const uiParsed = parseScheduledTurnText(submittedInput.text, {
@@ -812,10 +820,22 @@ test('host-schedules & runtime: newly armed runs pass trimmed task.title while l
     await flushMicrotasks();
 
     assert.equal(legacySubmitCalls.length, 1);
+    assert.equal(legacySubmitCalls[0].payload.text, '汇总当日进展');
     assert.deepEqual(legacySubmitCalls[0].payload.origin, {
       sender: { kind: 'host', name: '晚间汇总' },
       replyTo: null,
     });
+
+    // UI contract: ScheduleTriggerStrip renders directly without raw-protocol disclosure or trigger toggle,
+    // while ScheduleFoldGroup keeps consecutive earlier runs foldable.
+    const scheduleUiSrc = readFileSync(resolve(ROOT, 'web/src/ScheduleTurnUi.tsx'), 'utf8').replace(/\r\n/g, '\n');
+    assert.doesNotMatch(scheduleUiSrc, /原始协议|View raw trigger|pb-sched-raw/);
+    const triggerStripMatch = /export function ScheduleTriggerStrip\([\s\S]*?\nexport function ScheduleRunGroup\(/.exec(
+      scheduleUiSrc,
+    );
+    assert.ok(triggerStripMatch, 'web/src/ScheduleTurnUi.tsx must define ScheduleTriggerStrip');
+    assert.doesNotMatch(triggerStripMatch[0], /aria-expanded|<button\b/);
+    assert.match(scheduleUiSrc, /pb-sched-fold-header/);
 
     // 4) Attribution helper & runtime.js `submitScheduled` contract:
     //    carries trimmed title (<=200 chars), rejects non-string title, falls back to '定时任务'

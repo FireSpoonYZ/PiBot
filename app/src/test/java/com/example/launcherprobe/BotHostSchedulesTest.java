@@ -143,8 +143,9 @@ public class BotHostSchedulesTest {
     @Test public void fenceAndInputAreFrozenBeforeSubmissionAndNeverRecaptured() throws Exception {
         JSONObject run = armed();
         String originalText = run.getJSONObject("handoff").getJSONObject("input").getString("text");
-        assertTrue(originalText.contains("original occurrence"));
-        assertTrue(originalText.contains("original-skill"));
+        assertEquals("Load these skills with the read tool before executing: [\"original-skill\"]\noriginal occurrence",
+                originalText);
+        assertFalse(originalText.contains("Scheduled task; not an authenticated human message"));
         run.put("prompt", "edited definition").put("skills", new JSONArray().put("new-skill"));
         apply(run, "getScheduleFence", envelope(fence(8)));
         JSONObject handoff = run.getJSONObject("handoff");
@@ -951,6 +952,7 @@ public class BotHostSchedulesTest {
         onChangeRun.put("status", "dispatching").put("submitted", false);
         apply(defaultRun, "getScheduleFence", envelope(fence(3)));
         apply(onChangeRun, "getScheduleFence", envelope(fence(4)));
+        assertEquals("p1", defaultRun.getJSONObject("handoff").getJSONObject("input").getString("text"));
         assertFalse(defaultRun.getJSONObject("handoff").getJSONObject("input").has("delivery"));
         assertEquals("onChange", onChangeRun.getJSONObject("handoff").getJSONObject("input").getString("delivery"));
 
