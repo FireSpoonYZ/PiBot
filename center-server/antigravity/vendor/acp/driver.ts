@@ -42,8 +42,6 @@ export class AcpSharedServer {
 	#starting: Promise<AcpConnection> | undefined;
 	#pendingExits = new Set<Promise<void>>();
 	#exitListeners = new Set<ExitListener>();
-	#sessionClaims = new WeakMap<AcpConnection, Map<string, Set<symbol>>>();
-	#sessionGates = new WeakMap<AcpConnection, Map<string, Promise<void>>>();
 
 	constructor(opts: AcpSharedServerOptions) {
 		this.#opts = opts;
@@ -60,120 +58,6 @@ export class AcpSharedServer {
 	onConnectionExit(listener: ExitListener): () => void {
 		this.#exitListeners.add(listener);
 		return () => this.#exitListeners.delete(listener);
-	}
-
-	#getClaimMap(conn: AcpConnection): Map<string, Set<symbol>> {
-		let bySession = this.#sessionClaims.get(conn);
-		if (!bySession) {
-			bySession = new Map();
-			this.#sessionClaims.set(conn, bySession);
-		}
-		return bySession;
-	}
-
-	claimSession(conn: AcpConnection, sessionId: string): () => void {
-		const bySession = this.#getClaimMap(conn);
-		let claims = bySession.get(sessionId);
-		if (!claims) {
-			claims = new Set();
-			bySession.set(sessionId, claims);
-		}
-		const token = Symbol();
-		claims.add(token);
-		let released = false;
-		return () => {
-			if (released) return;
-			released = true;
-			const current = bySession.get(sessionId);
-			if (!current) return;
-			current.delete(token);
-			if (current.size === 0) bySession.delete(sessionId);
-		};
-	}
-
-	hasSessionClaim(conn: AcpConnection, sessionId: string): boolean {
-		return (this.#sessionClaims.get(conn)?.get(sessionId)?.size ?? 0) > 0;
-	}
-
-	#getGateMap(conn: AcpConnection): Map<string, Promise<void>> {
-		let bySession = this.#sessionGates.get(conn);
-		if (!bySession) {
-			bySession = new Map();
-			this.#sessionGates.set(conn, bySession);
-		}
-		return bySession;
-	}
-
-	tryAcquireSessionGateSync(conn: AcpConnection, sessionId: string): (() => void) | null {
-		if (!conn.alive) return null;
-		const bySession = this.#getGateMap(conn);
-		if (bySession.has(sessionId)) return null;
-		let resolveGate!: () => void;
-		const gate = new Promise<void>((resolve) => {
-			resolveGate = resolve;
-		});
-		bySession.set(sessionId, gate);
-		let released = false;
-		return () => {
-			if (released) return;
-			released = true;
-			if (bySession.get(sessionId) === gate) bySession.delete(sessionId);
-			resolveGate();
-		};
-	}
-
-	async acquireSessionGate(
-		conn: AcpConnection,
-		sessionId: string,
-		isCancelled?: () => boolean,
-	): Promise<(() => void) | null> {
-		const bySession = this.#getGateMap(conn);
-		for (;;) {
-			if (isCancelled?.() || !conn.alive) return null;
-			const pending = bySession.get(sessionId);
-			if (!pending) {
-				const syncGate = this.tryAcquireSessionGateSync(conn, sessionId);
-				if (syncGate) return syncGate;
-			} else {
-				await pending;
-			}
-		}
-	}
-
-	async closeSessionIfUnclaimed(
-		conn: AcpConnection,
-		sessionId: string,
-		cause?: string,
-		opts: {
-			alreadyGated?: boolean;
-			rethrow?: boolean;
-			fallbackLog?: (msg: string, data?: unknown) => void;
-			onError?: (err: unknown) => void;
-		} = {},
-	): Promise<void> {
-		if (!conn.alive || !sessionId || this.hasSessionClaim(conn, sessionId)) return;
-		let releaseGate: (() => void) | null = null;
-		if (!opts.alreadyGated) {
-			releaseGate = this.tryAcquireSessionGateSync(conn, sessionId);
-			if (!releaseGate) {
-				releaseGate = await this.acquireSessionGate(conn, sessionId);
-				if (!releaseGate) return;
-			}
-		}
-		try {
-			if (!conn.alive || this.hasSessionClaim(conn, sessionId)) return;
-			await conn.closeSession(sessionId);
-		} catch (err) {
-			opts.onError?.(err);
-			if (opts.rethrow) throw err;
-			(this.#opts.log ?? opts.fallbackLog)?.("session-close-failed", {
-				sessionId,
-				cause,
-				message: redactText(describe(err)),
-			});
-		} finally {
-			releaseGate?.();
-		}
 	}
 
 	ensureConnection(fallbackCwd?: string): Promise<AcpConnection> {
@@ -316,11 +200,11 @@ export class AcpDriver implements TurnDriver {
 	#unsubscribeExit: (() => void) | undefined;
 	#boundConn: AcpConnection | undefined;
 	#boundSessionId: string | null = null;
-	#releaseBoundClaim: (() => void) | undefined;
 	#lastSessionId: string | undefined;
 	#appliedModel: string | null = null;
 	#appliedEffort: string | null = null;
 	#active: ActiveTurn | undefined;
+	#pendingCleanup = new Set<Promise<void>>();
 	#closed = false;
 	#onTurnEnd: ((outcome: TurnOutcome) => void) | undefined;
 	#lastRequest: DriverTurnRequest | undefined;
@@ -363,26 +247,65 @@ export class AcpDriver implements TurnDriver {
 	#bindSession(
 		conn: AcpConnection,
 		sessionId: string,
-		releaseClaim: () => void,
 		appliedModel: string | null,
 		appliedEffort: string | null,
 	): void {
-		this.#unbindSession();
 		this.#boundConn = conn;
 		this.#boundSessionId = sessionId;
-		this.#releaseBoundClaim = releaseClaim;
 		this.#appliedModel = appliedModel;
 		this.#appliedEffort = appliedEffort;
 	}
 
 	#unbindSession(): void {
-		const release = this.#releaseBoundClaim;
-		this.#releaseBoundClaim = undefined;
 		this.#boundConn = undefined;
 		this.#boundSessionId = null;
 		this.#appliedModel = null;
 		this.#appliedEffort = null;
-		release?.();
+	}
+
+	#trackCleanup(task: Promise<unknown>): void {
+		let entry!: Promise<void>;
+		entry = task.then(
+			() => {
+				this.#pendingCleanup.delete(entry);
+			},
+			() => {
+				this.#pendingCleanup.delete(entry);
+			},
+		);
+		this.#pendingCleanup.add(entry);
+	}
+
+	async #closeSessionBestEffort(
+		conn: AcpConnection,
+		sessionId: string,
+		cause: string,
+		opts: { killOnTimeout?: boolean } = {},
+	): Promise<void> {
+		if (!conn.alive || !sessionId) return;
+		try {
+			await conn.closeSession(sessionId);
+		} catch (err) {
+			if (opts.killOnTimeout && err instanceof Error && /ACP request timed out/i.test(err.message)) {
+				conn.abortAll("shared ACP server hung on session/close");
+				conn.kill();
+			}
+			this.#opts.log?.("session-close-failed", {
+				sessionId,
+				cause,
+				message: redactText(describe(err)),
+			});
+		}
+	}
+
+	get hasPendingCleanup(): boolean {
+		return this.#pendingCleanup.size > 0;
+	}
+
+	async waitForCleanup(): Promise<void> {
+		while (this.#pendingCleanup.size > 0) {
+			await Promise.all([...this.#pendingCleanup]);
+		}
 	}
 
 	get state(): DriverState {
@@ -466,11 +389,19 @@ export class AcpDriver implements TurnDriver {
 			}
 		}
 
-		void this.#executeTurn(turn).catch((err: unknown) => this.#failTurn(turn, `ACP turn failed: ${describe(err)}`, err));
+		const prevCleanup = this.#pendingCleanup.size > 0 ? Promise.all([...this.#pendingCleanup]) : null;
+		const setupPromise = this.#executeTurn(turn, prevCleanup).catch((err: unknown) =>
+			this.#failTurn(turn, `ACP turn failed: ${describe(err)}`, err),
+		);
+		this.#trackCleanup(setupPromise);
 		return Promise.resolve(this.#makeHandle(turn));
 	}
 
-	async #executeTurn(turn: ActiveTurn): Promise<void> {
+	async #executeTurn(turn: ActiveTurn, prevCleanup: Promise<unknown> | null): Promise<void> {
+		if (prevCleanup) {
+			await prevCleanup;
+			if (turn.closed) return;
+		}
 		const { request } = turn;
 		const conn = await this.#server.ensureConnection(request.cwd);
 		if (turn.closed) return;
@@ -484,8 +415,6 @@ export class AcpDriver implements TurnDriver {
 
 		let setupConn: AcpConnection | undefined;
 		let setupSessionId: string | undefined;
-		let releaseSetupGate: (() => void) | undefined;
-		let releaseSetupClaim: (() => void) | undefined;
 		let setupOpened = false;
 		let appliedModel = hotReuse ? this.#appliedModel : null;
 		let appliedEffort = hotReuse ? this.#appliedEffort : null;
@@ -500,27 +429,16 @@ export class AcpDriver implements TurnDriver {
 					const prevSessionId = this.#boundSessionId;
 					this.#unbindSession();
 					if (prevConn.alive && (prevConn !== conn || prevSessionId !== request.conversationId)) {
-						void this.#server.closeSessionIfUnclaimed(prevConn, prevSessionId, "session rebind", {
-							fallbackLog: this.#opts.log,
-						});
+						await this.#closeSessionBestEffort(prevConn, prevSessionId, "session rebind");
+						if (turn.closed) return;
 					}
 				}
 				const mcpServers = this.#mcpServers();
 				try {
 					if (request.conversationId) {
 						const sessionId = request.conversationId;
-						const gate = await this.#server.acquireSessionGate(conn, sessionId, () => turn.closed);
-						if (!gate) {
-							if (!turn.closed) {
-								if (turn.aborted) return this.#settleAborted(turn);
-								return this.#failTurn(turn, "ACP connection closed before session resume");
-							}
-							return;
-						}
-						releaseSetupGate = gate;
 						setupConn = conn;
 						setupSessionId = sessionId;
-						releaseSetupClaim = this.#server.claimSession(conn, sessionId);
 						turn.sessionId = sessionId;
 						turn.detachUpdates = conn.attachSessionUpdates(sessionId, (u) => this.#onSessionUpdate(turn, u));
 						await conn.resumeSession(sessionId, request.cwd, { mcpServers });
@@ -536,8 +454,6 @@ export class AcpDriver implements TurnDriver {
 						setupSessionId = created.sessionId;
 						setupOpened = true;
 						if (turn.closed) return;
-						releaseSetupGate = this.#server.tryAcquireSessionGateSync(conn, created.sessionId) ?? undefined;
-						releaseSetupClaim = this.#server.claimSession(conn, created.sessionId);
 						if (initPrompt && !useMetaAppend) {
 							promptText = prependInitialInstructions(request.prompt, initPrompt);
 						}
@@ -573,6 +489,7 @@ export class AcpDriver implements TurnDriver {
 						this.#appliedModel = appliedModel;
 						this.#appliedEffort = appliedEffort;
 					}
+					if (turn.closed) return;
 				}
 				if (request.effort) {
 					const effort = this.#opts.resolveEffort
@@ -584,9 +501,14 @@ export class AcpDriver implements TurnDriver {
 						if (hotReuse && this.#boundConn === conn && this.#boundSessionId === turn.sessionId) {
 							this.#appliedEffort = appliedEffort;
 						}
+						if (turn.closed) return;
 					}
 				}
 			} catch (err) {
+				if (hotReuse && this.#boundConn === conn && this.#boundSessionId === turn.sessionId) {
+					this.#appliedModel = null;
+					this.#appliedEffort = null;
+				}
 				if (turn.closed) return;
 				if (turn.aborted) return this.#settleAborted(turn);
 				return this.#failTurn(turn, `ACP model selection failed: ${describe(err)}`, err);
@@ -597,22 +519,19 @@ export class AcpDriver implements TurnDriver {
 				await conn.setConfigOption(turn.sessionId, "mode", acpMode(request.mode)).catch((err) => {
 					this.#opts.log?.("mode-apply-failed", { message: describe(err) });
 				});
+				if (turn.closed) return;
 			}
-			if (turn.closed) return;
 
 			try {
 				if (turn.aborted || request.signal?.aborted) return this.#settleAborted(turn);
 				await request.beforePrompt?.({ conversationId: turn.sessionId });
 				if (turn.closed) return;
 				if (turn.aborted || request.signal?.aborted) return this.#settleAborted(turn);
-				if (!hotReuse && setupConn && setupSessionId && releaseSetupClaim) {
-					this.#bindSession(setupConn, setupSessionId, releaseSetupClaim, appliedModel, appliedEffort);
+				if (!hotReuse && setupConn && setupSessionId) {
+					this.#bindSession(setupConn, setupSessionId, appliedModel, appliedEffort);
 					setupConn = undefined;
 					setupSessionId = undefined;
-					releaseSetupClaim = undefined;
 					setupOpened = false;
-					releaseSetupGate?.();
-					releaseSetupGate = undefined;
 				}
 				conn.beginTurnHooks(turn.sessionId);
 				turn.promptStarted = true;
@@ -623,18 +542,15 @@ export class AcpDriver implements TurnDriver {
 				this.#failTurn(turn, `ACP prompt failed: ${describe(err)}`, err);
 			}
 		} finally {
-			if (releaseSetupClaim) {
-				releaseSetupClaim();
-				releaseSetupClaim = undefined;
-			}
 			if (setupConn && setupSessionId && (setupOpened || setupConn.hasSession(setupSessionId))) {
 				const cause = turn.aborted ? "aborted session setup" : "uncommitted session setup";
-				await this.#server.closeSessionIfUnclaimed(setupConn, setupSessionId, cause, {
-					alreadyGated: Boolean(releaseSetupGate),
-					fallbackLog: this.#opts.log,
-				});
+				await this.#closeSessionBestEffort(setupConn, setupSessionId, cause);
+			} else if (setupConn && setupSessionId) {
+				setupConn.detachSession(setupSessionId);
 			}
-			releaseSetupGate?.();
+			if (!this.#active && !this.alive) {
+				this.#releaseExitSubscription();
+			}
 		}
 	}
 
@@ -910,15 +826,9 @@ export class AcpDriver implements TurnDriver {
 		const sessionId = turn.sessionId;
 		if (this.#boundSessionId === sessionId) this.#unbindSession();
 		if (sessionId && conn.alive) {
-			void this.#server.closeSessionIfUnclaimed(conn, sessionId, "hung cancel", {
-				fallbackLog: this.#opts.log,
-				onError: (err) => {
-					if (err instanceof Error && /ACP request timed out/i.test(err.message)) {
-						conn.abortAll("shared ACP server hung on session/close");
-						conn.kill();
-					}
-				},
-			});
+			this.#trackCleanup(
+				this.#closeSessionBestEffort(conn, sessionId, "hung cancel", { killOnTimeout: true }),
+			);
 		}
 		this.#settleAborted(turn);
 	}
@@ -1042,25 +952,14 @@ export class AcpDriver implements TurnDriver {
 			return;
 		}
 		if (reason === "shutdown" || cause === "oauth logout") {
-			if (sessionId && conn && !this.#server.hasSessionClaim(conn, sessionId)) {
-				conn.detachSession(sessionId);
-			}
+			if (sessionId && conn) conn.detachSession(sessionId);
 			return;
 		}
 		if (conn?.alive && sessionId) {
 			if (turn && !turn.sawResult) {
 				try { conn.cancel(sessionId); } catch { /* ignore */ }
 			}
-			await this.#server.closeSessionIfUnclaimed(conn, sessionId, cause, {
-				rethrow: true,
-				onError: (err) => {
-					this.#opts.log?.("session-close-failed", {
-						sessionId,
-						cause,
-						message: redactText(describe(err)),
-					});
-				},
-			});
+			await conn.closeSession(sessionId);
 		}
 	}
 

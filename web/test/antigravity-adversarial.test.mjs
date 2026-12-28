@@ -135,9 +135,18 @@ for (const rl of [createInterface({ input: process.stdin })]) {
       return;
     }
     if (method === 'session/set_config_option') {
-      if (params.configId === 'model') currentModel = params.value;
-      if (params.configId === 'thought_level') currentThought = params.value;
-      send({ id, result: { configOptions: configOptions() } });
+      const reply = () => {
+        if (params.configId === 'model') currentModel = params.value;
+        if (params.configId === 'thought_level') currentThought = params.value;
+        send({ id, result: { configOptions: configOptions() } });
+      };
+      if (fs.existsSync(flag('delay-config.flag'))) {
+        fs.rmSync(flag('delay-config.flag'), { force: true });
+        fs.writeFileSync(flag('config-held.flag'), params.sessionId || '', 'utf8');
+        holdUntil(flag('release-config.flag'), reply);
+        return;
+      }
+      reply();
       return;
     }
     if (method === 'session/prompt') {
@@ -971,8 +980,17 @@ test('Real shared --process-per-session ACP handles idle eviction, unpersisted/c
 
   const origRename = fs.promises.rename;
   let failFlush = false;
+  let holdFlushOnce = null;
   t.mock.method(fs.promises, 'rename', async function (from, to) {
-    if (failFlush && path.basename(String(to)) === 'sessions.json') throw new Error('ENOSPC real flush');
+    if (path.basename(String(to)) === 'sessions.json') {
+      if (holdFlushOnce) {
+        const gate = holdFlushOnce;
+        holdFlushOnce = null;
+        gate.entered.resolve();
+        await gate.release.promise;
+      }
+      if (failFlush) throw new Error('ENOSPC real flush');
+    }
     return origRename.call(this, from, to);
   });
 
@@ -981,15 +999,16 @@ test('Real shared --process-per-session ACP handles idle eviction, unpersisted/c
     bin: process.execPath,
     geminiHome: path.join(root, 'antigravity', 'gemini'),
   });
-  const runSimple = (sessionId, runId, text) => collectRunEvents(service.run({
+  const runSimple = (sessionId, runId, text, extra = {}) => collectRunEvents(service.run({
     deviceId: DEVICE_ID,
     sessionId,
     runId,
     modelId: MODEL_A,
     tools: [],
     inputs: [{ text }],
+    ...extra,
   }));
-  const runWithTool = async ({ sessionId, runId, text, onToolRequest }) => {
+  const runWithTool = async ({ sessionId, runId, text }) => {
     const iter = service.run({
       deviceId: DEVICE_ID,
       sessionId,
@@ -1004,7 +1023,6 @@ test('Real shared --process-per-session ACP handles idle eviction, unpersisted/c
       if (step.done) break;
       events.push(step.value);
       if (step.value.type === 'tool_request') {
-        await onToolRequest?.(step.value);
         await service.submitToolResult({
           deviceId: DEVICE_ID,
           sessionId,
@@ -1056,46 +1074,73 @@ test('Real shared --process-per-session ACP handles idle eviction, unpersisted/c
     assert.equal(resumeFrames.some((f) => f.method === 'session/resume' && f.params?.sessionId === 'native-conv-1'), true);
     assert.equal(resumeFrames.some((f) => f.method === 'session/new'), false);
 
-    // 3. Unpersisted session on beforePrompt flush error sends real session/close before retry allocates a fresh session.
+    // 3. Cancel during failing beforePrompt flush blocks successor until rollback + session/close; persistence barrier is never bypassed.
     failFlush = true;
-    const flushFailEv = await runSimple('flush-fail-sess', 'flush-fail-1', 'blocked');
-    assert.equal(flushFailEv.at(-1)?.type, 'error');
-    failFlush = false;
-    await waitUntil(
-      () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === 'native-conv-7'),
-      { label: 'real session/close for unpersisted newSession on flush failure' },
+    const flushGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    holdFlushOnce = flushGate;
+    const logBeforeFlush = readLog().length;
+    const flushARun = runSimple('flush-fail-sess', 'flush-fail-A', 'blocked-cancel');
+    await flushGate.entered.promise;
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'flush-fail-sess', runId: 'flush-fail-A' });
+    assert.equal((await flushARun).at(-1)?.aborted, true);
+
+    const flushBRun = runSimple('flush-fail-sess', 'flush-fail-B', 'must-not-penetrate');
+    await new Promise((resolve) => origSetTimeout(resolve, 25));
+    assert.equal(
+      readLog().slice(logBeforeFlush).filter((f) => f.method === 'session/new' || f.method === 'session/resume').length,
+      1,
+      'successor must wait behind cancelled beforePrompt rollback + session/close',
     );
-    assert.equal((await runSimple('flush-fail-sess', 'flush-fail-2', 'recovered')).at(-1)?.conversationId, 'native-conv-8');
+    flushGate.release.resolve();
+    const flushBEv = await flushBRun;
+    assert.equal(flushBEv.at(-1)?.type, 'error');
+    assert.match(flushBEv.at(-1)?.message ?? '', /ENOSPC real flush/);
+
+    failFlush = false;
+    const flushCEv = await runSimple('flush-fail-sess', 'flush-fail-C', 'recovered');
+    assert.equal(flushCEv.at(-1)?.type, 'turn_done');
+    assert.equal(flushCEv.at(-1)?.conversationId, 'native-conv-9');
+    const flushFrames = readLog().slice(logBeforeFlush);
+    assert.equal(flushFrames.some((f) => f.method === 'session/close' && f.params?.sessionId === 'native-conv-7'), true);
+    assert.equal(flushFrames.some((f) => f.method === 'session/close' && f.params?.sessionId === 'native-conv-8'), true);
+    assert.equal(flushFrames.some((f) => f.method === 'session/resume' && f.params?.sessionId === 'native-conv-7'), false);
+    assert.equal(
+      flushFrames.some((f) => f.method === 'session/prompt' && (f.params?.sessionId === 'native-conv-7' || f.params?.sessionId === 'native-conv-8')),
+      false,
+    );
     await waitUntil(() => activeExitListeners === 4, { label: 'listener count steady at 4 after flush recovery' });
 
-    // 4. Delayed session/new -> cancel returns promptly -> immediate retry B streams text_delta & tool while late A closes via session/close.
+    // 4. Delayed session/new -> cancel returns promptly -> successor B serializes behind slot cleanup and succeeds with tool.
     fs.writeFileSync(flag('delay-new.flag'), '1', 'utf8');
+    const logBeforeNew = readLog().length;
     const newARun = runSimple('cancel-new-sess', 'cancel-new-A', 'slow new');
     await waitUntil(() => fs.existsSync(flag('new-held.flag')), { label: 'held session/new' });
     const heldNewId = fs.readFileSync(flag('new-held.flag'), 'utf8').trim();
     await service.cancel({ deviceId: DEVICE_ID, sessionId: 'cancel-new-sess', runId: 'cancel-new-A' });
     assert.equal((await newARun).at(-1)?.aborted, true);
 
-    const evNewB = await runWithTool({
-      sessionId: 'cancel-new-sess',
-      runId: 'cancel-new-B',
-      text: 'CALL_TOOL retry-new',
-      onToolRequest: async () => {
-        fs.writeFileSync(flag('release-new.flag'), '1', 'utf8');
-        await waitUntil(
-          () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === heldNewId),
-          { label: 'late cancelled session/new must send real session/close' },
-        );
-      },
-    });
+    const newBPromise = runWithTool({ sessionId: 'cancel-new-sess', runId: 'cancel-new-B', text: 'CALL_TOOL retry-new' });
+    await new Promise((resolve) => origSetTimeout(resolve, 25));
+    assert.equal(
+      readLog().slice(logBeforeNew).filter((f) => f.method === 'session/new').length,
+      1,
+      'successor must wait behind cancelled session/new cleanup',
+    );
+    fs.writeFileSync(flag('release-new.flag'), '1', 'utf8');
+    const evNewB = await newBPromise;
     const newBId = evNewB.at(-1)?.conversationId;
     assert.equal(evNewB.at(-1)?.type, 'turn_done');
     assert.notEqual(newBId, heldNewId);
     assert.equal(evNewB.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), `tool:ok:${newBId}`);
-    assert.equal(readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === newBId), false);
+    const newFrames = readLog().slice(logBeforeNew);
+    const firstNewIdx = newFrames.findIndex((f) => f.method === 'session/new');
+    const closeAIdx = newFrames.findIndex((f) => f.method === 'session/close' && f.params?.sessionId === heldNewId);
+    const newBIdx = newFrames.findIndex((f, i) => i > firstNewIdx && f.method === 'session/new');
+    assert.ok(firstNewIdx >= 0 && closeAIdx > firstNewIdx && newBIdx > closeAIdx);
+    assert.equal(newFrames.some((f) => f.method === 'session/close' && f.params?.sessionId === newBId), false);
     await waitUntil(() => activeExitListeners === 4, { label: 'listener count steady at 4 after delayed new retry' });
 
-    // 5. Delayed session/resume on evicted real-sess-3 -> cancel returns promptly -> immediate retry B waits for gate & succeeds with text_delta + tool.
+    // 5. Delayed session/resume on evicted real-sess-3 -> cancel returns promptly -> successor B waits & succeeds with tool.
     fs.writeFileSync(flag('delay-resume.flag'), '1', 'utf8');
     const logBeforeDelayedResume = readLog().length;
     const resumeARun = runSimple('real-sess-3', 'cancel-resume-A', 'slow resume');
@@ -1104,11 +1149,11 @@ test('Real shared --process-per-session ACP handles idle eviction, unpersisted/c
     assert.equal((await resumeARun).at(-1)?.aborted, true);
 
     const resumeBPromise = runWithTool({ sessionId: 'real-sess-3', runId: 'cancel-resume-B', text: 'CALL_TOOL retry-resume' });
-    await new Promise((resolve) => origSetTimeout(resolve, 30));
+    await new Promise((resolve) => origSetTimeout(resolve, 25));
     assert.equal(
       readLog().slice(logBeforeDelayedResume).filter((f) => f.method === 'session/resume' && f.params?.sessionId === 'native-conv-3').length,
       1,
-      'successor resume must serialize behind cancelled resume cleanup gate',
+      'successor resume must serialize behind cancelled resume cleanup',
     );
     fs.writeFileSync(flag('release-resume.flag'), '1', 'utf8');
     const evResumeB = await resumeBPromise;
@@ -1121,9 +1166,46 @@ test('Real shared --process-per-session ACP handles idle eviction, unpersisted/c
       .map((f) => f.method);
     assert.deepEqual(resumeCycle.slice(0, 3), ['session/resume', 'session/close', 'session/resume']);
     assert.equal(resumeCycle.at(-1), 'session/prompt');
+
+    // 6. Cancelling queued B during cold A config preserves A's MCP; cancelling hot model switch never leaks effort to successor D.
+    fs.writeFileSync(flag('delay-config.flag'), '1', 'utf8');
+    const coldARun = runWithTool({ sessionId: 'queue-cancel-sess', runId: 'queue-A', text: 'CALL_TOOL survive-b-cancel' });
+    await waitUntil(() => fs.existsSync(flag('config-held.flag')), { label: 'held cold set_config_option' });
+    const queuedBRun = runSimple('queue-cancel-sess', 'queue-B', 'cancel while queued');
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'queue-cancel-sess', runId: 'queue-B' });
+    assert.equal((await queuedBRun).at(-1)?.aborted, true);
+    fs.writeFileSync(flag('release-config.flag'), '1', 'utf8');
+    const evColdA = await coldARun;
+    const queueConvId = evColdA.at(-1)?.conversationId;
+    assert.equal(evColdA.at(-1)?.type, 'turn_done');
+    assert.equal(evColdA.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), `tool:ok:${queueConvId}`);
+
+    fs.rmSync(flag('config-held.flag'), { force: true });
+    fs.rmSync(flag('release-config.flag'), { force: true });
+    fs.writeFileSync(flag('delay-config.flag'), '1', 'utf8');
+    const logBeforeHotCfg = readLog().length;
+    const hotCRun = runSimple('queue-cancel-sess', 'hot-cfg-C', 'cancel-hot-config', { modelId: MODEL_B, reasoning: 'high' });
+    await waitUntil(() => fs.existsSync(flag('config-held.flag')), { label: 'held hot set_config_option' });
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'queue-cancel-sess', runId: 'hot-cfg-C' });
+    assert.equal((await hotCRun).at(-1)?.aborted, true);
+
+    const hotDRun = runSimple('queue-cancel-sess', 'hot-cfg-D', 'after-hot-cancel', { modelId: MODEL_A, reasoning: 'low' });
+    await new Promise((resolve) => origSetTimeout(resolve, 25));
+    assert.equal(readLog().slice(logBeforeHotCfg).filter((f) => f.method === 'session/set_config_option').length, 1);
+    fs.writeFileSync(flag('release-config.flag'), '1', 'utf8');
+    const evHotD = await hotDRun;
+    assert.equal(evHotD.at(-1)?.type, 'turn_done');
+    assert.equal(evHotD.at(-1)?.conversationId, queueConvId);
+    assert.equal(evHotD.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), 'ok:gemini-4-hydrogen:low');
+    const hotFrames = readLog().slice(logBeforeHotCfg).filter((f) => f.params?.sessionId === queueConvId);
+    assert.deepEqual(
+      hotFrames.filter((f) => f.method === 'session/set_config_option').map((f) => [f.params.configId, f.params.value]),
+      [['model', MODEL_B], ['model', MODEL_A], ['thought_level', 'low']],
+    );
+    assert.equal(hotFrames.some((f) => f.method === 'session/new' || f.method === 'session/resume' || f.method === 'session/close'), false);
     assert.ok(readLog().every((f) => f.pid === sharedPid), 'shared ACP parent PID must remain intact throughout');
 
-    // 6. Hung session/close in idleTrim does not stall service.close(); timer and exit listeners are fully released.
+    // 7. Hung session/close in idleTrim does not stall service.close(); timer and exit listeners are fully released.
     await waitUntil(() => activeExitListeners === 4, { label: 'listener count at 4 before shutdown' });
     fs.writeFileSync(flag('hang-close.flag'), '1', 'utf8');
     assert.equal((await runSimple('real-sess-hang', 'real-run-hang', 'trigger hang close')).at(-1)?.type, 'turn_done');
@@ -1134,6 +1216,8 @@ test('Real shared --process-per-session ACP handles idle eviction, unpersisted/c
     assert.equal(activeIdleTimers.size, 0, 'service.close() must clear the pending idle timer');
     assert.equal(activeExitListeners, 0, 'service.close() must release all sharedServer exit listeners');
   } finally {
+    holdFlushOnce?.release.resolve();
+    holdFlushOnce = null;
     failFlush = false;
     await service.close();
     fs.rmSync(root, { recursive: true, force: true });
