@@ -12,9 +12,7 @@ import { waitUntil } from './helpers/antigravity-sync-harness.mjs';
 
 const FAKE_ACP_SCRIPT = String.raw`
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 
 const logFile = path.join(__dirname, 'probe-log.jsonl');
@@ -33,23 +31,6 @@ if (cfg.ignoreStdinEnd) {
   setInterval(() => {}, 60_000);
 }
 
-let gcReady = Promise.resolve();
-if (cfg.spawnSameGroupGrandchild && process.platform !== 'win32') {
-  const gc = spawn(
-    process.execPath,
-    ['-e', "process.on('SIGTERM', () => {}); console.log('ready'); setTimeout(() => {}, 5000);"],
-    { cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'ignore'], detached: false, windowsHide: true },
-  );
-  log({ event: 'grandchild', pid: gc.pid });
-  gcReady = new Promise((resolve) => {
-    gc.stdout.once('data', () => {
-      gc.stdout.destroy();
-      resolve();
-    });
-    gc.once('exit', () => resolve());
-  });
-}
-
 process.on('exit', (code) => log({ event: 'exit', code }));
 
 const rl = createInterface({ input: process.stdin });
@@ -60,7 +41,7 @@ rl.on('line', (line) => {
 
   if (method === 'initialize') {
     if (cfg.initAction === 'hang') return;
-    gcReady.then(() => send({ id, result: { agentInfo: { name: 'fake-agy', version: '1.5.25' } } }));
+    send({ id, result: { agentInfo: { name: 'fake-agy', version: '1.5.25' } } });
     return;
   }
   if (method === 'session/new') {
@@ -163,15 +144,6 @@ async function withProbeFixture(prefix, config, fn) {
   try {
     return await fn({ root, profile, logFile });
   } finally {
-    for (const entry of readEvents(logFile)) {
-      if (entry.event === 'grandchild' && Number.isInteger(entry.pid)) {
-        try {
-          process.kill(entry.pid, 'SIGKILL');
-        } catch {
-          /* already exited */
-        }
-      }
-    }
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 }
@@ -391,7 +363,7 @@ test('closeProbeConnection enforces bounded timeouts deterministically without a
   }
 });
 
-test('probeAcpAuth and probeAcpCatalog handle pre-abort, mid-flight abort with POSIX same-group sweep, and cleanup abort', { timeout: 15_000 }, async () => {
+test('probeAcpAuth and probeAcpCatalog handle pre-abort, mid-flight abort with POSIX group sweep, and cleanup abort', { timeout: 15_000 }, async (t) => {
   // 1. Pre-aborted signal rejects without spawning.
   await withProbeFixture('pibot-probe-preabort-', {}, async ({ profile, logFile }) => {
     const ac = new AbortController();
@@ -401,10 +373,10 @@ test('probeAcpAuth and probeAcpCatalog handle pre-abort, mid-flight abort with P
     assert.equal(fs.existsSync(logFile), false);
   });
 
-  // 2. Mid-flight abort kills leader; on POSIX, leader exit immediately sweeps SIGTERM-ignoring same-group grandchild.
+  // 2. Mid-flight abort kills direct child; on POSIX, sends group SIGTERM then sweeps -pid with SIGKILL on exit.
   await withProbeFixture(
     'pibot-probe-midabort-',
-    { newSessionAction: 'hang', ignoreStdinEnd: true, spawnSameGroupGrandchild: true },
+    { newSessionAction: 'hang', ignoreStdinEnd: true },
     async ({ profile, logFile }) => {
       const ac = new AbortController();
       const pending = probeAcpAuth(profile, { signal: ac.signal });
@@ -414,17 +386,28 @@ test('probeAcpAuth and probeAcpCatalog handle pre-abort, mid-flight abort with P
         () => readEvents(logFile).some((e) => e.event === 'rpc' && e.method === 'session/new'),
         { timeoutMs: 5_000, label: 'session/new sent' },
       );
-      ac.abort();
+      const start = readEvents(logFile).find((e) => e.event === 'start');
+      assert.ok(Number.isInteger(start?.pid) && start.pid > 0);
 
-      await assert.rejects(() => pending);
-      const events = readEvents(logFile);
-      const start = events.find((e) => e.event === 'start');
-      assert.ok(start);
+      const groupSignals = [];
+      const origKill = process.kill;
+      const killSpy = process.platform !== 'win32'
+        ? t.mock.method(process, 'kill', function (...args) {
+            if (args[0] === -start.pid) groupSignals.push(args[1]);
+            return origKill.apply(process, args);
+          })
+        : null;
+      try {
+        ac.abort();
+        await assert.rejects(() => pending);
+      } finally {
+        killSpy?.mock.restore();
+      }
+
       assert.equal(isPidAlive(start.pid), false);
       if (process.platform !== 'win32') {
-        const gc = events.find((e) => e.event === 'grandchild');
-        assert.ok(gc?.pid);
-        await waitUntil(() => !isPidAlive(gc.pid), { timeoutMs: 2_000, label: 'same-group grandchild exit' });
+        assert.equal(groupSignals[0], 'SIGTERM');
+        assert.ok(groupSignals.slice(1).includes('SIGKILL'));
       }
     },
   );
