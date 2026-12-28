@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
@@ -31,16 +30,14 @@ import {
   resolveThinkingLevelState,
   type BotThinkingChoiceValue,
 } from '../bot-settings/thinkingLevels';
+import { ThinkingLevelSlider } from '../bot-settings/ThinkingLevelSlider';
 import { useBotModelConfig, type BotModelConfigState } from '../bot-settings/useBotModelConfig';
-import { useTopLayerClose } from '../components/ui/Overlay';
 import { useAnchoredPopover } from '../layout/useAnchoredPopover';
 import { errorText, useText } from '../ui';
 import { useCoarsePointer } from '../useCoarsePointer';
 import './composer-enhancements.css';
 
 const INHERIT_MODEL_KEY = '__inherit';
-
-type PopoverView = 'main' | 'thinking';
 
 type ModelWithOptionalMeta = ModelCatalogEntry & {
   providerName?: string;
@@ -182,32 +179,21 @@ function QuickModelEffortPopoverInner({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = isControlled ? controlledOpen : uncontrolledOpen;
 
-  const [view, setView] = useState<PopoverView>('main');
-  const viewRef = useRef<PopoverView>(view);
-  viewRef.current = view;
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-  const [effortFocusIndex, setEffortFocusIndex] = useState(0);
   const [pendingStar, setPendingStar] = useState<string | null>(null);
   const [starError, setStarError] = useState('');
-  const [pendingThinkingChoice, setPendingThinkingChoice] = useState<BotThinkingChoiceValue | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const listScrollTopRef = useRef(0);
   const prevQueryRef = useRef(query);
-  const effortTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const restoreEffortFocusRef = useRef(false);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const effortOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const switchId = useRef(0);
-  const effortSwitchId = useRef(0);
   // 关闭后即使马上重开，或复用父层的另一份配置，也不再通知旧选择。
   useLayoutEffect(() => () => {
     ++switchId.current;
-    ++effortSwitchId.current;
   }, [
     open, api, identity?.profileId, identity?.kind, identity?.generation, identity?.targetDeviceId, deviceId, botId,
   ]);
@@ -272,23 +258,6 @@ function QuickModelEffortPopoverInner({
     [config, draft.thinkingLevel, effectiveModelEntry, t],
   );
 
-  const thinkingChoices = useMemo<BotThinkingChoiceValue[]>(
-    () => (thinkingState.visible && !thinkingState.readOnly
-      ? [thinkingState.followGlobal.value, ...thinkingState.options.map((opt) => opt.value)]
-      : []),
-    [thinkingState.followGlobal.value, thinkingState.options, thinkingState.readOnly, thinkingState.visible],
-  );
-
-  const selectedThinkingIndex = useMemo(() => {
-    if (thinkingChoices.length === 0) return 0;
-    const idx = thinkingState.activeChoiceValue
-      ? thinkingChoices.indexOf(thinkingState.activeChoiceValue)
-      : -1;
-    return idx >= 0 ? idx : 0;
-  }, [thinkingChoices, thinkingState.activeChoiceValue]);
-  const selectedThinkingIndexRef = useRef(selectedThinkingIndex);
-  selectedThinkingIndexRef.current = selectedThinkingIndex;
-
   // Sync when bot_directory updates externally (e.g. modified on another device or by a bot tool).
   const fallbackEffectiveRef = fallbackBot?.resolvedModel ? (fallbackBot.resolvedModel.effectiveModelRef ?? null) : undefined;
   const prevFallbackEffectiveRef = useRef<string | null | undefined>(fallbackEffectiveRef);
@@ -317,13 +286,8 @@ function QuickModelEffortPopoverInner({
       onOpenChange?.(next);
       if (!next) {
         ++switchId.current;
-        ++effortSwitchId.current;
-        setView('main');
         setQuery('');
         setStarError('');
-        setPendingThinkingChoice(null);
-        listScrollTopRef.current = 0;
-        restoreEffortFocusRef.current = false;
         if (restoreFocus) {
           requestAnimationFrame(() => {
             triggerRef.current?.focus({ preventScroll: true });
@@ -336,30 +300,12 @@ function QuickModelEffortPopoverInner({
 
   useEffect(() => {
     if (!open) {
-      setView('main');
       setQuery('');
       setStarError('');
-      setPendingThinkingChoice(null);
-      listScrollTopRef.current = 0;
-      restoreEffortFocusRef.current = false;
     } else {
       setActiveIndex(0);
     }
   }, [open]);
-
-  useEffect(() => {
-    setView('main');
-    setPendingThinkingChoice(null);
-    listScrollTopRef.current = 0;
-    restoreEffortFocusRef.current = false;
-  }, [deviceId, botId]);
-
-  useEffect(() => {
-    if (view === 'thinking' && (!thinkingState.visible || thinkingState.readOnly)) {
-      setView('main');
-      setPendingThinkingChoice(null);
-    }
-  }, [view, thinkingState.readOnly, thinkingState.visible]);
 
   const { starredRows, otherRows, allRows } = useMemo(() => {
     const trimmed = query.trim();
@@ -413,7 +359,6 @@ function QuickModelEffortPopoverInner({
   useEffect(() => {
     if (prevQueryRef.current !== query) {
       prevQueryRef.current = query;
-      listScrollTopRef.current = 0;
       if (listRef.current) {
         listRef.current.scrollTop = 0;
       }
@@ -421,50 +366,10 @@ function QuickModelEffortPopoverInner({
     }
   }, [query]);
 
-  const openThinkingView = useCallback(() => {
-    if (!thinkingState.visible || thinkingState.readOnly || disabled) return;
-    if (listRef.current) {
-      listScrollTopRef.current = listRef.current.scrollTop;
-    }
-    setEffortFocusIndex(selectedThinkingIndexRef.current);
-    setView('thinking');
-  }, [disabled, thinkingState.readOnly, thinkingState.visible]);
-
-  const returnToMainView = useCallback((restoreFocusToRow = true) => {
-    ++effortSwitchId.current;
-    restoreEffortFocusRef.current = restoreFocusToRow;
-    setPendingThinkingChoice(null);
-    setView('main');
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!open || view !== 'main') return;
-    if (listRef.current && listScrollTopRef.current > 0) {
-      listRef.current.scrollTop = listScrollTopRef.current;
-    }
-    if (restoreEffortFocusRef.current) {
-      restoreEffortFocusRef.current = false;
-      const target = effortTriggerRef.current ?? popoverRef.current;
-      target?.focus({ preventScroll: true });
-    }
-  }, [open, view]);
-
-  useEffect(() => {
-    if (!open || view !== 'thinking') return;
-    const targetIdx = selectedThinkingIndexRef.current;
-    setEffortFocusIndex(targetIdx);
-    const frame = requestAnimationFrame(() => {
-      const target = effortOptionRefs.current[targetIdx] ?? popoverRef.current;
-      target?.focus({ preventScroll: true });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [open, view]);
-
   const closePopover = useCallback((restoreFocus: boolean) => {
     setOpenState(false, restoreFocus);
   }, [setOpenState]);
   const focusPopover = useCallback(() => {
-    if (viewRef.current !== 'main') return;
     if (!isCoarse) {
       searchInputRef.current?.focus({ preventScroll: true });
     } else {
@@ -477,13 +382,6 @@ function QuickModelEffortPopoverInner({
     sideHeightLimit: 480,
     onOpenFocus: focusPopover,
     onClose: closePopover,
-  });
-
-  // Register subview above the popover's top-layer handler so Esc and Android app-back step back to main first.
-  useTopLayerClose(open && view === 'thinking', {
-    kind: 'floating',
-    getElement: () => popoverRef.current,
-    onClose: () => returnToMainView(true),
   });
 
   const handleSelectRow = useCallback(
@@ -510,31 +408,13 @@ function QuickModelEffortPopoverInner({
   const handleSelectThinking = useCallback(
     async (choiceValue: BotThinkingChoiceValue) => {
       if (busy || disabled || !config || !thinkingState.visible || thinkingState.readOnly) return;
-      if (choiceValue === thinkingState.storedChoiceValue) {
-        returnToMainView(true);
-        return;
-      }
-      const id = ++effortSwitchId.current;
-      setPendingThinkingChoice(choiceValue);
-      const nextLevel = choiceValue === INHERIT_THINKING_LEVEL ? undefined : choiceValue;
-      let saved: Awaited<ReturnType<BotModelConfigState['selectThinkingLevel']>>;
-      try {
-        saved = await state.selectThinkingLevel(nextLevel);
-      } finally {
-        if (id === effortSwitchId.current) {
-          setPendingThinkingChoice(null);
-        }
-      }
-      if (id !== effortSwitchId.current) return;
-      if (saved) {
-        returnToMainView(true);
-      }
+      if (choiceValue === thinkingState.storedChoiceValue) return;
+      await state.selectThinkingLevel(choiceValue === INHERIT_THINKING_LEVEL ? undefined : choiceValue);
     },
     [
       busy,
       config,
       disabled,
-      returnToMainView,
       state,
       thinkingState.readOnly,
       thinkingState.storedChoiceValue,
@@ -559,61 +439,21 @@ function QuickModelEffortPopoverInner({
     [api, identity, pendingStar, state],
   );
 
-  const handleThinkingGroupKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-      const count = thinkingChoices.length;
-      if (count === 0) return;
-      const current = Math.max(0, Math.min(effortFocusIndex, count - 1));
-      let next = -1;
-      if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-        next = (current + 1) % count;
-      } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-        next = (current - 1 + count) % count;
-      } else if (event.key === 'Home') {
-        next = 0;
-      } else if (event.key === 'End') {
-        next = count - 1;
-      }
-      if (next >= 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        setEffortFocusIndex(next);
-        const el = effortOptionRefs.current[next];
-        el?.focus({ preventScroll: true });
-        el?.scrollIntoView({ block: 'nearest' });
-      }
-    },
-    [effortFocusIndex, thinkingChoices.length],
-  );
-
   const handlePopoverKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        if (view === 'thinking') {
-          returnToMainView(true);
-        } else {
-          setOpenState(false, true);
-        }
+        setOpenState(false, true);
         return;
       }
-      if (view === 'thinking') {
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          const count = thinkingChoices.length;
-          if (count === 0) return;
-          const activeInGroup = effortOptionRefs.current.some((el) => el && el === document.activeElement);
-          if (!activeInGroup) {
-            event.preventDefault();
-            const idx = event.key === 'ArrowDown' ? 0 : count - 1;
-            setEffortFocusIndex(idx);
-            const el = effortOptionRefs.current[idx];
-            el?.focus({ preventScroll: true });
-            el?.scrollIntoView({ block: 'nearest' });
-          }
-        }
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const targetEl = typeof Element !== 'undefined' && event.target instanceof Element ? event.target : null;
+      if (
+        (typeof Element !== 'undefined' && activeEl instanceof Element && activeEl.closest('[role="slider"]'))
+        || targetEl?.closest('[role="slider"]')
+      ) {
         return;
       }
       if (allRows.length === 0) return;
@@ -627,13 +467,13 @@ function QuickModelEffortPopoverInner({
         const next = (activeIndex - 1 + allRows.length) % allRows.length;
         setActiveIndex(next);
         optionRefs.current[next]?.scrollIntoView({ block: 'nearest' });
-      } else if (event.key === 'Enter' && document.activeElement === searchInputRef.current) {
+      } else if (event.key === 'Enter' && activeEl === searchInputRef.current) {
         event.preventDefault();
         const target = allRows[Math.min(activeIndex, allRows.length - 1)];
         if (target) void handleSelectRow(target);
       }
     },
-    [activeIndex, allRows, handleSelectRow, returnToMainView, setOpenState, thinkingChoices.length, view],
+    [activeIndex, allRows, handleSelectRow, setOpenState],
   );
 
   const isWarn = Boolean(
@@ -732,7 +572,6 @@ function QuickModelEffortPopoverInner({
 
   const portalTarget = typeof document !== 'undefined' ? document.body : null;
   const showMainFooter = thinkingState.visible || Boolean(onOpenFullSettings) || Boolean(state.saving || state.notice);
-  effortOptionRefs.current.length = thinkingChoices.length;
 
   const noticeBanners = (
     <>
@@ -813,282 +652,143 @@ function QuickModelEffortPopoverInner({
               tabIndex={-1}
               data-ui-dialog="open"
               data-floating-ui="true"
-              data-view={view}
               className="ce-popover ce-model-popover"
               style={popoverStyle}
               onKeyDown={handlePopoverKeyDown}
             >
-              {view === 'thinking' && thinkingState.visible && !thinkingState.readOnly ? (
-                <>
-                  <div className="ce-model-subhead">
-                    <button
-                      type="button"
-                      className="ce-model-subhead-back"
-                      aria-label={t('返回模型列表', 'Back to models')}
-                      title={t('返回', 'Back')}
-                      onClick={() => returnToMainView(true)}
-                    >
-                      <ArrowLeft size={15} aria-hidden="true" />
-                    </button>
-                    <span id={titleId} className="ce-model-subhead-title">{t('思考强度', 'Thinking level')}</span>
-                    {state.saving ? (
-                      <span className="ce-model-save-hint" aria-live="polite">{t('保存中…', 'Saving…')}</span>
-                    ) : null}
-                  </div>
+              <span id={titleId} className="sr-only">{t('快速切换模型与思考强度', 'Quick model & thinking level switcher')}</span>
 
-                  {noticeBanners}
-
-                  {thinkingState.adaptationNotice ? (
-                    <div className="ce-model-effort-notice" role="status">
-                      {thinkingState.adaptationNotice}
-                    </div>
-                  ) : null}
-
-                  <div
-                    className="ce-model-effort-list"
-                    role="radiogroup"
-                    aria-labelledby={titleId}
-                    onKeyDown={handleThinkingGroupKeyDown}
-                  >
-                    {(() => {
-                      const followSelected = thinkingState.activeChoiceValue === thinkingState.followGlobal.value;
-                      const followPending = pendingThinkingChoice === thinkingState.followGlobal.value;
-                      const showFollowDetail = Boolean(
-                        thinkingState.followGlobal.detailLabel
-                        && (!thinkingState.isFollowingGlobal || !thinkingState.adaptationNotice),
-                      );
-                      return (
-                        <button
-                          ref={(el) => { effortOptionRefs.current[0] = el; }}
-                          type="button"
-                          role="radio"
-                          aria-checked={followSelected}
-                          tabIndex={effortFocusIndex === 0 ? 0 : -1}
-                          disabled={busy || disabled}
-                          className={`ce-model-effort-option is-follow${followSelected ? ' is-selected' : ''}`}
-                          onFocus={() => setEffortFocusIndex(0)}
-                          onClick={() => void handleSelectThinking(thinkingState.followGlobal.value)}
-                        >
-                          <span className="ce-model-effort-option-copy">
-                            <span className="ce-model-effort-option-title">{thinkingState.followGlobal.label}</span>
-                            {showFollowDetail ? (
-                              <span className="ce-model-effort-option-sub">{thinkingState.followGlobal.detailLabel}</span>
-                            ) : null}
-                          </span>
-                          <span className="ce-model-effort-option-meta">
-                            <span className="ce-model-effort-option-value">{thinkingState.followGlobal.valueLabel}</span>
-                            <span className="ce-model-effort-option-check" aria-hidden="true">
-                              {followPending ? (
-                                <Loader2 size={14} className="ce-spin" />
-                              ) : followSelected ? (
-                                <Check size={15} />
-                              ) : null}
-                            </span>
-                          </span>
-                        </button>
-                      );
-                    })()}
-
-                    {thinkingState.options.length > 0 ? (
-                      <div className="ce-model-effort-divider" role="separator" />
-                    ) : null}
-
-                    {thinkingState.options.map((opt, idx) => {
-                      const optionIndex = idx + 1;
-                      const selected = thinkingState.activeChoiceValue === opt.value;
-                      const isPending = pendingThinkingChoice === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          ref={(el) => { effortOptionRefs.current[optionIndex] = el; }}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          tabIndex={effortFocusIndex === optionIndex ? 0 : -1}
-                          disabled={busy || disabled}
-                          className={`ce-model-effort-option${selected ? ' is-selected' : ''}`}
-                          onFocus={() => setEffortFocusIndex(optionIndex)}
-                          onClick={() => void handleSelectThinking(opt.value)}
-                        >
-                          <span className="ce-model-effort-option-copy">
-                            <span className="ce-model-effort-option-title">{opt.label}</span>
-                          </span>
-                          <span className="ce-model-effort-option-meta">
-                            <span className="ce-model-effort-option-check" aria-hidden="true">
-                              {isPending ? (
-                                <Loader2 size={14} className="ce-spin" />
-                              ) : selected ? (
-                                <Check size={15} />
-                              ) : null}
-                            </span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <span id={titleId} className="sr-only">{t('快速切换模型与思考强度', 'Quick model & thinking level switcher')}</span>
-
-                  <div className="ce-model-search">
-                    <Search size={14} className="ce-model-search-icon" aria-hidden="true" />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder={t('搜索模型…', 'Search models…')}
-                      aria-label={t('搜索模型', 'Search models')}
-                      role="combobox"
-                      aria-expanded="true"
-                      aria-autocomplete="list"
-                      aria-controls={listboxId}
-                      aria-activedescendant={!state.loading && allRows.length > 0 ? `${listboxId}-${Math.min(activeIndex, allRows.length - 1)}` : undefined}
-                    />
-                    {query ? (
-                      <button
-                        type="button"
-                        className="ce-model-search-clear"
-                        aria-label={t('清空搜索', 'Clear search')}
-                        onClick={() => {
-                          setQuery('');
-                          searchInputRef.current?.focus();
-                        }}
-                      >
-                        <X size={13} aria-hidden="true" />
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="ce-model-close"
-                      aria-label={t('关闭', 'Close')}
-                      title={t('关闭', 'Close')}
-                      onClick={() => setOpenState(false, true)}
-                    >
-                      <X size={16} aria-hidden="true" />
-                    </button>
-                  </div>
-
-                  {noticeBanners}
-
-                  <div
-                    ref={listRef}
-                    id={listboxId}
-                    role="listbox"
-                    aria-label={t('可选模型列表', 'Available models')}
-                    className="ce-model-list"
-                    onScroll={(event) => {
-                      listScrollTopRef.current = event.currentTarget.scrollTop;
+              <div className="ce-model-search">
+                <Search size={14} className="ce-model-search-icon" aria-hidden="true" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t('搜索模型…', 'Search models…')}
+                  aria-label={t('搜索模型', 'Search models')}
+                  role="combobox"
+                  aria-expanded="true"
+                  aria-autocomplete="list"
+                  aria-controls={listboxId}
+                  aria-activedescendant={!state.loading && allRows.length > 0 ? `${listboxId}-${Math.min(activeIndex, allRows.length - 1)}` : undefined}
+                />
+                {query ? (
+                  <button
+                    type="button"
+                    className="ce-model-search-clear"
+                    aria-label={t('清空搜索', 'Clear search')}
+                    onClick={() => {
+                      setQuery('');
+                      searchInputRef.current?.focus();
                     }}
                   >
-                    {state.loading ? (
-                      <div className="ce-model-empty">
-                        <Loader2 size={15} className="ce-spin" aria-hidden="true" />
-                        <span>{t('正在加载模型列表…', 'Loading models…')}</span>
-                      </div>
-                    ) : !state.oauthRevoked && !state.notConnected && models.length === 0 ? (
-                      <div className="ce-model-empty">
-                        <span>{t('尚未配置可用模型或服务商', 'No models or providers configured yet')}</span>
-                      </div>
-                    ) : allRows.length === 0 ? (
-                      <div className="ce-model-empty">
-                        <span>{t('没有匹配的模型', 'No matching models')}</span>
-                      </div>
-                    ) : (
-                      <>
-                        {inheritRow ? (
-                          <div className="ce-model-group">{renderModelRow(inheritRow)}</div>
-                        ) : null}
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="ce-model-close"
+                  aria-label={t('关闭', 'Close')}
+                  title={t('关闭', 'Close')}
+                  onClick={() => setOpenState(false, true)}
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
 
-                        {starredRows.length > 0 ? (
-                          <div className="ce-model-group">
-                            <div className="ce-model-group-head">{t('★ 已收藏', '★ Starred')}</div>
-                            {starredRows.map(renderModelRow)}
-                          </div>
-                        ) : null}
+              {noticeBanners}
 
-                        {otherRows.length > 0 ? (
-                          <div className="ce-model-group">
-                            {starredRows.length > 0 || inheritRow ? (
-                              <div className="ce-model-group-head">{t('全部模型', 'All models')}</div>
-                            ) : null}
-                            {otherRows.map(renderModelRow)}
-                          </div>
-                        ) : null}
-                      </>
-                    )}
+              <div
+                ref={listRef}
+                id={listboxId}
+                role="listbox"
+                aria-label={t('可选模型列表', 'Available models')}
+                className="ce-model-list"
+              >
+                {state.loading ? (
+                  <div className="ce-model-empty">
+                    <Loader2 size={15} className="ce-spin" aria-hidden="true" />
+                    <span>{t('正在加载模型列表…', 'Loading models…')}</span>
                   </div>
+                ) : !state.oauthRevoked && !state.notConnected && models.length === 0 ? (
+                  <div className="ce-model-empty">
+                    <span>{t('尚未配置可用模型或服务商', 'No models or providers configured yet')}</span>
+                  </div>
+                ) : allRows.length === 0 ? (
+                  <div className="ce-model-empty">
+                    <span>{t('没有匹配的模型', 'No matching models')}</span>
+                  </div>
+                ) : (
+                  <>
+                    {inheritRow ? (
+                      <div className="ce-model-group">{renderModelRow(inheritRow)}</div>
+                    ) : null}
 
-                  {showMainFooter ? (
-                    <div className="ce-model-footer-actions">
-                      {thinkingState.visible ? (
-                        thinkingState.readOnly ? (
-                          <div
-                            className="ce-model-action-row is-readonly"
-                            data-readonly="true"
-                          >
-                            <span className="ce-model-action-copy">
-                              <span className="ce-model-action-label">{t('思考强度', 'Thinking level')}</span>
-                              {thinkingState.notice ? (
-                                <span className="ce-model-action-sub">{thinkingState.notice}</span>
-                              ) : null}
-                            </span>
-                            <span className="ce-model-action-meta">
-                              <span className="ce-model-action-value">
-                                {thinkingState.fixedLabel ?? thinkingState.summaryLabel}
-                              </span>
-                            </span>
-                          </div>
-                        ) : (
-                          <button
-                            ref={effortTriggerRef}
-                            type="button"
-                            className="ce-model-action-row ce-model-effort-entry"
-                            disabled={disabled}
-                            onClick={openThinkingView}
-                          >
-                            <span className="ce-model-action-label">{t('思考强度', 'Thinking level')}</span>
-                            <span className="ce-model-action-meta">
-                              <span className="ce-model-action-value">{thinkingState.summaryLabel}</span>
-                              <ChevronRight size={14} className="ce-model-action-chevron" aria-hidden="true" />
-                            </span>
-                          </button>
-                        )
-                      ) : null}
+                    {starredRows.length > 0 ? (
+                      <div className="ce-model-group">
+                        <div className="ce-model-group-head">{t('★ 已收藏', '★ Starred')}</div>
+                        {starredRows.map(renderModelRow)}
+                      </div>
+                    ) : null}
 
-                      {onOpenFullSettings ? (
-                        <button
-                          type="button"
-                          className="ce-model-action-row ce-model-more-link"
-                          onClick={() => {
-                            setOpenState(false, false);
-                            onOpenFullSettings();
-                          }}
-                        >
-                          <span className="ce-model-action-label">{t('更多模型设置', 'More model settings')}</span>
-                          <span className="ce-model-action-meta">
-                            {state.saving ? (
-                              <span className="ce-model-save-hint" aria-live="polite">{t('保存中…', 'Saving…')}</span>
-                            ) : state.notice ? (
-                              <span className="ce-model-save-hint is-ok" aria-live="polite">✓ {state.notice}</span>
-                            ) : null}
-                            <ChevronRight size={14} className="ce-model-action-chevron" aria-hidden="true" />
-                          </span>
-                        </button>
-                      ) : state.saving || state.notice ? (
-                        <div className="ce-model-status-row" aria-live="polite">
-                          <span className={`ce-model-save-hint${!state.saving && state.notice ? ' is-ok' : ''}`}>
-                            {state.saving ? t('保存中…', 'Saving…') : `✓ ${state.notice}`}
-                          </span>
-                        </div>
-                      ) : null}
+                    {otherRows.length > 0 ? (
+                      <div className="ce-model-group">
+                        {starredRows.length > 0 || inheritRow ? (
+                          <div className="ce-model-group-head">{t('全部模型', 'All models')}</div>
+                        ) : null}
+                        {otherRows.map(renderModelRow)}
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </div>
+
+              {showMainFooter ? (
+                <div className="ce-model-footer-actions">
+                  {thinkingState.visible ? (
+                    <div className="ce-model-thinking-panel">
+                      <ThinkingLevelSlider
+                        scope="bot"
+                        state={thinkingState}
+                        compact
+                        disabled={busy || disabled}
+                        saving={state.saving}
+                        onChange={(choice) => void handleSelectThinking(choice)}
+                      />
                     </div>
                   ) : null}
-                </>
-              )}
+
+                  {onOpenFullSettings ? (
+                    <button
+                      type="button"
+                      className="ce-model-action-row ce-model-more-link"
+                      onClick={() => {
+                        setOpenState(false, false);
+                        onOpenFullSettings();
+                      }}
+                    >
+                      <span className="ce-model-action-label">{t('更多模型设置', 'More model settings')}</span>
+                      <span className="ce-model-action-meta">
+                        {state.saving ? (
+                          <span className="ce-model-save-hint" aria-live="polite">{t('保存中…', 'Saving…')}</span>
+                        ) : state.notice ? (
+                          <span className="ce-model-save-hint is-ok" aria-live="polite">✓ {state.notice}</span>
+                        ) : null}
+                        <ChevronRight size={14} className="ce-model-action-chevron" aria-hidden="true" />
+                      </span>
+                    </button>
+                  ) : state.saving || state.notice ? (
+                    <div className="ce-model-status-row" aria-live="polite">
+                      <span className={`ce-model-save-hint${!state.saving && state.notice ? ' is-ok' : ''}`}>
+                        {state.saving ? t('保存中…', 'Saving…') : `✓ ${state.notice}`}
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>,
             portalTarget,
           )

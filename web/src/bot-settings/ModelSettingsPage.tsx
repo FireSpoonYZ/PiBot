@@ -8,11 +8,11 @@ import { ActionBar } from '../components/ui';
 import { openCenterManagement } from '../native';
 import { ErrorNotice, errorText, useText } from '../ui';
 import { ModelPicker } from './ModelPicker';
-import { Badge, Chips, Disclosure, LoadingState, Row, Section, SettingsSheet, type ChoiceOption } from './primitives';
+import { Badge, Disclosure, LoadingState, Row, SettingsSheet } from './primitives';
+import { ThinkingLevelSlider } from './ThinkingLevelSlider';
 import {
   INHERIT_THINKING_LEVEL,
   resolveThinkingLevelState,
-  type BotThinkingChoiceValue,
 } from './thinkingLevels';
 import { toolModeFromSelection, type BotModelConfigState, type ToolMode } from './useBotModelConfig';
 import './model-settings.css';
@@ -182,49 +182,20 @@ export function ModelSettingsPage({
 
   const renderThinkingSection = () => {
     if (!config || !thinkingState.visible) return null;
-    if (thinkingState.readOnly) {
-      return (
-        <Section
-          title={t('思考强度', 'Thinking level')}
-          hint={thinkingState.notice ?? undefined}
-        >
-          <Row
-            title={thinkingState.fixedLabel ?? thinkingState.summaryLabel}
-            subtitle={thinkingState.adaptationNotice && thinkingState.readOnlyNotice ? thinkingState.readOnlyNotice : undefined}
-            trailing={<Badge>{t('固定', 'Fixed')}</Badge>}
-          />
-        </Section>
-      );
-    }
-    const thinkingOptions: ChoiceOption<BotThinkingChoiceValue>[] = [
-      {
-        value: INHERIT_THINKING_LEVEL,
-        label: thinkingState.followGlobal.label,
-        hint: thinkingState.followGlobal.valueLabel,
-      },
-      ...thinkingState.options.map(option => ({
-        value: option.value,
-        label: option.label,
-      })),
-    ];
     return (
-      <Section
-        title={t('思考强度', 'Thinking level')}
-        action={<span className="bs-save-status">{thinkingState.summaryLabel}</span>}
-        bare
-        hint={thinkingState.notice ?? t('选择后立即生效。强度越高，响应越慢。', 'Applies immediately. Higher levels take longer.')}
-      >
-        <Chips
-          label={t('思考强度', 'Thinking level')}
-          value={thinkingState.activeChoiceValue}
-          options={thinkingOptions}
+      <div className="bs-card bs-thinking-card">
+        <ThinkingLevelSlider
+          scope="bot"
+          state={thinkingState}
           disabled={busy}
+          saving={state.saving}
+          hint={t('选择后立即生效。强度越高，响应越慢。', 'Applies immediately. Higher levels take longer.')}
           onChange={value => {
-            if (value === thinkingState.storedChoiceValue) return;
+            if (busy || value === thinkingState.storedChoiceValue) return;
             void state.selectThinkingLevel(value === INHERIT_THINKING_LEVEL ? undefined : value);
           }}
         />
-      </Section>
+      </div>
     );
   };
 

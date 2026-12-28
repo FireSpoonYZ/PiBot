@@ -1,4 +1,5 @@
 .bs-auth-note-actions { margin-top: var(--space-2); }
+.bs-thinking-card { padding: var(--space-3); }
 
 .model-choice { min-width: 0; }
 .model-choice > summary {

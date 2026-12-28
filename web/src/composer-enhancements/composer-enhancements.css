@@ -879,6 +879,17 @@
   background: var(--surface-overlay);
 }
 
+.ce-model-thinking-panel {
+  flex: none;
+  padding: 6px 6px 8px;
+}
+
+.ce-model-thinking-panel:not(:last-child) {
+  padding-bottom: 10px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
 .ce-model-action-row {
   flex: none;
   width: 100%;
@@ -905,17 +916,12 @@
   cursor: not-allowed;
 }
 
-.ce-model-action-row.is-readonly {
-  cursor: default;
-  color: var(--ink-secondary);
-}
-
 .ce-model-more-link {
   color: var(--ink-secondary);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .ce-model-action-row:not(.is-readonly):hover:not(:disabled) {
+  .ce-model-action-row:hover:not(:disabled) {
     background: var(--surface-1);
   }
   .ce-model-more-link:hover:not(:disabled) {
@@ -926,14 +932,6 @@
 .ce-model-action-row:focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
-}
-
-.ce-model-action-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
 }
 
 .ce-model-action-label {
@@ -947,30 +945,12 @@
   white-space: nowrap;
 }
 
-.ce-model-action-sub {
-  font-size: var(--text-2xs, 0.75rem);
-  font-weight: var(--weight-regular, 400);
-  line-height: 1.45;
-  color: var(--ink-tertiary);
-  overflow-wrap: anywhere;
-}
-
 .ce-model-action-meta {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   max-width: 50%;
-}
-
-.ce-model-action-value {
-  font-size: var(--text-xs, 0.8125rem);
-  font-weight: var(--weight-medium, 500);
-  line-height: 1.5;
-  color: var(--ink-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ce-model-action-chevron {
@@ -985,194 +965,6 @@
   padding: 2px 8px;
 }
 
-.ce-model-subhead {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-overlay);
-}
-
-.ce-model-subhead-back {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm, 8px);
-  background: transparent;
-  color: var(--ink-secondary);
-  cursor: pointer;
-  touch-action: manipulation;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out),
-    color var(--dur-fast, 150ms) var(--ease-out);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .ce-model-subhead-back:hover {
-    background: var(--surface-1);
-    color: var(--ink-primary);
-  }
-}
-
-.ce-model-subhead-back:focus-visible {
-  outline: 2px solid var(--focus-ring-color);
-  outline-offset: -2px;
-}
-
-.ce-model-subhead-title {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--text-sm, 0.875rem);
-  font-weight: var(--weight-semibold, 600);
-  line-height: 1.5;
-  color: var(--ink-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ce-model-effort-notice {
-  flex: none;
-  padding: 7px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-1);
-  color: var(--ink-secondary);
-  font-size: var(--text-2xs, 0.75rem);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.ce-model-effort-list {
-  flex: 1 1 auto;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.ce-model-effort-divider {
-  flex: none;
-  height: 1px;
-  margin: 4px 6px;
-  background: var(--border-subtle);
-}
-
-.ce-model-effort-option {
-  flex: none;
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  border: 0;
-  border-radius: var(--radius-sm, 8px);
-  background: transparent;
-  color: var(--ink-primary);
-  text-align: left;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition:
-    background-color var(--dur-fast, 150ms) var(--ease-out),
-    color var(--dur-fast, 150ms) var(--ease-out);
-}
-
-.ce-model-effort-option:disabled {
-  opacity: 0.56;
-  cursor: not-allowed;
-}
-
-.ce-model-effort-option.is-selected {
-  background: var(--signal-primary-soft);
-  color: var(--signal-primary);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .ce-model-effort-option:hover:not(:disabled):not(.is-selected) {
-    background: var(--surface-1);
-  }
-}
-
-.ce-model-effort-option:focus-visible {
-  outline: 2px solid var(--focus-ring-color);
-  outline-offset: -2px;
-}
-
-.ce-model-effort-option-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.ce-model-effort-option-title {
-  font-size: var(--text-sm, 0.875rem);
-  font-weight: var(--weight-medium, 500);
-  line-height: 1.5;
-  color: inherit;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ce-model-effort-option.is-selected .ce-model-effort-option-title {
-  font-weight: var(--weight-semibold, 600);
-  color: var(--signal-primary);
-}
-
-.ce-model-effort-option-sub {
-  font-size: var(--text-2xs, 0.75rem);
-  font-weight: var(--weight-regular, 400);
-  line-height: 1.45;
-  color: var(--ink-tertiary);
-  overflow-wrap: anywhere;
-}
-
-.ce-model-effort-option.is-selected .ce-model-effort-option-sub {
-  color: var(--signal-primary);
-  opacity: 0.85;
-}
-
-.ce-model-effort-option-meta {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ce-model-effort-option-value {
-  font-size: var(--text-xs, 0.8125rem);
-  font-weight: var(--weight-medium, 500);
-  line-height: 1.5;
-  color: var(--ink-secondary);
-  white-space: nowrap;
-}
-
-.ce-model-effort-option.is-selected .ce-model-effort-option-value {
-  color: var(--signal-primary);
-}
-
-.ce-model-effort-option-check {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--signal-primary);
-}
-
 /* Keep coarse-pointer tap-target overrides after all .ce-model-* base rules so source order never downgrades min-height. */
 @media (pointer: coarse) {
   .ce-model-star-btn,
@@ -1181,13 +973,11 @@
   .ce-popover .ce-popover-close,
   .ce-model-trigger,
   .ce-ctx-trigger,
-  .ce-model-subhead-back,
   .ce-model-inline-btn {
     min-width: var(--tap-min);
     min-height: var(--tap-min);
   }
-  .ce-model-action-row,
-  .ce-model-effort-option {
+  .ce-model-action-row {
     min-height: var(--tap-min);
   }
   .ce-model-search input {
@@ -1740,8 +1530,6 @@
   .ce-model-star-btn,
   .ce-model-close,
   .ce-model-action-row,
-  .ce-model-subhead-back,
-  .ce-model-effort-option,
   .ce-text-pill,
   .ce-text-pill-remove,
   .cf-queue-main,
