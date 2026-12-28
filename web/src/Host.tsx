@@ -5582,8 +5582,18 @@ export function HostPage({
           });
         },
       };
+      const fetchAttachment: AttachmentFetcher =
+        localAttachmentFetcher && botId === chatScreenLocalBotId
+          ? localAttachmentFetcher
+          : async (attachmentId) => {
+              const env = await BotHost.call({
+                method: 'getAttachment',
+                params: { botId, attachmentId },
+              });
+              return env.result as ImageAttachmentData;
+            };
       return {
-        target: { botId, editor, fetchAttachment: localAttachmentFetcher, onConfirmed, t },
+        target: { botId, editor, fetchAttachment, onConfirmed, t },
         abort: async () => (await BotHost.call({ method: 'abort', params: { botId } })).result as AbortBotResult,
         withdraw: async (requestId: string) => (await BotHost.call({ method: 'withdrawQueued', params: { botId, requestId } })).result as WithdrawQueuedResult,
       };
@@ -6178,18 +6188,23 @@ export function HostPage({
     }
   };
 
-  /** 本机历史/发送后附件按需取图：统一走 BotHost.call getAttachment。 */
+  const chatScreenHostKind = chatScreenBot?.hostKind ?? null;
+  const chatScreenBotId = chatScreenBot?.botId ?? null;
+  const chatScreenLocalBotId = chatScreenHostKind === 'local' ? chatScreenBotId : null;
+
+  /** 本机历史/发送后附件按需取图：统一走 BotHost.call getAttachment；仅依赖稳定标量，避免 5s 目录轮询重建清空缓存。 */
   const localAttachmentFetcher = useMemo<AttachmentFetcher | null>(() => {
-    const bot = activeBot;
-    if (!bot || bot.hostKind !== 'local') return null;
+    void connectionEpoch;
+    void activeCenter;
+    if (!chatScreenLocalBotId) return null;
     return async (attachmentId) => {
       const env = await BotHost.call({
         method: 'getAttachment',
-        params: { botId: bot.botId, attachmentId },
+        params: { botId: chatScreenLocalBotId, attachmentId },
       });
       return env.result as ImageAttachmentData;
     };
-  }, [activeBot]);
+  }, [chatScreenLocalBotId, connectionEpoch, activeCenter]);
 
   /** 远端（手机远端页）历史附件按需取图：走 remote api.call 到目标 Host。 */
   const remoteAttachmentFetcher = useCallback((api: DesktopPanelApi, identity: DesktopIdentity, botId: string): AttachmentFetcher => {
@@ -6197,6 +6212,46 @@ export function HostPage({
       return api.call(identity, 'getAttachment', { botId, attachmentId }) as Promise<ImageAttachmentData>;
     };
   }, []);
+
+  const remoteApi = remoteClientRef.current?.api ?? null;
+  const chatScreenIsRemote = chatScreenHostKind === 'remote';
+  const chatScreenRemoteProfileId = chatScreenIsRemote ? (chatScreenBot?.remoteIdentity?.profileId ?? null) : null;
+  const chatScreenRemoteKind = chatScreenIsRemote ? (chatScreenBot?.remoteIdentity?.kind ?? null) : null;
+  const chatScreenRemoteGeneration = chatScreenIsRemote ? (chatScreenBot?.remoteIdentity?.generation ?? null) : null;
+  const chatScreenRemoteTargetDeviceId = chatScreenIsRemote ? (chatScreenBot?.remoteIdentity?.targetDeviceId ?? null) : null;
+
+  /** 远端聊天历史附件按需取图：仅依赖稳定标量与 api 引用，冻结 DesktopIdentity 避免轮询新建对象导致图片闪烁。 */
+  const remoteTurnAttachmentFetcher = useMemo<AttachmentFetcher | null>(() => {
+    if (
+      !remoteApi ||
+      !remoteConnected ||
+      !chatScreenIsRemote ||
+      !chatScreenBotId ||
+      !chatScreenRemoteProfileId ||
+      !chatScreenRemoteKind ||
+      chatScreenRemoteGeneration === null ||
+      !chatScreenRemoteTargetDeviceId
+    ) {
+      return null;
+    }
+    const frozenIdentity: DesktopIdentity = Object.freeze({
+      profileId: chatScreenRemoteProfileId,
+      kind: chatScreenRemoteKind,
+      generation: chatScreenRemoteGeneration,
+      targetDeviceId: chatScreenRemoteTargetDeviceId,
+    });
+    return remoteAttachmentFetcher(remoteApi, frozenIdentity, chatScreenBotId);
+  }, [
+    remoteApi,
+    remoteConnected,
+    chatScreenIsRemote,
+    chatScreenBotId,
+    chatScreenRemoteProfileId,
+    chatScreenRemoteKind,
+    chatScreenRemoteGeneration,
+    chatScreenRemoteTargetDeviceId,
+    remoteAttachmentFetcher,
+  ]);
 
   /** 本机：上传走 BotHost.call uploadAttachment；归属冻结在发起时的聊天输入会话——
    *  切换、退出或 A→B→A 重进后完成的上传不再写入任何输入态。
@@ -7410,9 +7465,7 @@ export function HostPage({
           }}
           onOpenCenterSettings={openCenterSettings}
           turnAttachmentFetcher={
-            chatScreenBot.hostKind === 'remote' && chatScreenBot.remoteIdentity && remoteClientRef.current
-              ? remoteAttachmentFetcher(remoteClientRef.current.api, chatScreenBot.remoteIdentity, chatScreenBot.botId)
-              : localAttachmentFetcher
+            chatScreenBot.hostKind === 'remote' ? remoteTurnAttachmentFetcher : localAttachmentFetcher
           }
           onStartEditTurn={startEditingTurn}
           onOpenBubbleActions={setBubbleActionTurn}

@@ -212,9 +212,11 @@ function RemotePendingEditor({
   }, []);
   /** 选图/上传在途：禁重复选择与发送（state 驱动 UI disabled）；归属冻结到发起时的 identity/botId/composerKey。 */
   const [imageUploading, setImageUploading] = useState(false);
+  const { profileId, kind, generation, targetDeviceId } = identity;
   const remoteFetcher = useMemo<AttachmentFetcher>(() => {
-    return async (attachmentId) => api.call(identity, 'getAttachment', { botId, attachmentId }) as Promise<ImageAttachmentData>;
-  }, [api, identity, botId]);
+    const frozenIdentity: DesktopIdentity = Object.freeze({ profileId, kind, generation, targetDeviceId });
+    return async (attachmentId) => api.call(frozenIdentity, 'getAttachment', { botId, attachmentId }) as Promise<ImageAttachmentData>;
+  }, [api, profileId, kind, generation, targetDeviceId, botId]);
 
   const botNoticeKey = taskContext?.botKey || `${identity.profileId}:${identity.targetDeviceId}:${botId}`;
   const errorNoticeId = `remote-composer-error:${botNoticeKey}`;
