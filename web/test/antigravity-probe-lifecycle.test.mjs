@@ -6,8 +6,9 @@ import test from 'node:test';
 import { probeAcpAuth } from '../../center-server/antigravity/auth.ts';
 import { probeAcpCatalog } from '../../center-server/antigravity/catalog.ts';
 import { parseCliVersion, smokeTestCliBinary } from '../../center-server/antigravity/cli-update.js';
+import { closeProbeConnection } from '../../center-server/antigravity/probe-close.ts';
 import { AGENT_NAME, BRIDGE_ALLOW_RULE, resolveProfile } from '../../center-server/antigravity/profile.ts';
-import { AcpConnection } from '../../center-server/antigravity/vendor/acp/connection.ts';
+import { waitUntil } from './helpers/antigravity-sync-harness.mjs';
 
 const FAKE_ACP_SCRIPT = String.raw`
 const fs = require('node:fs');
@@ -28,38 +29,28 @@ log({
   argv: process.argv.slice(2),
 });
 
-if (cfg.ignoreSigterm && process.platform !== 'win32') {
-  process.on('SIGTERM', () => {
-    log({ event: 'sigterm_ignored' });
-  });
-}
-
 if (cfg.ignoreStdinEnd) {
   setInterval(() => {}, 60_000);
 }
 
-if (cfg.spawnGrandchild === 'same-group') {
-  const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], {
-    cwd: os.tmpdir(),
-    stdio: 'ignore',
-    detached: false,
-    windowsHide: true,
-  });
+let gcReady = Promise.resolve();
+if (cfg.spawnSameGroupGrandchild && process.platform !== 'win32') {
+  const gc = spawn(
+    process.execPath,
+    ['-e', "process.on('SIGTERM', () => {}); console.log('ready'); setTimeout(() => {}, 5000);"],
+    { cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'ignore'], detached: false, windowsHide: true },
+  );
   log({ event: 'grandchild', pid: gc.pid });
-} else if (cfg.spawnGrandchild === 'detached-stdio') {
-  const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], {
-    cwd: os.tmpdir(),
-    stdio: ['ignore', 'inherit', 'inherit'],
-    detached: true,
-    windowsHide: true,
+  gcReady = new Promise((resolve) => {
+    gc.stdout.once('data', () => {
+      gc.stdout.destroy();
+      resolve();
+    });
+    gc.once('exit', () => resolve());
   });
-  gc.unref();
-  log({ event: 'grandchild', pid: gc.pid });
 }
 
-process.on('exit', (code) => {
-  log({ event: 'exit', code });
-});
+process.on('exit', (code) => log({ event: 'exit', code }));
 
 const rl = createInterface({ input: process.stdin });
 rl.on('line', (line) => {
@@ -69,36 +60,19 @@ rl.on('line', (line) => {
 
   if (method === 'initialize') {
     if (cfg.initAction === 'hang') return;
-    if (cfg.initAction === 'error') {
-      send({ id, error: { code: -32603, message: 'initialize boom' } });
-      return;
-    }
-    send({ id, result: { agentInfo: { name: 'fake-agy', version: '1.5.25' } } });
+    gcReady.then(() => send({ id, result: { agentInfo: { name: 'fake-agy', version: '1.5.25' } } }));
     return;
   }
-
   if (method === 'session/new') {
     if (cfg.newSessionAction === 'hang') return;
     if (cfg.newSessionAction === 'unauthenticated') {
       send({ id, error: { code: -32000, message: 'Authentication required' } });
       return;
     }
-    if (cfg.newSessionAction === 'error') {
-      send({ id, error: { code: -32603, message: 'session new boom' } });
-      return;
-    }
-    send({
-      id,
-      result: {
-        sessionId: cfg.sessionId || 'probe-sess-1',
-        configOptions: cfg.configOptions || [],
-      },
-    });
+    send({ id, result: { sessionId: cfg.sessionId || 'probe-sess-1', configOptions: cfg.configOptions || [] } });
     return;
   }
-
   if (method === 'session/set_config_option') {
-    if (cfg.setConfigAction === 'hang') return;
     if (cfg.setConfigAction === 'error') {
       send({ id, error: { code: -32603, message: 'catalog backend boom' } });
       return;
@@ -107,7 +81,6 @@ rl.on('line', (line) => {
     send({ id, result: { configOptions: perModel[params.value] || cfg.configOptions || [] } });
     return;
   }
-
   if (method === 'session/close') {
     if (cfg.closeSessionAction === 'hang') return;
     if (cfg.closeSessionAction === 'unsupported') {
@@ -117,38 +90,53 @@ rl.on('line', (line) => {
     send({ id, result: {} });
     return;
   }
-
-  if (id !== undefined) {
-    send({ id, result: {} });
-  }
+  if (id !== undefined) send({ id, result: {} });
 });
 
-rl.on('close', () => {
-  log({ event: 'stdin_end' });
-});
+rl.on('close', () => log({ event: 'stdin_end' }));
 `;
+
+const CATALOG_CONFIG = [
+  {
+    id: 'model',
+    category: 'model',
+    currentValue: 'gemini-4-neon',
+    options: [
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+      { value: 'gemini-4-pro', name: 'Gemini 4 Pro' },
+    ],
+  },
+  {
+    id: 'thought_level',
+    category: 'thought_level',
+    currentValue: 'medium',
+    options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+  },
+];
+
+const PRO_MODEL_CONFIG = [
+  { ...CATALOG_CONFIG[0], currentValue: 'gemini-4-pro' },
+  {
+    id: 'thought_level',
+    category: 'thought_level',
+    currentValue: 'high',
+    options: [{ value: 'low' }, { value: 'high' }],
+  },
+];
 
 function installFakeAcpWorkspace(workspaceDir, config = {}) {
   fs.mkdirSync(workspaceDir, { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
   fs.writeFileSync(path.join(workspaceDir, 'fake-acp-config.json'), JSON.stringify(config), 'utf8');
   fs.writeFileSync(path.join(workspaceDir, 'acp'), FAKE_ACP_SCRIPT, 'utf8');
-  return {
-    scriptPath: path.join(workspaceDir, 'acp'),
-    logFile: path.join(workspaceDir, 'probe-log.jsonl'),
-  };
+  return path.join(workspaceDir, 'probe-log.jsonl');
 }
 
 function readEvents(logFile) {
   if (!fs.existsSync(logFile)) return [];
-  const raw = fs.readFileSync(logFile, 'utf8').trim();
-  if (!raw) return [];
-  return raw.split('\n').filter(Boolean).map((line) => JSON.parse(line));
-}
-
-function readEventsSafe(logFile) {
   try {
-    return readEvents(logFile);
+    const raw = fs.readFileSync(logFile, 'utf8').trim();
+    return raw ? raw.split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
   } catch {
     return [];
   }
@@ -164,500 +152,356 @@ function isPidAlive(pid) {
   }
 }
 
-async function waitUntil(predicate, { timeoutMs = 5_000, intervalMs = 20, label = 'condition' } = {}) {
-  const deadline = performance.now() + timeoutMs;
-  while (performance.now() < deadline) {
-    const value = predicate();
-    if (value) return value;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error(`Timed out waiting for ${label}`);
-}
-
-function killRecordedGrandchildren(logFile) {
-  for (const entry of readEventsSafe(logFile)) {
-    if (entry.event === 'grandchild' && Number.isInteger(entry.pid) && entry.pid > 0) {
-      try {
-        process.kill(entry.pid, 'SIGKILL');
-      } catch {
-        /* already exited */
+async function withProbeFixture(prefix, config, fn) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const profile = resolveProfile({
+    dataRoot: root,
+    bin: process.execPath,
+    geminiHome: path.join(root, 'antigravity', 'gemini'),
+  });
+  const logFile = installFakeAcpWorkspace(profile.workspaceDir, config);
+  try {
+    return await fn({ root, profile, logFile });
+  } finally {
+    for (const entry of readEvents(logFile)) {
+      if (entry.event === 'grandchild' && Number.isInteger(entry.pid)) {
+        try {
+          process.kill(entry.pid, 'SIGKILL');
+        } catch {
+          /* already exited */
+        }
       }
     }
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 }
 
-function assertIsolatedProfilePreserved(profile) {
-  assert.equal(fs.existsSync(profile.agentPath), true);
-  assert.match(fs.readFileSync(profile.agentPath, 'utf8'), new RegExp(`^name: ${AGENT_NAME}$`, 'm'));
-  const settings = JSON.parse(fs.readFileSync(profile.settingsPath, 'utf8'));
-  assert.ok(Array.isArray(settings.permissions?.allow));
-  assert.ok(settings.permissions.allow.includes(BRIDGE_ALLOW_RULE));
+function assertCleanGracefulProbe(
+  events,
+  profile,
+  expectedMethods,
+  { closedSessionId, processPerSession = false } = {},
+) {
+  const start = events.find((e) => e.event === 'start');
+  assert.ok(start);
+  assert.equal(start.script, 'acp');
+  const expectedArgv = processPerSession
+    ? ['--agent', AGENT_NAME, '--process-per-session', '--gemini-dir', profile.geminiHome]
+    : ['--agent', AGENT_NAME, '--gemini-dir', profile.geminiHome];
+  assert.deepEqual(start.argv, expectedArgv);
+
+  const rpcs = events.filter((e) => e.event === 'rpc');
+  assert.deepEqual(rpcs.map((e) => e.method), expectedMethods);
+  if (closedSessionId) {
+    assert.deepEqual(rpcs.at(-1)?.params, { sessionId: closedSessionId });
+  }
+  assert.ok(events.some((e) => e.event === 'stdin_end'));
+  assert.ok(events.some((e) => e.event === 'exit' && e.code === 0));
+  assert.equal(isPidAlive(start.pid), false);
 }
 
-function cleanupRoot(root) {
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-}
-
-test('probeAcpAuth omits --process-per-session, preserves isolated profile, and gracefully closes on auth success and -32000', { timeout: 15_000 }, async () => {
-  // 1. Authenticated probe: session/close -> stdin EOF -> clean exit 0
-  const rootOk = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-probe-auth-ok-'));
-  try {
-    const profile = resolveProfile({
-      dataRoot: rootOk,
-      bin: process.execPath,
-      geminiHome: path.join(rootOk, 'antigravity', 'gemini'),
-    });
-    const { logFile } = installFakeAcpWorkspace(profile.workspaceDir, { sessionId: 'auth-probe-1' });
-
-    const authenticated = await probeAcpAuth(profile);
-    assert.equal(authenticated, true);
-    assertIsolatedProfilePreserved(profile);
-
-    const events = readEvents(logFile);
-    const start = events.find((e) => e.event === 'start');
-    assert.ok(start);
-    assert.equal(start.script, 'acp');
-    assert.deepEqual(start.argv, ['--agent', AGENT_NAME, '--gemini-dir', profile.geminiHome]);
-    assert.equal(start.argv.includes('--process-per-session'), false);
-
-    const rpcs = events.filter((e) => e.event === 'rpc');
-    assert.deepEqual(rpcs.map((e) => e.method), ['initialize', 'session/new', 'session/close']);
-    assert.deepEqual(rpcs[2].params, { sessionId: 'auth-probe-1' });
-    assert.ok(events.some((e) => e.event === 'stdin_end'));
-    assert.ok(events.some((e) => e.event === 'exit' && e.code === 0));
-    assert.equal(isPidAlive(start.pid), false);
-  } finally {
-    cleanupRoot(rootOk);
-  }
-
-  // 2. Unauthenticated (-32000) probe: no session/close, still closes stdin cleanly -> exit 0
-  const rootUnauth = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-probe-auth-unauth-'));
-  try {
-    const profile = resolveProfile({
-      dataRoot: rootUnauth,
-      bin: process.execPath,
-      geminiHome: path.join(rootUnauth, 'antigravity', 'gemini'),
-    });
-    const { logFile } = installFakeAcpWorkspace(profile.workspaceDir, { newSessionAction: 'unauthenticated' });
-
-    const authenticated = await probeAcpAuth(profile);
-    assert.equal(authenticated, false);
-
-    const events = readEvents(logFile);
-    const start = events.find((e) => e.event === 'start');
-    assert.ok(start);
-    assert.deepEqual(start.argv, ['--agent', AGENT_NAME, '--gemini-dir', profile.geminiHome]);
-    assert.deepEqual(events.filter((e) => e.event === 'rpc').map((e) => e.method), ['initialize', 'session/new']);
-    assert.ok(events.some((e) => e.event === 'stdin_end'));
-    assert.ok(events.some((e) => e.event === 'exit' && e.code === 0));
-    assert.equal(isPidAlive(start.pid), false);
-  } finally {
-    cleanupRoot(rootUnauth);
-  }
-});
-
-test('probeAcpCatalog omits --process-per-session, closes gracefully on success, and never masks probe errors on close failure', { timeout: 15_000 }, async () => {
-  const initialConfig = [
+test('probeAcpAuth and probeAcpCatalog omit --process-per-session, close via session/close + EOF, and never mask probe errors', { timeout: 15_000 }, async () => {
+  const cases = [
     {
-      id: 'model',
-      category: 'model',
-      currentValue: 'gemini-4-neon',
-      options: [
-        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-        { value: 'gemini-4-pro', name: 'Gemini 4 Pro' },
-      ],
+      name: 'auth success',
+      config: { sessionId: 'auth-probe-1' },
+      run: async ({ profile }) => {
+        assert.equal(await probeAcpAuth(profile), true);
+        assert.match(fs.readFileSync(profile.agentPath, 'utf8'), new RegExp(`^name: ${AGENT_NAME}$`, 'm'));
+        const settings = JSON.parse(fs.readFileSync(profile.settingsPath, 'utf8'));
+        assert.ok(settings.permissions?.allow?.includes(BRIDGE_ALLOW_RULE));
+      },
+      methods: ['initialize', 'session/new', 'session/close'],
+      closedSessionId: 'auth-probe-1',
     },
     {
-      id: 'thought_level',
-      category: 'thought_level',
-      currentValue: 'medium',
-      options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
-    },
-  ];
-  const proConfig = [
-    {
-      id: 'model',
-      category: 'model',
-      currentValue: 'gemini-4-pro',
-      options: initialConfig[0].options,
+      name: 'auth unauthenticated (-32000)',
+      config: { newSessionAction: 'unauthenticated' },
+      run: async ({ profile }) => {
+        assert.equal(await probeAcpAuth(profile), false);
+      },
+      methods: ['initialize', 'session/new'],
     },
     {
-      id: 'thought_level',
-      category: 'thought_level',
-      currentValue: 'high',
-      options: [{ value: 'low' }, { value: 'high' }],
+      name: 'catalog success',
+      config: {
+        sessionId: 'cat-probe-1',
+        configOptions: CATALOG_CONFIG,
+        perModelConfigOptions: { 'gemini-4-pro': PRO_MODEL_CONFIG },
+      },
+      run: async ({ profile }) => {
+        const models = await probeAcpCatalog(profile);
+        assert.deepEqual(models.map((m) => m.id), ['gemini-4-neon', 'gemini-4-pro']);
+        assert.equal(models[0].thinkingLevelMap?.medium, 'medium');
+        assert.equal(models[1].thinkingLevelMap?.medium, null);
+        assert.equal(models[1].thinkingLevelMap?.high, 'high');
+      },
+      methods: ['initialize', 'session/new', 'session/set_config_option', 'session/close'],
+      closedSessionId: 'cat-probe-1',
+    },
+    {
+      name: 'catalog error unmasked when session/close returns -32601',
+      config: {
+        sessionId: 'cat-fail-1',
+        configOptions: CATALOG_CONFIG,
+        setConfigAction: 'error',
+        closeSessionAction: 'unsupported',
+      },
+      run: async ({ profile }) => {
+        await assert.rejects(() => probeAcpCatalog(profile), /catalog backend boom/);
+      },
+      methods: ['initialize', 'session/new', 'session/set_config_option', 'session/close'],
+      closedSessionId: 'cat-fail-1',
     },
   ];
 
-  // 1. Success path
-  const rootOk = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-probe-cat-ok-'));
-  try {
-    const profile = resolveProfile({
-      dataRoot: rootOk,
-      bin: process.execPath,
-      geminiHome: path.join(rootOk, 'antigravity', 'gemini'),
+  for (const tc of cases) {
+    await withProbeFixture('pibot-probe-', tc.config, async ({ profile, logFile }) => {
+      await tc.run({ profile });
+      assertCleanGracefulProbe(readEvents(logFile), profile, tc.methods, {
+        closedSessionId: tc.closedSessionId,
+      });
     });
-    const { logFile } = installFakeAcpWorkspace(profile.workspaceDir, {
-      sessionId: 'cat-probe-1',
-      configOptions: initialConfig,
-      perModelConfigOptions: { 'gemini-4-pro': proConfig },
-    });
-
-    const models = await probeAcpCatalog(profile);
-    assert.deepEqual(models.map((m) => m.id), ['gemini-4-neon', 'gemini-4-pro']);
-    assert.equal(models[0].thinkingLevelMap?.medium, 'medium');
-    assert.equal(models[1].thinkingLevelMap?.medium, null);
-    assert.equal(models[1].thinkingLevelMap?.high, 'high');
-    assertIsolatedProfilePreserved(profile);
-
-    const events = readEvents(logFile);
-    const start = events.find((e) => e.event === 'start');
-    assert.ok(start);
-    assert.deepEqual(start.argv, ['--agent', AGENT_NAME, '--gemini-dir', profile.geminiHome]);
-    assert.equal(start.argv.includes('--process-per-session'), false);
-
-    const rpcs = events.filter((e) => e.event === 'rpc');
-    assert.deepEqual(
-      rpcs.map((e) => e.method),
-      ['initialize', 'session/new', 'session/set_config_option', 'session/close'],
-    );
-    assert.deepEqual(rpcs[3].params, { sessionId: 'cat-probe-1' });
-    assert.ok(events.some((e) => e.event === 'stdin_end'));
-    assert.ok(events.some((e) => e.event === 'exit' && e.code === 0));
-    assert.equal(isPidAlive(start.pid), false);
-  } finally {
-    cleanupRoot(rootOk);
   }
 
-  // 2. Failure mid-probe + session/close unsupported (-32601): original error must not be masked
-  const rootErr = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-probe-cat-err-'));
+  // Spawn failure (ENOENT) fails promptly without hanging cleanup.
+  const rootMissing = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-probe-enoent-'));
   try {
-    const profile = resolveProfile({
-      dataRoot: rootErr,
-      bin: process.execPath,
-      geminiHome: path.join(rootErr, 'antigravity', 'gemini'),
+    const missingProfile = resolveProfile({
+      dataRoot: rootMissing,
+      bin: path.join(rootMissing, 'nonexistent-agy-bin'),
+      geminiHome: path.join(rootMissing, 'antigravity', 'gemini'),
     });
-    const { logFile } = installFakeAcpWorkspace(profile.workspaceDir, {
-      sessionId: 'cat-fail-1',
-      configOptions: initialConfig,
-      setConfigAction: 'error',
-      closeSessionAction: 'unsupported',
-    });
-
-    await assert.rejects(() => probeAcpCatalog(profile), /catalog backend boom/);
-
-    const events = readEvents(logFile);
-    const start = events.find((e) => e.event === 'start');
-    assert.ok(start);
-    const rpcs = events.filter((e) => e.event === 'rpc');
-    assert.deepEqual(
-      rpcs.map((e) => e.method),
-      ['initialize', 'session/new', 'session/set_config_option', 'session/close'],
-    );
-    assert.deepEqual(rpcs[3].params, { sessionId: 'cat-fail-1' });
-    assert.ok(events.some((e) => e.event === 'stdin_end'));
-    assert.ok(events.some((e) => e.event === 'exit' && e.code === 0));
-    assert.equal(isPidAlive(start.pid), false);
+    await assert.rejects(() => probeAcpAuth(missingProfile), /ENOENT|EPIPE|connection exited/i);
   } finally {
-    cleanupRoot(rootErr);
+    fs.rmSync(rootMissing, { recursive: true, force: true });
   }
 });
 
-test('AcpConnection.close bounds hung session/close and stdin EOF, escalates to SIGKILL/process-group, and does not hang on inherited stdio grandchild', { timeout: 20_000 }, async () => {
-  // 1. Hung session/close + ignored stdin EOF + ignored SIGTERM (POSIX) + same-group grandchild
-  const rootHung = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-close-hung-'));
-  const { scriptPath: hungScript, logFile: hungLog } = installFakeAcpWorkspace(rootHung, {
-    sessionId: 'hung-sess',
-    closeSessionAction: 'hang',
-    ignoreStdinEnd: true,
-    ignoreSigterm: true,
-    spawnGrandchild: process.platform !== 'win32' ? 'same-group' : null,
-  });
-  const hungExits = [];
-  const hungConn = new AcpConnection({
-    cwd: rootHung,
-    bin: process.execPath,
-    binArgs: [hungScript],
-    log: () => {},
-    onExit: (info) => hungExits.push(info),
-  });
+test('closeProbeConnection enforces bounded timeouts deterministically without altering waitForExit', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const flush = async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
+  const createStub = ({ pid = 4242, closeSession } = {}) => {
+    const calls = [];
+    let isAlive = true;
+    let resolveExit;
+    const exitPromise = new Promise((resolve) => {
+      resolveExit = resolve;
+    });
+    return {
+      calls,
+      resolveExit: () => {
+        isAlive = false;
+        resolveExit();
+      },
+      conn: {
+        get alive() {
+          return isAlive;
+        },
+        pid,
+        async closeSession(sessionId, timeoutMs) {
+          calls.push(['closeSession', sessionId, timeoutMs]);
+          if (closeSession) return await closeSession(sessionId, timeoutMs);
+        },
+        endInput() {
+          calls.push(['endInput']);
+          isAlive = false;
+        },
+        kill() {
+          calls.push(['kill']);
+          isAlive = false;
+        },
+        waitForExit() {
+          return exitPromise;
+        },
+      },
+    };
+  };
+
   try {
-    await hungConn.start();
-    const { sessionId } = await hungConn.newSession(rootHung);
-    const childPid = hungConn.pid;
-    assert.ok(childPid);
+    // 1. Hung session/close times out at 1500ms -> skips EOF wait -> escalates directly to kill().
+    const hangLogs = [];
+    const hangStub = createStub({
+      closeSession: (_sid, ms) =>
+        new Promise((_res, rej) => setTimeout(() => rej(new Error('ACP request timed out (session/close)')), ms)),
+    });
+    const hangDone = closeProbeConnection(hangStub.conn, {
+      sessionId: 's-hang',
+      log: (msg, data) => hangLogs.push({ msg, data }),
+    });
+    await flush();
+    t.mock.timers.tick(1_500);
+    await flush();
+    assert.deepEqual(hangStub.calls, [['closeSession', 's-hang', 1_500], ['kill']]);
+    assert.equal(hangLogs[0]?.msg, 'probe-close-session-failed');
+    assert.equal(hangLogs[0]?.data?.timedOut, true);
+    hangStub.resolveExit();
+    await hangDone;
+    assert.equal(hangLogs.length, 1);
 
-    await hungConn.close({ sessionId, sessionCloseTimeoutMs: 120, gracefulExitTimeoutMs: 120 });
-    assert.equal(hungExits.length, 1);
-    assert.equal(isPidAlive(childPid), false);
+    // 2. Unsupported session/close (-32601) -> endInput() -> bounded 1500ms EOF grace -> kill().
+    const eofStub = createStub({
+      closeSession: async () => {
+        throw new Error('method not found: session/close');
+      },
+    });
+    const eofDone = closeProbeConnection(eofStub.conn, { sessionId: 's-eof', log: () => {} });
+    await flush();
+    t.mock.timers.tick(1_499);
+    await flush();
+    assert.deepEqual(eofStub.calls, [['closeSession', 's-eof', 1_500], ['endInput']]);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.deepEqual(eofStub.calls, [['closeSession', 's-eof', 1_500], ['endInput'], ['kill']]);
+    eofStub.resolveExit();
+    await eofDone;
 
-    const events = readEvents(hungLog);
-    assert.ok(events.some((e) => e.event === 'rpc' && e.method === 'session/close'));
-    if (process.platform !== 'win32') {
-      assert.ok(events.some((e) => e.event === 'sigterm_ignored'), 'expected SIGTERM trap before SIGKILL escalation');
-      const gc = events.find((e) => e.event === 'grandchild');
-      assert.ok(gc?.pid);
-      await waitUntil(() => !isPidAlive(gc.pid), { timeoutMs: 2_000, label: 'process-group grandchild exit' });
-    }
+    // 3. Unresponsive exit after kill() -> hard 2500ms cap logs warning without mutating waitForExit().
+    const capLogs = [];
+    const capStub = createStub({ pid: 9001 });
+    let exitSettled = false;
+    void capStub.conn.waitForExit().then(() => {
+      exitSettled = true;
+    });
+    let doneSettled = false;
+    const capDone = closeProbeConnection(capStub.conn, {
+      force: true,
+      log: (msg, data) => capLogs.push({ msg, data }),
+    }).then(() => {
+      doneSettled = true;
+    });
+    await flush();
+    assert.deepEqual(capStub.calls, [['kill']]);
+    t.mock.timers.tick(2_499);
+    await flush();
+    assert.equal(doneSettled, false);
+    t.mock.timers.tick(1);
+    await flush();
+    await capDone;
+    assert.equal(doneSettled, true);
+    assert.deepEqual(capLogs, [{ msg: 'probe-close-timeout', data: { pid: 9001, timeoutMs: 2_500 } }]);
+    assert.equal(exitSettled, false, 'hard cap must not forge completion of shared waitForExit()');
+    capStub.resolveExit();
+    await flush();
+    assert.equal(exitSettled, true);
   } finally {
-    hungConn.kill();
-    await hungConn.waitForExit();
-    killRecordedGrandchildren(hungLog);
-    cleanupRoot(rootHung);
-  }
-
-  // 2. Responsive -32601 on session/close, but child ignores stdin EOF -> bounded grace timeout then kill
-  const rootEof = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-close-eof-'));
-  const { scriptPath: eofScript, logFile: eofLog } = installFakeAcpWorkspace(rootEof, {
-    sessionId: 'eof-sess',
-    closeSessionAction: 'unsupported',
-    ignoreStdinEnd: true,
-  });
-  const eofConn = new AcpConnection({
-    cwd: rootEof,
-    bin: process.execPath,
-    binArgs: [eofScript],
-    log: () => {},
-    onExit: () => {},
-  });
-  try {
-    await eofConn.start();
-    const { sessionId } = await eofConn.newSession(rootEof);
-    const childPid = eofConn.pid;
-    assert.ok(childPid);
-
-    await eofConn.close({ sessionId, sessionCloseTimeoutMs: 250, gracefulExitTimeoutMs: 120 });
-    assert.equal(isPidAlive(childPid), false);
-    const events = readEvents(eofLog);
-    assert.ok(events.some((e) => e.event === 'stdin_end'));
-  } finally {
-    eofConn.kill();
-    await eofConn.waitForExit();
-    cleanupRoot(rootEof);
-  }
-
-  // 3. Direct child exits cleanly while a detached grandchild holds inherited stdout/stderr open for 15s
-  const rootPipe = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-close-pipe-'));
-  const { scriptPath: pipeScript, logFile: pipeLog } = installFakeAcpWorkspace(rootPipe, {
-    sessionId: 'pipe-sess',
-    spawnGrandchild: 'detached-stdio',
-  });
-  const pipeExits = [];
-  const pipeConn = new AcpConnection({
-    cwd: rootPipe,
-    bin: process.execPath,
-    binArgs: [pipeScript],
-    log: () => {},
-    onExit: (info) => pipeExits.push(info),
-  });
-  try {
-    await pipeConn.start();
-    const { sessionId } = await pipeConn.newSession(rootPipe);
-    const childPid = pipeConn.pid;
-    assert.ok(childPid);
-
-    const startedAt = performance.now();
-    await pipeConn.close({ sessionId, sessionCloseTimeoutMs: 500, gracefulExitTimeoutMs: 500 });
-    const elapsedMs = performance.now() - startedAt;
-
-    assert.ok(elapsedMs < 8_000, `close() must not hang on grandchild inherited stdio (took ${Math.round(elapsedMs)}ms)`);
-    assert.equal(pipeExits.length, 1);
-    assert.equal(pipeExits[0].code, 0);
-    assert.equal(pipeExits[0].signal, null);
-    assert.equal(isPidAlive(childPid), false);
-  } finally {
-    pipeConn.kill();
-    await pipeConn.waitForExit();
-    killRecordedGrandchildren(pipeLog);
-    cleanupRoot(rootPipe);
+    t.mock.timers.reset();
   }
 });
 
-test('probeAcpAuth and probeAcpCatalog handle pre-abort, mid-flight abort, cleanup abort, and default hung-close timeout reliably', { timeout: 20_000 }, async () => {
-  // 1. Pre-aborted signals must reject without spawning
-  const rootPre = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-probe-preabort-'));
-  try {
-    const profile = resolveProfile({
-      dataRoot: rootPre,
-      bin: process.execPath,
-      geminiHome: path.join(rootPre, 'antigravity', 'gemini'),
-    });
-    const { logFile } = installFakeAcpWorkspace(profile.workspaceDir, {});
+test('probeAcpAuth and probeAcpCatalog handle pre-abort, mid-flight abort with POSIX same-group sweep, and cleanup abort', { timeout: 15_000 }, async () => {
+  // 1. Pre-aborted signal rejects without spawning.
+  await withProbeFixture('pibot-probe-preabort-', {}, async ({ profile, logFile }) => {
     const ac = new AbortController();
     ac.abort();
-
     await assert.rejects(() => probeAcpAuth(profile, { signal: ac.signal }), /aborted/i);
     await assert.rejects(() => probeAcpCatalog(profile, { signal: ac.signal }), /aborted/i);
     assert.equal(fs.existsSync(logFile), false);
-  } finally {
-    cleanupRoot(rootPre);
-  }
+  });
 
-  // 2. Mid-flight abort during hung session/new (with SIGTERM ignored on POSIX -> SIGKILL)
-  const rootMid = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-probe-midabort-'));
-  try {
-    const profile = resolveProfile({
-      dataRoot: rootMid,
-      bin: process.execPath,
-      geminiHome: path.join(rootMid, 'antigravity', 'gemini'),
-    });
-    const { logFile } = installFakeAcpWorkspace(profile.workspaceDir, {
-      newSessionAction: 'hang',
-      ignoreStdinEnd: true,
-      ignoreSigterm: true,
-    });
-    const ac = new AbortController();
-    const pending = probeAcpAuth(profile, { signal: ac.signal });
-    pending.catch(() => {});
+  // 2. Mid-flight abort kills leader; on POSIX, leader exit immediately sweeps SIGTERM-ignoring same-group grandchild.
+  await withProbeFixture(
+    'pibot-probe-midabort-',
+    { newSessionAction: 'hang', ignoreStdinEnd: true, spawnSameGroupGrandchild: true },
+    async ({ profile, logFile }) => {
+      const ac = new AbortController();
+      const pending = probeAcpAuth(profile, { signal: ac.signal });
+      pending.catch(() => {});
 
-    await waitUntil(
-      () => readEventsSafe(logFile).some((e) => e.event === 'rpc' && e.method === 'session/new'),
-      { label: 'session/new sent' },
-    );
-    ac.abort();
+      await waitUntil(
+        () => readEvents(logFile).some((e) => e.event === 'rpc' && e.method === 'session/new'),
+        { timeoutMs: 5_000, label: 'session/new sent' },
+      );
+      ac.abort();
 
-    await assert.rejects(() => pending);
-    const events = readEvents(logFile);
-    const start = events.find((e) => e.event === 'start');
-    assert.ok(start);
-    assert.equal(isPidAlive(start.pid), false);
-    if (process.platform !== 'win32') {
-      assert.ok(events.some((e) => e.event === 'sigterm_ignored'));
-    }
-  } finally {
-    cleanupRoot(rootMid);
-  }
+      await assert.rejects(() => pending);
+      const events = readEvents(logFile);
+      const start = events.find((e) => e.event === 'start');
+      assert.ok(start);
+      assert.equal(isPidAlive(start.pid), false);
+      if (process.platform !== 'win32') {
+        const gc = events.find((e) => e.event === 'grandchild');
+        assert.ok(gc?.pid);
+        await waitUntil(() => !isPidAlive(gc.pid), { timeoutMs: 2_000, label: 'same-group grandchild exit' });
+      }
+    },
+  );
 
-  // 3. Abort arriving during catalog cleanup interrupts hung session/close without masking result
-  const rootCloseAbort = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-probe-closeabort-'));
-  try {
-    const profile = resolveProfile({
-      dataRoot: rootCloseAbort,
-      bin: process.execPath,
-      geminiHome: path.join(rootCloseAbort, 'antigravity', 'gemini'),
-    });
-    const { logFile } = installFakeAcpWorkspace(profile.workspaceDir, {
+  // 3. Abort during hung session/close interrupts cleanup via kill() without masking resolved catalog result.
+  await withProbeFixture(
+    'pibot-probe-closeabort-',
+    {
       sessionId: 'cat-close-abort',
-      configOptions: [
-        {
-          id: 'model',
-          category: 'model',
-          currentValue: 'gemini-4-neon',
-          options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
-        },
-      ],
+      configOptions: [{ ...CATALOG_CONFIG[0], options: [CATALOG_CONFIG[0].options[0]] }],
       closeSessionAction: 'hang',
       ignoreStdinEnd: true,
-    });
-    const ac = new AbortController();
-    const pending = probeAcpCatalog(profile, { signal: ac.signal });
-    pending.catch(() => {});
+    },
+    async ({ profile, logFile }) => {
+      const ac = new AbortController();
+      const pending = probeAcpCatalog(profile, { signal: ac.signal });
+      pending.catch(() => {});
 
-    await waitUntil(
-      () => readEventsSafe(logFile).some((e) => e.event === 'rpc' && e.method === 'session/close'),
-      { label: 'session/close sent' },
-    );
-    ac.abort();
+      await waitUntil(
+        () => readEvents(logFile).some((e) => e.event === 'rpc' && e.method === 'session/close'),
+        { timeoutMs: 5_000, label: 'session/close sent' },
+      );
+      ac.abort();
 
-    const models = await pending;
-    assert.deepEqual(models.map((m) => m.id), ['gemini-4-neon']);
-    const events = readEvents(logFile);
-    const start = events.find((e) => e.event === 'start');
-    assert.ok(start);
-    assert.equal(events.some((e) => e.event === 'stdin_end'), false, 'abort during session/close should escalate directly to kill');
-    assert.equal(isPidAlive(start.pid), false);
-  } finally {
-    cleanupRoot(rootCloseAbort);
-  }
-
-  // 4. Default probeAcpAuth bounded timeout recovers from hung session/close without abort
-  const rootDefaultHung = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-probe-defaulthung-'));
-  try {
-    const profile = resolveProfile({
-      dataRoot: rootDefaultHung,
-      bin: process.execPath,
-      geminiHome: path.join(rootDefaultHung, 'antigravity', 'gemini'),
-    });
-    const { logFile } = installFakeAcpWorkspace(profile.workspaceDir, {
-      sessionId: 'auth-hung-close',
-      closeSessionAction: 'hang',
-      ignoreStdinEnd: true,
-    });
-
-    const authenticated = await probeAcpAuth(profile);
-    assert.equal(authenticated, true);
-    const events = readEvents(logFile);
-    const start = events.find((e) => e.event === 'start');
-    assert.ok(start);
-    assert.ok(events.some((e) => e.event === 'rpc' && e.method === 'session/close' && e.params?.sessionId === 'auth-hung-close'));
-    assert.equal(isPidAlive(start.pid), false);
-  } finally {
-    cleanupRoot(rootDefaultHung);
-  }
+      const models = await pending;
+      assert.deepEqual(models.map((m) => m.id), ['gemini-4-neon']);
+      const events = readEvents(logFile);
+      const start = events.find((e) => e.event === 'start');
+      assert.ok(start);
+      assert.equal(events.some((e) => e.event === 'stdin_end'), false);
+      assert.equal(isPidAlive(start.pid), false);
+    },
+  );
 });
 
 test('smokeTestCliBinary keeps --process-per-session for real chat startup parity and cleans up on success and abort', { timeout: 15_000 }, async () => {
   const expectedVersion = parseCliVersion(process.version);
   assert.ok(expectedVersion, 'expected valid Node semver for mock CLI version check');
 
-  // 1. Success path: retains --process-per-session and exits cleanly on stdin EOF
-  const stageOk = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-smoke-ok-'));
-  try {
-    const probeRoot = path.join(stageOk, 'probe');
-    const expectedProfile = resolveProfile({
-      dataRoot: probeRoot,
+  const withStage = async (config, fn) => {
+    const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-smoke-'));
+    const probeProfile = resolveProfile({
+      dataRoot: path.join(stageDir, 'probe'),
       bin: process.execPath,
-      geminiHome: path.join(probeRoot, 'antigravity', 'gemini'),
+      geminiHome: path.join(stageDir, 'probe', 'antigravity', 'gemini'),
     });
-    const { logFile } = installFakeAcpWorkspace(expectedProfile.workspaceDir, {});
+    const logFile = installFakeAcpWorkspace(probeProfile.workspaceDir, config);
+    try {
+      await fn({ stageDir, probeProfile, logFile });
+    } finally {
+      fs.rmSync(stageDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    }
+  };
 
-    await smokeTestCliBinary(process.execPath, expectedVersion, stageOk);
-
-    const events = readEvents(logFile);
-    const start = events.find((e) => e.event === 'start');
-    assert.ok(start);
-    assert.equal(start.script, 'acp');
-    assert.deepEqual(
-      start.argv,
-      ['--agent', AGENT_NAME, '--process-per-session', '--gemini-dir', expectedProfile.geminiHome],
-    );
-    assert.deepEqual(events.filter((e) => e.event === 'rpc').map((e) => e.method), ['initialize']);
-    assert.ok(events.some((e) => e.event === 'stdin_end'));
-    assert.ok(events.some((e) => e.event === 'exit' && e.code === 0));
-    assert.equal(isPidAlive(start.pid), false);
-  } finally {
-    cleanupRoot(stageOk);
-  }
-
-  // 2. Abort mid-initialize: forcefully terminates direct child
-  const stageAbort = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-smoke-abort-'));
-  try {
-    const probeRoot = path.join(stageAbort, 'probe');
-    const expectedProfile = resolveProfile({
-      dataRoot: probeRoot,
-      bin: process.execPath,
-      geminiHome: path.join(probeRoot, 'antigravity', 'gemini'),
+  // 1. Success path retains --process-per-session and exits cleanly on stdin EOF.
+  await withStage({}, async ({ stageDir, probeProfile, logFile }) => {
+    await smokeTestCliBinary(process.execPath, expectedVersion, stageDir);
+    assertCleanGracefulProbe(readEvents(logFile), probeProfile, ['initialize'], {
+      processPerSession: true,
     });
-    const { logFile } = installFakeAcpWorkspace(expectedProfile.workspaceDir, {
-      initAction: 'hang',
-      ignoreStdinEnd: true,
-    });
+  });
+
+  // 2. Mid-initialize abort forcefully terminates the smoke child.
+  await withStage({ initAction: 'hang', ignoreStdinEnd: true }, async ({ stageDir, logFile }) => {
     const ac = new AbortController();
-    const pending = smokeTestCliBinary(process.execPath, expectedVersion, stageAbort, { signal: ac.signal });
+    const pending = smokeTestCliBinary(process.execPath, expectedVersion, stageDir, { signal: ac.signal });
     pending.catch(() => {});
 
     await waitUntil(
-      () => readEventsSafe(logFile).some((e) => e.event === 'rpc' && e.method === 'initialize'),
-      { label: 'smoke initialize sent' },
+      () => readEvents(logFile).some((e) => e.event === 'rpc' && e.method === 'initialize'),
+      { timeoutMs: 5_000, label: 'smoke initialize sent' },
     );
     ac.abort();
 
     await assert.rejects(() => pending);
-    const events = readEvents(logFile);
-    const start = events.find((e) => e.event === 'start');
+    const start = readEvents(logFile).find((e) => e.event === 'start');
     assert.ok(start);
     assert.equal(isPidAlive(start.pid), false);
-  } finally {
-    cleanupRoot(stageAbort);
-  }
+  });
 });

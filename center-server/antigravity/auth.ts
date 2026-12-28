@@ -15,12 +15,8 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { stripVTControlCharacters } from "node:util";
 import { AGENT_NAME, ensureIsolatedProfile, type ResolvedProfile } from "./profile.ts";
-import {
-	AcpAuthError,
-	AcpConnection,
-	buildAcpChildEnv,
-	isAcpRequestTimeoutError,
-} from "./vendor/acp/connection.ts";
+import { closeProbeConnection, isAcpRequestTimeoutError } from "./probe-close.ts";
+import { AcpAuthError, AcpConnection, buildAcpChildEnv } from "./vendor/acp/connection.ts";
 
 const LOGIN_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_OUTPUT_CHARS = 32 * 1024;
@@ -234,9 +230,10 @@ export async function probeAcpAuth(
 		throw err;
 	} finally {
 		try {
-			await conn.close({
+			await closeProbeConnection(conn, {
 				sessionId,
-				force: forceClose || aborted || Boolean(opts.signal?.aborted),
+				force: forceClose || aborted,
+				signal: opts.signal,
 			});
 		} finally {
 			opts.signal?.removeEventListener("abort", onAbort);

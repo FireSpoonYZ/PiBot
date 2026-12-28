@@ -7,7 +7,8 @@
 
 import { ANTIGRAVITY_API, ANTIGRAVITY_PROVIDER_ID } from "./constants.ts";
 import { AGENT_NAME, ensureIsolatedProfile, type ResolvedProfile } from "./profile.ts";
-import { AcpConnection, isAcpRequestTimeoutError } from "./vendor/acp/connection.ts";
+import { closeProbeConnection, isAcpRequestTimeoutError } from "./probe-close.ts";
+import { AcpConnection } from "./vendor/acp/connection.ts";
 
 export const THINKING_LEVEL_ORDER = [
 	"off",
@@ -258,9 +259,11 @@ export async function probeAcpCatalog(
 		throw err;
 	} finally {
 		try {
-			await conn.close({
+			await closeProbeConnection(conn, {
 				sessionId,
-				force: forceClose || aborted || Boolean(opts.signal?.aborted),
+				force: forceClose || aborted,
+				signal: opts.signal,
+				log: opts.log,
 			});
 		} finally {
 			opts.signal?.removeEventListener("abort", onAbort);

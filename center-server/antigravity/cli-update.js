@@ -9,7 +9,8 @@ import path from "node:path";
 import { promisify, stripVTControlCharacters } from "node:util";
 import semver from "semver";
 import { AGENT_NAME, ensureIsolatedProfile, resolveProfile } from "./profile.ts";
-import { AcpConnection, buildAcpChildEnv, isAcpRequestTimeoutError } from "./vendor/acp/connection.ts";
+import { closeProbeConnection, isAcpRequestTimeoutError } from "./probe-close.ts";
+import { AcpConnection, buildAcpChildEnv } from "./vendor/acp/connection.ts";
 import { redactText } from "./vendor/redact.ts";
 
 const execFileAsync = promisify(execFile);
@@ -277,7 +278,7 @@ export async function smokeTestCliBinary(binPath, expectedVersion, stageDir, { s
 		throw err;
 	} finally {
 		try {
-			await conn.close({ force: forceClose || Boolean(signal?.aborted) });
+			await closeProbeConnection(conn, { force: forceClose, signal });
 		} finally {
 			signal?.removeEventListener("abort", onAbort);
 		}

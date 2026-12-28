@@ -55,21 +55,8 @@ export interface AcpConnectionOptions {
 	mcpServers?: () => AcpMcpServer[];
 }
 
-export interface AcpCloseOptions {
-	/** Optional active session to close via `session/close` before closing stdin. */
-	sessionId?: string;
-	/** Max ms to wait for `session/close` before proceeding (default: 1500ms). */
-	sessionCloseTimeoutMs?: number;
-	/** Max ms to wait for clean exit after closing stdin before escalating to `kill()` (default: 1500ms). */
-	gracefulExitTimeoutMs?: number;
-	/** Skip graceful `session/close` and stdin EOF wait; terminate immediately via `kill()`. */
-	force?: boolean;
-}
-
 const INIT_TIMEOUT_MS = 30_000;
 const SESSION_OP_TIMEOUT_MS = 20_000;
-const CLOSE_SESSION_TIMEOUT_MS = 1_500;
-const GRACEFUL_EXIT_TIMEOUT_MS = 1_500;
 const KILL_GRACE_MS = 750;
 const MAX_BUFFERED_SESSION_UPDATES = 256;
 const MAX_UNCLAIMED_NEW_SESSIONS = 64;
@@ -281,11 +268,9 @@ export class AcpConnection {
 	#router = new SessionRouter();
 	#stderrTail = "";
 	#startPromise: Promise<void> | undefined;
-	#closePromise: Promise<void> | undefined;
 	#exitPromise: Promise<void>;
 	#resolveExit!: () => void;
 	#killTimer: ReturnType<typeof setTimeout> | undefined;
-	#cancelGraceWait: (() => void) | undefined;
 	#toolImageHook: AcpToolImageHook | undefined;
 	#turnHooks = new Map<string, TurnHooks>();
 	#usageSeen = false;
@@ -309,7 +294,7 @@ export class AcpConnection {
 	}
 
 	get alive(): boolean {
-		return this.#child !== undefined && !this.#exited && !this.#processExited && !this.#killed;
+		return this.#child !== undefined && !this.#exited && !this.#killed && !this.#closing;
 	}
 
 	get pid(): number | undefined {
@@ -457,11 +442,7 @@ export class AcpConnection {
 		child.stderr?.setEncoding("utf8");
 		child.stdin?.on("error", (err) => {
 			this.#opts.log("stdin-error", { message: redactText(err.message) });
-			if (this.#closing) {
-				this.#rpc?.abortAll("stdin closed");
-				return;
-			}
-			if (!this.#exited && !this.#killed) this.#finish(redactText(err.message));
+			if (!this.#exited && !this.#killed && !this.#closing) this.#finish(redactText(err.message));
 		});
 
 		const rpc = new JsonRpcSession({
@@ -486,14 +467,29 @@ export class AcpConnection {
 		});
 		child.on("error", (err) => {
 			this.#opts.log("spawn-error", { message: redactText(err.message) });
-			this.#onProcessEnded(child, () => this.#finish(redactText(err.message)));
+			if (child.pid === undefined) {
+				this.#processExited = true;
+				this.#clearKillTimer();
+				this.#finish(redactText(err.message));
+				this.#resolveExit();
+			}
 		});
 		child.on("exit", (code, signal) => {
+			this.#processExited = true;
+			this.#clearKillTimer();
+			if ((this.#closing || this.#killed) && child.pid && process.platform !== "win32") {
+				// Best-effort sweep of same-group descendants at leader exit; never delayed on a stale PID.
+				try {
+					process.kill(-child.pid, "SIGKILL");
+				} catch {
+					/* ESRCH: process group already empty */
+				}
+			}
 			this.#opts.log("exit", { code: code ?? signal ?? "?" });
 			const where = signal ? `signal ${signal}` : code !== null ? `code ${code}` : "";
 			const tail = redactText(this.#stderrTail.trim());
 			const detail = [where, tail || "process gone"].filter(Boolean).join(": ");
-			this.#onProcessEnded(child, () => this.#finish(detail, code, signal));
+			this.#finish(detail, code, signal);
 		});
 		child.on("close", () => {
 			this.#resolveExit();
@@ -692,75 +688,24 @@ export class AcpConnection {
 		this.#rpc?.abortAll(reason);
 	}
 
-	/** Gracefully end a short-lived ACP connection with bounded fallbacks:
-	 *  try `session/close` when a session is active, close stdin for clean EOF
-	 *  exit, and escalate to `kill()` (SIGTERM -> SIGKILL) before awaiting the
-	 *  direct child exit. Never rejects so `finally` cleanup cannot mask errors. */
-	close(opts: AcpCloseOptions = {}): Promise<void> {
-		if (opts.force) {
-			this.kill();
-		}
-		this.#closePromise ??= this.#close(opts);
-		return this.#closePromise;
-	}
-
-	async #close(opts: AcpCloseOptions): Promise<void> {
+	/** Close stdin for graceful EOF shutdown on short-lived probe connections. */
+	endInput(): void {
+		if (this.#closing || this.#killed) return;
 		this.#closing = true;
-		const child = this.#child;
-		if (!child) {
-			this.kill();
-			await this.waitForExit();
-			return;
+		this.abortAll("connection closed");
+		this.#closeToolImageHook();
+		const stdin = this.#child?.stdin;
+		if (!stdin || stdin.destroyed || stdin.writableEnded) return;
+		try {
+			stdin.end();
+		} catch {
+			/* already closed */
 		}
-
-		const sessionCloseTimeoutMs = opts.sessionCloseTimeoutMs ?? CLOSE_SESSION_TIMEOUT_MS;
-		const gracefulExitTimeoutMs = opts.gracefulExitTimeoutMs ?? GRACEFUL_EXIT_TIMEOUT_MS;
-		let sessionCloseTimedOut = false;
-
-		if (
-			!opts.force &&
-			!this.#killed &&
-			!this.#processExited &&
-			opts.sessionId &&
-			this.alive &&
-			sessionCloseTimeoutMs > 0
-		) {
-			try {
-				await this.closeSession(opts.sessionId, sessionCloseTimeoutMs);
-			} catch (err) {
-				sessionCloseTimedOut = isAcpRequestTimeoutError(err);
-				try {
-					this.#opts.log("close-session-failed", {
-						sessionId: opts.sessionId,
-						timedOut: sessionCloseTimedOut,
-						message: redactText(err instanceof Error ? err.message : String(err)),
-					});
-				} catch {
-					/* never mask probe outcome from cleanup logging */
-				}
-			}
-		}
-
-		if (!this.#killed && !this.#processExited) {
-			this.abortAll("connection closed");
-			this.#closeToolImageHook();
-			this.#endStdin();
-
-			if (!opts.force && !sessionCloseTimedOut && gracefulExitTimeoutMs > 0) {
-				await this.#waitForExitOrTimeout(gracefulExitTimeoutMs);
-			}
-		}
-
-		if (!this.#processExited) {
-			this.kill();
-		}
-		await this.waitForExit();
 	}
 
 	kill(): void {
 		if (this.#killed) return;
 		this.#killed = true;
-		this.#cancelGraceWait?.();
 		this.abortAll("connection killed");
 		this.#closeToolImageHook();
 		const child = this.#child;
@@ -812,63 +757,6 @@ export class AcpConnection {
 		}
 	}
 
-	#endStdin(): void {
-		const stdin = this.#child?.stdin;
-		if (!stdin || stdin.destroyed || stdin.writableEnded) return;
-		try {
-			stdin.end();
-		} catch {
-			/* already closed */
-		}
-	}
-
-	#destroyChildStdio(child: ChildProcess): void {
-		for (const stream of [child.stdin, child.stdout, child.stderr]) {
-			if (!stream || stream.destroyed) continue;
-			try {
-				stream.destroy();
-			} catch {
-				/* ignore */
-			}
-		}
-	}
-
-	#waitForExitOrTimeout(timeoutMs: number): Promise<void> {
-		if (this.#processExited || this.#killed) return Promise.resolve();
-		return new Promise<void>((resolve) => {
-			let settled = false;
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const finish = (): void => {
-				if (settled) return;
-				settled = true;
-				if (timer !== undefined) {
-					clearTimeout(timer);
-					timer = undefined;
-				}
-				if (this.#cancelGraceWait === finish) {
-					this.#cancelGraceWait = undefined;
-				}
-				resolve();
-			};
-			this.#cancelGraceWait = finish;
-			timer = setTimeout(finish, timeoutMs);
-			timer.unref?.();
-			void this.#exitPromise.then(finish);
-		});
-	}
-
-	#onProcessEnded(child: ChildProcess, finish: () => void): void {
-		this.#processExited = true;
-		this.#clearKillTimer();
-		try {
-			finish();
-		} finally {
-			this.#destroyChildStdio(child);
-			this.#cancelGraceWait?.();
-			this.#resolveExit();
-		}
-	}
-
 	#finish(reason: string, code: number | null = null, signal: NodeJS.Signals | null = null): void {
 		if (this.#exited) return;
 		this.#exited = true;
@@ -896,10 +784,6 @@ export function parseAcpTurnUsage(value: unknown): AgyUsage | undefined {
 		...(thought === undefined ? {} : { thinking_tokens: thought }),
 		...(cacheRead === undefined ? {} : { cache_read_tokens: cacheRead }),
 	};
-}
-
-export function isAcpRequestTimeoutError(err: unknown): boolean {
-	return err instanceof Error && /ACP request timed out/i.test(err.message);
 }
 
 export function translateError(method: string, err: unknown): Error {
