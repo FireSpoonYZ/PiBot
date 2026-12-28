@@ -531,13 +531,19 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 
 		if (
 			closed ||
+			activeLogoutCount > 0 ||
 			typeof deviceId !== "string" || !deviceId ||
 			typeof sessionId !== "string" || !sessionId ||
 			!isValidId(runId) ||
 			typeof modelId !== "string" || !modelId ||
 			!Array.isArray(inputs) || inputs.length === 0
 		) {
-			stream.push({ type: "error", message: "Invalid or closed Antigravity run" });
+			stream.push({
+				type: "error",
+				message: !closed && activeLogoutCount > 0
+					? "Antigravity logout in progress"
+					: "Invalid or closed Antigravity run",
+			});
 			stream.end();
 			return;
 		}
@@ -565,7 +571,13 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		};
 		onAbortRef.current = () => abortRun("Antigravity stream closed");
 
-		const isCancelled = () => closed || signal?.aborted || Boolean(waiter?.cancelled) || Boolean(run?.aborted);
+		const isCancelled = () =>
+			closed ||
+			activeLogoutCount > 0 ||
+			sessions.get(slot.key) !== slot ||
+			signal?.aborted ||
+			Boolean(waiter?.cancelled) ||
+			Boolean(run?.aborted);
 
 		try {
 			await ready;

@@ -1215,6 +1215,62 @@ test('Real shared --process-per-session ACP handles idle eviction, unpersisted/c
     assert.ok(Date.now() - closeStart < 5_000, 'service.close() must abort shared server instead of waiting for hung session/close');
     assert.equal(activeIdleTimers.size, 0, 'service.close() must clear the pending idle timer');
     assert.equal(activeExitListeners, 0, 'service.close() must release all sharedServer exit listeners');
+
+    // 8. Logout held on beforePrompt flush rejects concurrent same-key run B without RPCs and rolls back A.
+    const logoutService = openAntigravity({
+      dataRoot: root,
+      bin: process.execPath,
+      geminiHome: path.join(root, 'antigravity', 'gemini'),
+    });
+    const logoutFlushGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    try {
+      fs.rmSync(flag('hang-close.flag'), { force: true });
+      fs.rmSync(flag('close-held.flag'), { force: true });
+      holdFlushOnce = logoutFlushGate;
+      const logoutARun = collectRunEvents(logoutService.run({
+        deviceId: DEVICE_ID,
+        sessionId: 'logout-flush-sess',
+        runId: 'logout-flush-A',
+        modelId: MODEL_A,
+        tools: [],
+        inputs: [{ text: 'hold during logout' }],
+      }));
+      await logoutFlushGate.entered.promise;
+      assert.equal(activeExitListeners, 1);
+
+      let logoutDone = false;
+      const logoutPromise = logoutService.logout().finally(() => { logoutDone = true; });
+      await waitUntil(() => activeExitListeners === 0, { label: 'logout retired slot and cleared sessions' });
+      assert.equal((await logoutARun).at(-1)?.aborted, true);
+      assert.equal(logoutDone, false, 'logout must wait for held beforePrompt flush cleanup');
+
+      const logDuringLogout = readLog().length;
+      const logoutBEv = await collectRunEvents(logoutService.run({
+        deviceId: DEVICE_ID,
+        sessionId: 'logout-flush-sess',
+        runId: 'logout-flush-B',
+        modelId: MODEL_A,
+        tools: [],
+        inputs: [{ text: 'must be rejected during logout' }],
+      }));
+      assert.equal(logoutBEv.at(-1)?.type, 'error');
+      assert.match(logoutBEv.at(-1)?.message ?? '', /logout/i);
+      assert.equal(logoutDone, false);
+      assert.equal(readLog().length, logDuringLogout, 'run during logout must not spawn or send any ACP RPC');
+
+      logoutFlushGate.release.resolve();
+      await logoutPromise;
+      assert.equal(readLog().length, logDuringLogout, 'logout cleanup must not send any post-logout ACP RPC');
+      assert.equal(
+        new SessionStore(path.join(root, 'antigravity', 'sessions.json')).get(makeSessionKey(DEVICE_ID, 'logout-flush-sess')),
+        null,
+        'rolled-back session from cancelled beforePrompt must not remain persisted after logout',
+      );
+      assert.equal(activeExitListeners, 0);
+    } finally {
+      logoutFlushGate.release.resolve();
+      await logoutService.close();
+    }
   } finally {
     holdFlushOnce?.release.resolve();
     holdFlushOnce = null;
