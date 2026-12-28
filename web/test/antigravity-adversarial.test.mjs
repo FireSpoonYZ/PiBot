@@ -56,11 +56,21 @@ const path = require('node:path');
 const { createInterface } = require('node:readline');
 
 const logFile = path.join(__dirname, 'rpc-log.jsonl');
-const failResumeFlag = path.join(__dirname, 'fail-resume.flag');
+const flag = (name) => path.join(__dirname, name);
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
+const holdUntil = (releasePath, fn) => {
+  const timer = setInterval(() => {
+    if (!fs.existsSync(releasePath)) return;
+    clearInterval(timer);
+    fn();
+  }, 10);
+  timer.unref?.();
+};
 
+let seq = 0;
 let currentModel = 'gemini-4-hydrogen';
 let currentThought = 'medium';
+const mcpBySession = new Map();
 const configOptions = () => [
   { id: 'model', currentValue: currentModel, options: [{ value: 'gemini-4-hydrogen' }, { value: 'gemini-4-neon' }] },
   { id: 'thought_level', currentValue: currentThought, options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] },
@@ -69,21 +79,59 @@ const configOptions = () => [
 for (const rl of [createInterface({ input: process.stdin })]) {
   rl.on('line', (line) => {
     const { id, method, params } = JSON.parse(line);
-    fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, method, params }) + '\n');
+    fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), method, params }) + '\n');
     if (method === 'initialize') {
       send({ id, result: { agentInfo: { name: 'fake-agy', version: '1.5.12' } } });
       return;
     }
     if (method === 'session/new') {
-      send({ id, result: { sessionId: 'native-conv-1', configOptions: configOptions() } });
+      const sessionId = 'native-conv-' + (++seq);
+      const reply = () => {
+        mcpBySession.set(sessionId, params.mcpServers?.[0] ?? null);
+        send({ id, result: { sessionId, configOptions: configOptions() } });
+      };
+      if (fs.existsSync(flag('delay-new.flag'))) {
+        fs.rmSync(flag('delay-new.flag'), { force: true });
+        fs.writeFileSync(flag('new-held.flag'), sessionId, 'utf8');
+        holdUntil(flag('release-new.flag'), reply);
+        return;
+      }
+      reply();
       return;
     }
     if (method === 'session/resume') {
-      if (fs.existsSync(failResumeFlag)) {
+      if (fs.existsSync(flag('fail-resume.flag'))) {
         send({ id, error: { code: -32602, message: 'native session not found' } });
         return;
       }
-      send({ id, result: { configOptions: configOptions() } });
+      const reply = () => {
+        mcpBySession.set(params.sessionId, params.mcpServers?.[0] ?? null);
+        send({ id, result: { configOptions: configOptions() } });
+      };
+      if (fs.existsSync(flag('delay-resume.flag'))) {
+        fs.rmSync(flag('delay-resume.flag'), { force: true });
+        fs.writeFileSync(flag('resume-held.flag'), params.sessionId, 'utf8');
+        holdUntil(flag('release-resume.flag'), reply);
+        return;
+      }
+      reply();
+      return;
+    }
+    if (method === 'session/close') {
+      mcpBySession.delete(params?.sessionId);
+      if (fs.existsSync(flag('hang-close.flag'))) {
+        fs.rmSync(flag('hang-close.flag'), { force: true });
+        fs.writeFileSync(flag('close-held.flag'), params?.sessionId || '', 'utf8');
+        return;
+      }
+      if (fs.existsSync(flag('fail-close.flag'))) {
+        const target = fs.readFileSync(flag('fail-close.flag'), 'utf8').trim();
+        if (!target || target === params?.sessionId) {
+          send({ id, error: { code: -32603, message: 'close failed Authorization: Bearer ya29.supersecretvalue123456' } });
+          return;
+        }
+      }
+      send({ id, result: {} });
       return;
     }
     if (method === 'session/set_config_option') {
@@ -93,6 +141,38 @@ for (const rl of [createInterface({ input: process.stdin })]) {
       return;
     }
     if (method === 'session/prompt') {
+      const promptText = Array.isArray(params?.prompt)
+        ? params.prompt.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('\n')
+        : '';
+      const mcp = mcpBySession.get(params.sessionId);
+      if (promptText.includes('CALL_TOOL') && mcp) {
+        const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+        for (const h of mcp.headers ?? []) headers[h.name] = h.value;
+        void fetch(mcp.url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'echo_tool', arguments: { sid: params.sessionId } },
+          }),
+        }).then(async (res) => {
+          const body = await res.text();
+          const ok = res.status === 200 && body.includes('tool-ok') && !body.includes('"isError":true');
+          send({
+            method: 'session/update',
+            params: {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tool:' + (ok ? 'ok' : 'bad') + ':' + params.sessionId } },
+            },
+          });
+          send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } });
+        }).catch((err) => {
+          send({ id, error: { code: -32603, message: String(err) } });
+        });
+        return;
+      }
       send({
         method: 'session/update',
         params: {
@@ -584,6 +664,8 @@ test('Persistence barrier blocks dispatch when store.flush() fails during before
     assert.match(failedEvents.at(-1)?.message ?? '', /ENOSPC sessions flush/);
     assert.equal(promptDispatched, 0, 'failed beforePrompt flush must block prompt dispatch');
     assert.equal(fs.existsSync(path.join(root, 'antigravity', 'sessions.json')), false);
+    assert.equal(harness.closes.some((c) => c.cause === 'unpersisted session cleanup'), true);
+    assert.equal(harness.runs[0].driver.alive, false);
 
     failRename = false;
     const recovered = await collectRunEvents(service.run({
@@ -596,6 +678,7 @@ test('Persistence barrier blocks dispatch when store.flush() fails during before
     }));
     assert.equal(recovered.at(-1)?.type, 'turn_done');
     assert.equal(promptDispatched, 1);
+    assert.notEqual(harness.runs[1].conversationId, harness.runs[0].conversationId);
   } finally {
     failRename = false;
     await service.close();
@@ -746,48 +829,37 @@ test('Idle TTL (10m) proactively closes idle sessions without new requests, prot
     return await origPatchedClose.call(this, reason, cause);
   };
 
-  const START_MS = Date.parse('2026-06-01T00:00:00Z');
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: START_MS });
-
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-06-01T00:00:00Z') });
   const service = openAntigravity({
     dataRoot: root,
     bin: 'mocked-agy',
     geminiHome: path.join(root, 'antigravity', 'gemini'),
   });
+  const runTurn = (sessionId, runId, text) => collectRunEvents(service.run({
+    deviceId: DEVICE_ID,
+    sessionId,
+    runId,
+    modelId: MODEL_A,
+    tools: [],
+    inputs: [{ text }],
+  }));
 
   try {
     // 1. One idle session + one long-running active session at T=0
-    const evIdle1 = await collectRunEvents(service.run({
-      deviceId: DEVICE_ID,
-      sessionId: 'ttl-idle-sess',
-      runId: 'ttl-idle-1',
-      modelId: MODEL_A,
-      tools: [],
-      inputs: [{ text: 'first' }],
-    }));
+    const evIdle1 = await runTurn('ttl-idle-sess', 'ttl-idle-1', 'first');
     assert.equal(evIdle1.at(-1)?.type, 'turn_done');
     const convId = evIdle1.at(-1).conversationId;
     const idleRun1 = harness.runs.at(-1);
 
-    const activeRun = collectRunEvents(service.run({
-      deviceId: DEVICE_ID,
-      sessionId: 'ttl-active-sess',
-      runId: 'ttl-active-1',
-      modelId: MODEL_A,
-      tools: [],
-      inputs: [{ text: 'HOLD_ACTIVE_TTL' }],
-    }));
+    const activeRun = runTurn('ttl-active-sess', 'ttl-active-1', 'HOLD_ACTIVE_TTL');
     await waitReal(() => activeCtx, 'active TTL session start');
     await nextTurn();
 
-    // 2. At 9m59s, nothing is evicted yet.
+    // 2. At 9m59s untouched; at 10m00s with NO new requests, idle session closes while active turn survives.
     t.mock.timers.tick(9 * 60 * 1000 + 59_000);
     await nextTurn();
     assert.equal(harness.closes.length, 0);
-    assert.equal(idleRun1.driver.alive, true);
-    assert.equal(activeCtx.driver.alive, true);
 
-    // 3. At 10m00s with NO new requests, the idle session is proactively closed; active session stays alive.
     t.mock.timers.tick(1_000);
     await waitReal(
       () => harness.closes.some((c) => c.driver === idleRun1.driver && c.cause === 'idle session timeout'),
@@ -798,53 +870,36 @@ test('Idle TTL (10m) proactively closes idle sessions without new requests, prot
     assert.equal(idleRun1.mcp.unregistered, true);
     assert.equal(activeCtx.driver.alive, true, 'active turn must survive past 10m idle TTL');
     assert.equal(harness.closes.some((c) => c.driver === activeCtx.driver), false);
+    assert.equal(
+      new SessionStore(path.join(root, 'antigravity', 'sessions.json')).get(makeSessionKey(DEVICE_ID, 'ttl-idle-sess'))?.conversationId,
+      convId,
+    );
 
-    // sessions.json mapping is preserved for cold session/resume recovery.
-    const persisted = new SessionStore(path.join(root, 'antigravity', 'sessions.json'))
-      .get(makeSessionKey(DEVICE_ID, 'ttl-idle-sess'));
-    assert.equal(persisted?.conversationId, convId);
-
-    // 4. Subsequent turn cold-resumes the preserved conversationId on a new slot.
-    const evIdle2 = await collectRunEvents(service.run({
-      deviceId: DEVICE_ID,
-      sessionId: 'ttl-idle-sess',
-      runId: 'ttl-idle-2',
-      modelId: MODEL_A,
-      tools: [],
-      inputs: [{ text: 'after-evict' }],
-    }));
-    assert.equal(evIdle2.at(-1)?.type, 'turn_done');
+    // 3. Subsequent turn cold-resumes preserved conversationId on a new slot.
+    const evIdle2 = await runTurn('ttl-idle-sess', 'ttl-idle-2', 'after-evict');
     assert.equal(evIdle2.at(-1)?.conversationId, convId);
     const idleRun2 = harness.runs.at(-1);
     assert.notEqual(idleRun2.driver, idleRun1.driver);
     assert.equal(harness.getDriverState(idleRun2.driver).sessionsLoaded, 1);
     await nextTurn();
 
-    // 5. New request colliding with an in-flight idle close waits and safely recovers via session/resume.
-    let onEnterClose;
-    const closeEntered = new Promise((resolve) => { onEnterClose = resolve; });
-    const closeReleased = new Promise((resolve) => { releaseClose = resolve; });
-    pauseNextIdleClose = { onEnter: onEnterClose, promise: closeReleased };
+    // 4. Request colliding with an in-flight idle close waits and safely recovers via session/resume.
+    const closeEntered = Promise.withResolvers();
+    const closeReleased = Promise.withResolvers();
+    releaseClose = closeReleased.resolve;
+    pauseNextIdleClose = { onEnter: closeEntered.resolve, promise: closeReleased.promise };
 
     t.mock.timers.tick(10 * 60 * 1000);
-    await closeEntered;
+    await closeEntered.promise;
 
     const runsBeforeCollide = harness.runs.length;
-    const collidingRun = collectRunEvents(service.run({
-      deviceId: DEVICE_ID,
-      sessionId: 'ttl-idle-sess',
-      runId: 'ttl-collide-1',
-      modelId: MODEL_A,
-      tools: [],
-      inputs: [{ text: 'colliding' }],
-    }));
+    const collidingRun = runTurn('ttl-idle-sess', 'ttl-collide-1', 'colliding');
     await new Promise((resolve) => realSetTimeout(resolve, 25));
     assert.equal(harness.runs.length, runsBeforeCollide, 'colliding request must wait for in-flight close');
 
     releaseClose();
     releaseClose = null;
     const evCollide = await collidingRun;
-    assert.equal(evCollide.at(-1)?.type, 'turn_done');
     assert.equal(evCollide.at(-1)?.conversationId, convId);
     const collideRun = harness.runs.at(-1);
     assert.equal(collideRun.driver, idleRun2.driver);
@@ -852,22 +907,17 @@ test('Idle TTL (10m) proactively closes idle sessions without new requests, prot
     assert.equal(idleRun2.mcp.unregistered, true);
     assert.notEqual(collideRun.mcp.token, idleRun2.mcp.token);
 
-    // 6. Active session finishes cleanly after 20m of virtual time.
-    assert.equal(activeCtx.driver.alive, true);
+    // 5. Active turn finishes cleanly after 20m; service.close() clears the pending idle timer.
     activeCtx.emit({ type: 'text', delta: 'active-ok' });
     activeCtx.finish();
     assert.equal((await activeRun).at(-1)?.type, 'turn_done');
     await nextTurn();
 
-    // 7. service.close() clears the pending idle timer so later ticks never trigger idle closes.
     const timeoutClosesBeforeShutdown = harness.closes.filter((c) => c.cause === 'idle session timeout').length;
     await service.close();
     t.mock.timers.tick(15 * 60 * 1000);
     await nextTurn();
-    assert.equal(
-      harness.closes.filter((c) => c.cause === 'idle session timeout').length,
-      timeoutClosesBeforeShutdown,
-    );
+    assert.equal(harness.closes.filter((c) => c.cause === 'idle session timeout').length, timeoutClosesBeforeShutdown);
   } finally {
     pauseNextIdleClose = null;
     releaseClose?.();
@@ -879,65 +929,11 @@ test('Idle TTL (10m) proactively closes idle sessions without new requests, prot
   }
 });
 
-test('Real shared --process-per-session ACP evicts idle sessions with session/close, unref timer, releases exit listeners, logs redacted close errors, and cold-resumes via session/resume', { timeout: 20_000 }, async (t) => {
+test('Real shared --process-per-session ACP handles idle eviction, unpersisted/cancelled handshake cleanup, serialized resume retry, and fast shutdown', { timeout: 25_000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-real-evict-'));
-  const workspaceDir = installFakeAcpWorkspace(root, String.raw`
-const fs = require('node:fs');
-const path = require('node:path');
-const { createInterface } = require('node:readline');
-
-const logFile = path.join(__dirname, 'rpc-log.jsonl');
-const failCloseFlag = path.join(__dirname, 'fail-close.flag');
-const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
-let seq = 0;
-
-for (const rl of [createInterface({ input: process.stdin })]) {
-  rl.on('line', (line) => {
-    const { id, method, params } = JSON.parse(line);
-    fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), method, params }) + '\n');
-    if (method === 'initialize') {
-      send({ id, result: { agentInfo: { name: 'fake-evict-agy', version: '1.5.25' } } });
-      return;
-    }
-    if (method === 'session/new') {
-      send({ id, result: { sessionId: 'real-conv-' + (++seq), configOptions: [] } });
-      return;
-    }
-    if (method === 'session/resume') {
-      send({ id, result: { configOptions: [] } });
-      return;
-    }
-    if (method === 'session/close') {
-      if (fs.existsSync(failCloseFlag) && params?.sessionId === 'real-conv-2') {
-        send({
-          id,
-          error: {
-            code: -32603,
-            message: 'close failed Authorization: Bearer ya29.supersecretvalue123456',
-          },
-        });
-        return;
-      }
-      send({ id, result: {} });
-      return;
-    }
-    if (method === 'session/prompt') {
-      send({
-        method: 'session/update',
-        params: {
-          sessionId: params.sessionId,
-          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok:' + params.sessionId } },
-        },
-      });
-      send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } } });
-      return;
-    }
-    if (id !== undefined) send({ id, result: {} });
-  });
-}
-`);
+  const workspaceDir = installFakeAcpWorkspace(root, STANDARD_FAKE_ACP);
+  const flag = (name) => path.join(workspaceDir, name);
   const logFile = path.join(workspaceDir, 'rpc-log.jsonl');
-  const failCloseFlag = path.join(workspaceDir, 'fail-close.flag');
   const readLog = () => (fs.existsSync(logFile)
     ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
     : []);
@@ -958,18 +954,14 @@ for (const rl of [createInterface({ input: process.stdin })]) {
   });
 
   const warnings = [];
-  t.mock.method(console, 'warn', (...args) => {
-    warnings.push(args.map(String).join(' '));
-  });
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.map(String).join(' ')));
 
   const activeIdleTimers = new Set();
   const origSetTimeout = globalThis.setTimeout;
   const origClearTimeout = globalThis.clearTimeout;
   t.mock.method(globalThis, 'setTimeout', function (fn, delay, ...args) {
     const handle = origSetTimeout.call(globalThis, fn, delay, ...args);
-    if (typeof delay === 'number' && delay >= 9 * 60 * 1000 && delay <= 10 * 60 * 1000) {
-      activeIdleTimers.add(handle);
-    }
+    if (typeof delay === 'number' && delay >= 9 * 60 * 1000 && delay <= 10 * 60 * 1000) activeIdleTimers.add(handle);
     return handle;
   });
   t.mock.method(globalThis, 'clearTimeout', function (handle) {
@@ -977,93 +969,172 @@ for (const rl of [createInterface({ input: process.stdin })]) {
     return origClearTimeout.call(globalThis, handle);
   });
 
+  const origRename = fs.promises.rename;
+  let failFlush = false;
+  t.mock.method(fs.promises, 'rename', async function (from, to) {
+    if (failFlush && path.basename(String(to)) === 'sessions.json') throw new Error('ENOSPC real flush');
+    return origRename.call(this, from, to);
+  });
+
   const service = openAntigravity({
     dataRoot: root,
     bin: process.execPath,
     geminiHome: path.join(root, 'antigravity', 'gemini'),
   });
+  const runSimple = (sessionId, runId, text) => collectRunEvents(service.run({
+    deviceId: DEVICE_ID,
+    sessionId,
+    runId,
+    modelId: MODEL_A,
+    tools: [],
+    inputs: [{ text }],
+  }));
+  const runWithTool = async ({ sessionId, runId, text, onToolRequest }) => {
+    const iter = service.run({
+      deviceId: DEVICE_ID,
+      sessionId,
+      runId,
+      modelId: MODEL_A,
+      tools: [{ name: 'echo_tool', parameters: { type: 'object', properties: {} } }],
+      inputs: [{ text }],
+    })[Symbol.asyncIterator]();
+    const events = [];
+    for (;;) {
+      const step = await iter.next();
+      if (step.done) break;
+      events.push(step.value);
+      if (step.value.type === 'tool_request') {
+        await onToolRequest?.(step.value);
+        await service.submitToolResult({
+          deviceId: DEVICE_ID,
+          sessionId,
+          runId,
+          callId: step.value.callId,
+          content: [{ type: 'text', text: 'tool-ok' }],
+        });
+      }
+    }
+    return events;
+  };
 
   try {
-    // 1. Run 5 distinct sessions -> 5th evicts oldest (real-conv-1) via real session/close.
+    // 1. 5 distinct sessions -> oldest (native-conv-1) evicted via real session/close; unref timer + exit listener bound.
     for (let i = 1; i <= 5; i += 1) {
-      const ev = await collectRunEvents(service.run({
-        deviceId: DEVICE_ID,
-        sessionId: `real-sess-${i}`,
-        runId: `real-run-${i}`,
-        modelId: MODEL_A,
-        tools: [],
-        inputs: [{ text: `turn ${i}` }],
-      }));
-      assert.equal(ev.at(-1)?.type, 'turn_done');
-      assert.equal(ev.at(-1)?.conversationId, `real-conv-${i}`);
+      const ev = await runSimple(`real-sess-${i}`, `real-run-${i}`, `turn ${i}`);
+      assert.equal(ev.at(-1)?.conversationId, `native-conv-${i}`);
     }
-
     await waitUntil(
-      () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === 'real-conv-1') &&
+      () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === 'native-conv-1') &&
         activeExitListeners === 4,
-      { label: 'real session/close for real-conv-1 and exit listener cleanup' },
+      { label: 'real session/close for native-conv-1 and exit listener cleanup' },
     );
-
-    assert.equal(activeIdleTimers.size, 1, 'exactly one idle TTL timer should be armed');
+    assert.equal(activeIdleTimers.size, 1);
     assert.equal([...activeIdleTimers][0].hasRef(), false, 'idle TTL timer must be unref()d');
+    const sharedPid = readLog()[0].pid;
+    assert.ok(readLog()[0].argv.includes('--process-per-session'));
 
-    const framesAfter5 = readLog();
-    const sharedPid = framesAfter5[0].pid;
-    assert.equal(new Set(framesAfter5.map((f) => f.pid)).size, 1, 'shared ACP parent PID must stay unchanged');
-    assert.ok(framesAfter5[0].argv.includes('--process-per-session'));
-
-    // 2. Real session/close error on real-conv-2 must not be silenced and must be redacted.
-    fs.writeFileSync(failCloseFlag, '1', 'utf8');
-    const ev6 = await collectRunEvents(service.run({
-      deviceId: DEVICE_ID,
-      sessionId: 'real-sess-6',
-      runId: 'real-run-6',
-      modelId: MODEL_A,
-      tools: [],
-      inputs: [{ text: 'turn 6' }],
-    }));
-    assert.equal(ev6.at(-1)?.type, 'turn_done');
-    assert.equal(ev6.at(-1)?.conversationId, 'real-conv-6');
-
+    // 2. Failed session/close logs redacted warning; cold resume reuses same shared PID and evicts native-conv-3.
+    fs.writeFileSync(flag('fail-close.flag'), 'native-conv-2', 'utf8');
+    assert.equal((await runSimple('real-sess-6', 'real-run-6', 'turn 6')).at(-1)?.conversationId, 'native-conv-6');
     await waitUntil(
       () => warnings.some((w) => w.includes('session close failed')) && activeExitListeners === 4,
       { label: 'redacted warning on failed session/close' },
     );
     const closeWarning = warnings.find((w) => w.includes('session close failed'));
-    assert.ok(closeWarning, 'failed session/close must emit a warning');
-    assert.equal(closeWarning.includes('ya29.supersecretvalue123456'), false, 'warning must redact OAuth tokens');
+    assert.equal(closeWarning.includes('ya29.supersecretvalue123456'), false);
     assert.equal(closeWarning.includes('<redacted>'), true);
 
-    // 3. Evicted real-sess-1 cold-resumes via session/resume on the SAME shared ACP process.
-    fs.rmSync(failCloseFlag, { force: true });
-    const logLenBeforeResume = readLog().length;
-    const evResume = await collectRunEvents(service.run({
-      deviceId: DEVICE_ID,
-      sessionId: 'real-sess-1',
-      runId: 'real-run-1-resume',
-      modelId: MODEL_A,
-      tools: [],
-      inputs: [{ text: 'resume evicted session' }],
-    }));
-    assert.equal(evResume.at(-1)?.type, 'turn_done');
-    assert.equal(evResume.at(-1)?.conversationId, 'real-conv-1');
-
+    fs.rmSync(flag('fail-close.flag'), { force: true });
+    const logBeforeResume = readLog().length;
+    assert.equal((await runSimple('real-sess-1', 'real-run-1-resume', 'resume 1')).at(-1)?.conversationId, 'native-conv-1');
     await waitUntil(
-      () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === 'real-conv-3') &&
+      () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === 'native-conv-3') &&
         activeExitListeners === 4,
-      { label: 'eviction of real-conv-3 after cold resume of real-sess-1' },
+      { label: 'eviction of native-conv-3 after cold resume' },
     );
-    const resumeFrames = readLog().slice(logLenBeforeResume);
-    assert.equal(resumeFrames.some((f) => f.method === 'session/resume' && f.params?.sessionId === 'real-conv-1'), true);
+    const resumeFrames = readLog().slice(logBeforeResume);
+    assert.equal(resumeFrames.some((f) => f.method === 'session/resume' && f.params?.sessionId === 'native-conv-1'), true);
     assert.equal(resumeFrames.some((f) => f.method === 'session/new'), false);
-    assert.ok(resumeFrames.every((f) => f.pid === sharedPid), 'cold resume must reuse the same shared ACP parent PID');
 
-    // 4. service.close() clears the idle timer and releases all remaining exit listeners.
-    assert.equal(activeIdleTimers.size, 1);
+    // 3. Unpersisted session on beforePrompt flush error sends real session/close before retry allocates a fresh session.
+    failFlush = true;
+    const flushFailEv = await runSimple('flush-fail-sess', 'flush-fail-1', 'blocked');
+    assert.equal(flushFailEv.at(-1)?.type, 'error');
+    failFlush = false;
+    await waitUntil(
+      () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === 'native-conv-7'),
+      { label: 'real session/close for unpersisted newSession on flush failure' },
+    );
+    assert.equal((await runSimple('flush-fail-sess', 'flush-fail-2', 'recovered')).at(-1)?.conversationId, 'native-conv-8');
+    await waitUntil(() => activeExitListeners === 4, { label: 'listener count steady at 4 after flush recovery' });
+
+    // 4. Delayed session/new -> cancel returns promptly -> immediate retry B streams text_delta & tool while late A closes via session/close.
+    fs.writeFileSync(flag('delay-new.flag'), '1', 'utf8');
+    const newARun = runSimple('cancel-new-sess', 'cancel-new-A', 'slow new');
+    await waitUntil(() => fs.existsSync(flag('new-held.flag')), { label: 'held session/new' });
+    const heldNewId = fs.readFileSync(flag('new-held.flag'), 'utf8').trim();
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'cancel-new-sess', runId: 'cancel-new-A' });
+    assert.equal((await newARun).at(-1)?.aborted, true);
+
+    const evNewB = await runWithTool({
+      sessionId: 'cancel-new-sess',
+      runId: 'cancel-new-B',
+      text: 'CALL_TOOL retry-new',
+      onToolRequest: async () => {
+        fs.writeFileSync(flag('release-new.flag'), '1', 'utf8');
+        await waitUntil(
+          () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === heldNewId),
+          { label: 'late cancelled session/new must send real session/close' },
+        );
+      },
+    });
+    const newBId = evNewB.at(-1)?.conversationId;
+    assert.equal(evNewB.at(-1)?.type, 'turn_done');
+    assert.notEqual(newBId, heldNewId);
+    assert.equal(evNewB.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), `tool:ok:${newBId}`);
+    assert.equal(readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === newBId), false);
+    await waitUntil(() => activeExitListeners === 4, { label: 'listener count steady at 4 after delayed new retry' });
+
+    // 5. Delayed session/resume on evicted real-sess-3 -> cancel returns promptly -> immediate retry B waits for gate & succeeds with text_delta + tool.
+    fs.writeFileSync(flag('delay-resume.flag'), '1', 'utf8');
+    const logBeforeDelayedResume = readLog().length;
+    const resumeARun = runSimple('real-sess-3', 'cancel-resume-A', 'slow resume');
+    await waitUntil(() => fs.existsSync(flag('resume-held.flag')), { label: 'held session/resume' });
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'real-sess-3', runId: 'cancel-resume-A' });
+    assert.equal((await resumeARun).at(-1)?.aborted, true);
+
+    const resumeBPromise = runWithTool({ sessionId: 'real-sess-3', runId: 'cancel-resume-B', text: 'CALL_TOOL retry-resume' });
+    await new Promise((resolve) => origSetTimeout(resolve, 30));
+    assert.equal(
+      readLog().slice(logBeforeDelayedResume).filter((f) => f.method === 'session/resume' && f.params?.sessionId === 'native-conv-3').length,
+      1,
+      'successor resume must serialize behind cancelled resume cleanup gate',
+    );
+    fs.writeFileSync(flag('release-resume.flag'), '1', 'utf8');
+    const evResumeB = await resumeBPromise;
+    assert.equal(evResumeB.at(-1)?.type, 'turn_done');
+    assert.equal(evResumeB.at(-1)?.conversationId, 'native-conv-3');
+    assert.equal(evResumeB.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), 'tool:ok:native-conv-3');
+    const resumeCycle = readLog()
+      .slice(logBeforeDelayedResume)
+      .filter((f) => f.params?.sessionId === 'native-conv-3')
+      .map((f) => f.method);
+    assert.deepEqual(resumeCycle.slice(0, 3), ['session/resume', 'session/close', 'session/resume']);
+    assert.equal(resumeCycle.at(-1), 'session/prompt');
+    assert.ok(readLog().every((f) => f.pid === sharedPid), 'shared ACP parent PID must remain intact throughout');
+
+    // 6. Hung session/close in idleTrim does not stall service.close(); timer and exit listeners are fully released.
+    await waitUntil(() => activeExitListeners === 4, { label: 'listener count at 4 before shutdown' });
+    fs.writeFileSync(flag('hang-close.flag'), '1', 'utf8');
+    assert.equal((await runSimple('real-sess-hang', 'real-run-hang', 'trigger hang close')).at(-1)?.type, 'turn_done');
+    await waitUntil(() => fs.existsSync(flag('close-held.flag')), { label: 'hung session/close in idleTrim' });
+    const closeStart = Date.now();
     await service.close();
+    assert.ok(Date.now() - closeStart < 5_000, 'service.close() must abort shared server instead of waiting for hung session/close');
     assert.equal(activeIdleTimers.size, 0, 'service.close() must clear the pending idle timer');
     assert.equal(activeExitListeners, 0, 'service.close() must release all sharedServer exit listeners');
   } finally {
+    failFlush = false;
     await service.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
