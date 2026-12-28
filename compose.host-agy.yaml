@@ -1,0 +1,22 @@
+# Optional host-only Antigravity CLI (agy) override:
+#   docker compose -f compose.yaml -f compose.host-agy.yaml up -d
+# Combine with built-in Caddy HTTPS when used:
+#   docker compose -f compose.yaml -f compose.https.yaml -f compose.host-agy.yaml up -d
+#
+# Mounts a verified Linux native host binary read-only at /usr/local/bin/agy and
+# pins PIBOT_AGY_BIN=/usr/local/bin/agy so Center never switches to /data/antigravity/cli.
+# bind.create_host_path: false fails fast when the host file is missing instead of
+# creating an empty directory. Center keeps its isolated /data/antigravity/gemini profile;
+# never mount or share host ~/.gemini credentials. Recreate center (--force-recreate)
+# after replacing the host binary. See docs/antigravity-center.md.
+services:
+  center:
+    environment:
+      PIBOT_AGY_BIN: /usr/local/bin/agy
+    volumes:
+      - type: bind
+        source: /usr/local/bin/agy
+        target: /usr/local/bin/agy
+        read_only: true
+        bind:
+          create_host_path: false

@@ -40,9 +40,10 @@ RUN mkdir -p /opt/bitwarden-cli && cd /opt/bitwarden-cli \
 # Bundled Antigravity CLI (agy) for the Center-only Antigravity ACP provider.
 # Enabled by default as the startup fallback binary (runtime idle updates are
 # managed by Center under <CENTER_DATA_ROOT>/antigravity/cli). Pass
-# `--build-arg INSTALL_AGY=false` to omit it, or bind-mount a verified host
-# binary read-only at /usr/local/bin/agy. URLs and SHA-512 checksums match the
-# official Linux manifests (https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_{amd64,arm64}.json).
+# `--build-arg INSTALL_AGY=false` to omit it, or bind-mount a verified Linux
+# host binary read-only at /usr/local/bin/agy with PIBOT_AGY_BIN=/usr/local/bin/agy
+# (see compose.host-agy.yaml). URLs and SHA-512 checksums match the official
+# Linux manifests (https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_{amd64,arm64}.json).
 ARG INSTALL_AGY=true
 ARG AGY_VERSION=1.6.1
 ARG AGY_AMD64_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz
