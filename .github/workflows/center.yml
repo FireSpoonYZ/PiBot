@@ -54,7 +54,7 @@ jobs:
           load: true
           tags: pibot-center:ci-release
           cache-from: type=gha
-      - name: Verify published image default Mijia path and opt-out
+      - name: Verify published image agy mount contract, Mijia path and opt-out
         shell: bash
         run: |
           set -euo pipefail
@@ -62,27 +62,52 @@ jobs:
           vol_opt="pibot-ci-opt-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           c_rel="pibot-ci-rel-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           c_opt="pibot-ci-opt-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          c_rw="pibot-ci-rw-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          fixture_dir="$(mktemp -d)"
+          chmod 0755 "$fixture_dir"
           cleanup() {
-            docker rm -f "$c_rel" "$c_opt" >/dev/null 2>&1 || true
+            docker rm -f "$c_rel" "$c_opt" "$c_rw" >/dev/null 2>&1 || true
             docker volume rm -f "$vol_rel" "$vol_opt" >/dev/null 2>&1 || true
+            rm -rf "$fixture_dir" >/dev/null 2>&1 || true
             docker rmi -f pibot-center:ci-release >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
 
           docker run --rm --entrypoint sh pibot-center:ci-release -c \
-            'test ! -e /opt/pibot-mijia/bin/python && test "$(stat -c %U:%a /opt/pibot-mijia)" = "node:700"'
+            'test ! -e /usr/local/bin/agy && ! command -v agy >/dev/null 2>&1 && test ! -e /opt/pibot-mijia/bin/python && test "$(stat -c %U:%a /opt/pibot-mijia)" = "node:700"'
+
+          mkdir -p "$fixture_dir/prod"
+          cp compose.yaml compose.https.yaml compose.host-agy.yaml Caddyfile center.env.example "$fixture_dir/prod/"
+          cp "$fixture_dir/prod/center.env.example" "$fixture_dir/prod/center.env"
+          docker compose -f "$fixture_dir/prod/compose.yaml" -f "$fixture_dir/prod/compose.https.yaml" config --format json | jq -e '
+            .services.https.image == "caddy:2-alpine"
+            and .services.center.init == true
+            and ((.services.center.volumes // []) | any(.target == "/usr/local/bin/agy") | not)
+          ' >/dev/null
+          docker compose -f "$fixture_dir/prod/compose.yaml" -f "$fixture_dir/prod/compose.https.yaml" -f "$fixture_dir/prod/compose.host-agy.yaml" config --format json | jq -e '
+            .services.center.environment.PIBOT_AGY_BIN == "/usr/local/bin/agy"
+            and (.services.center.volumes | any(
+              .type == "bind" and .source == "/usr/local/bin/agy" and .target == "/usr/local/bin/agy"
+              and .read_only == true and (.bind.create_host_path // false) == false
+            ))
+          ' >/dev/null
+
+          wait_setup() {
+            local cname="$1" label="$2"
+            for _ in $(seq 1 30); do
+              if docker exec "$cname" node -e "fetch('http://127.0.0.1:8080/api/health').then(r=>r.json()).then(d=>{if(d.status!=='setup')process.exit(1)}).catch(()=>process.exit(1))"; then
+                return 0
+              fi
+              sleep 0.5
+            done
+            echo "${label} did not reach setup status immediately" >&2
+            exit 1
+          }
 
           docker volume create "$vol_rel" >/dev/null
-          docker run -d --name "$c_rel" -v "$vol_rel:/data" pibot-center:ci-release >/dev/null
-          health_ok=0
-          for _ in $(seq 1 30); do
-            if docker exec "$c_rel" node -e "fetch('http://127.0.0.1:8080/api/health').then(r=>r.json()).then(d=>{if(d.status!=='setup')process.exit(1)}).catch(()=>process.exit(1))"; then
-              health_ok=1
-              break
-            fi
-            sleep 0.5
-          done
-          [ "$health_ok" -eq 1 ] || { echo "Published Center image did not reach setup status immediately"; exit 1; }
+          docker run -d --name "$c_rel" -e PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE= -v "$vol_rel:/data" pibot-center:ci-release >/dev/null
+          wait_setup "$c_rel" "Published Center image (unmounted)"
+          docker exec "$c_rel" sh -c 'tr "\0" "\n" < /proc/1/environ | grep -qx "PIBOT_AGY_BIN=/usr/local/bin/agy" && tr "\0" "\n" < /proc/1/environ | grep -qx "PIBOT_AGY_AUTO_UPDATE=false" && tr "\0" "\n" < /proc/1/environ | grep -qx "PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE=1"'
 
           mijia_ok=0
           for _ in $(seq 1 240); do
@@ -98,17 +123,23 @@ jobs:
           docker exec "$c_rel" sh -c 'tmp=$(mktemp -d) && mkdir -m 700 "$tmp/.miot-mcp" && HOME="$tmp" MIJIA_LOG_LEVEL=CRITICAL /opt/pibot-mijia/bin/python -I -c "import mcp, mijiaAPI, mcp_server.mcp_server" && rm -rf "$tmp"'
           docker exec "$c_rel" sh -c 'test "$(ls -A /data | grep -vx lost+found)" = "center-setup-token"'
 
+          agy_fixture="$fixture_dir/agy"
+          printf '%s\n' '#!/bin/sh' 'if [ "${1:-}" = "--version" ]; then echo "0.0.0-ci-fixture"; exit 0; fi' 'exit 1' > "$agy_fixture"
+          chmod 0755 "$agy_fixture"
+
+          docker run -d --name "$c_rw" -e PIBOT_MIJIA_INSTALL=false -e PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE= \
+            --mount "type=bind,source=$agy_fixture,target=/usr/local/bin/agy" pibot-center:ci-release >/dev/null
+          wait_setup "$c_rw" "Center image (writable mount)"
+          docker exec "$c_rw" sh -c 'tr "\0" "\n" < /proc/1/environ | grep -qx "PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE=1"'
+          docker rm -f "$c_rw" >/dev/null
+
           docker volume create "$vol_opt" >/dev/null
-          docker run -d --name "$c_opt" -e PIBOT_MIJIA_INSTALL=false -v "$vol_opt:/data" pibot-center:ci-release >/dev/null
-          opt_ok=0
-          for _ in $(seq 1 30); do
-            if docker exec "$c_opt" node -e "fetch('http://127.0.0.1:8080/api/health').then(r=>r.json()).then(d=>{if(d.status!=='setup')process.exit(1)}).catch(()=>process.exit(1))"; then
-              opt_ok=1
-              break
-            fi
-            sleep 0.5
-          done
-          [ "$opt_ok" -eq 1 ] || { echo "Opt-out Center image did not reach setup status"; exit 1; }
+          docker run -d --name "$c_opt" \
+            -e PIBOT_MIJIA_INSTALL=false -e PIBOT_AGY_BIN= -e PIBOT_AGY_AUTO_UPDATE=true -e PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE=1 \
+            --mount "type=bind,source=$agy_fixture,target=/usr/local/bin/agy,readonly" \
+            -v "$vol_opt:/data" pibot-center:ci-release >/dev/null
+          wait_setup "$c_opt" "Opt-out Center image (ro mount)"
+          docker exec "$c_opt" sh -c 'tr "\0" "\n" < /proc/1/environ | grep -qx "PIBOT_AGY_BIN=/usr/local/bin/agy" && tr "\0" "\n" < /proc/1/environ | grep -qx "PIBOT_AGY_AUTO_UPDATE=false" && ! tr "\0" "\n" < /proc/1/environ | grep -q "^PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE="'
           sleep 2
           docker exec "$c_opt" sh -c 'test ! -e /opt/pibot-mijia/bin/python && test ! -e /opt/pibot-mijia/.installing'
       - id: build

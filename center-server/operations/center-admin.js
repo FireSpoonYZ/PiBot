@@ -1,3 +1,4 @@
+import { AGY_CLI_UNAVAILABLE_FAILURE } from '../../center-contract/antigravity.js';
 import { BOT_THINKING_LEVELS } from '../../center-contract/operations/bots.js';
 
 const fail = (code, message) => {
@@ -546,6 +547,9 @@ function sanitizeValidateProviderResult(result) {
 }
 
 function rethrowSafeProviderProbeError(err, fallbackMessage) {
+  if (err?.code === AGY_CLI_UNAVAILABLE_FAILURE.code) {
+    fail(AGY_CLI_UNAVAILABLE_FAILURE.code, AGY_CLI_UNAVAILABLE_FAILURE.message);
+  }
   if (err?.code === 'NOT_FOUND') fail('NOT_FOUND', 'Provider not found');
   if (err?.code === 'FORBIDDEN') fail('FORBIDDEN', 'Provider operation forbidden');
   if (err?.code === 'INVALID_STATE') fail('INVALID_STATE', 'Provider is not ready');

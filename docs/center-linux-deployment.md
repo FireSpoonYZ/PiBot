@@ -20,7 +20,7 @@ docker compose -f compose.yaml -f compose.https.yaml ps
 
 镜像内置固定版本的 Bitwarden CLI `@bitwarden/cli@2026.10.1`，用于 Vaultwarden 外部密码库。`bw serve` 只在容器回环上运行。自管部署可用 `PIBOT_BW_CLI` 指定可信的绝对路径，Vault 登录资料在中心设置页输入。 [Vault 文档](vault.md)
 
-预构建镜像默认保留内置的 Antigravity CLI（`agy`），普通部署无需宿主机挂载即可按需在后台启用。如需只使用宿主机已安装的 Linux 原生 `agy`（以只读挂载固定 `PIBOT_AGY_BIN=/usr/local/bin/agy`，不切换 `/data/antigravity/cli` 缓存），可从同版发行页额外下载可选的 `compose.host-agy.yaml` 叠加启动，并沿用容器内独立的 `/data/antigravity/gemini` profile（不得挂载或共享宿主机 `~/.gemini` 凭据）；预构建覆盖与 `INSTALL_AGY=false` 源码自建的差别及升级重建步骤见 [Antigravity 文档](antigravity-center.md#隔离边界安装部署与环境变量)。
+公开 GHCR 镜像与本地自建镜像均不内置 Antigravity CLI（`agy`），不提供 `INSTALL_AGY` 开关，并在容器内禁用自动更新与 `/data/antigravity/cli` 缓存。未挂载时 Center 与米家照常启动，仅在实际使用 Antigravity 服务商（登录、验证/发现模型或运行对话）时提示 `AGY_CLI_UNAVAILABLE`；需要启用时从同版发行页额外下载 `compose.host-agy.yaml`，在宿主机以 `0755` 权限安装已校验的 Linux 原生 `/usr/local/bin/agy` 并叠加只读挂载启动（容器沿用卷内独立 `/data/antigravity/gemini`，严禁挂载或共享宿主机 `~/.gemini`）。宿主机安装校验与升级重建步骤见 [Antigravity 文档](antigravity-center.md#隔离边界安装部署与环境变量)。
 
 公开的 GHCR 发行镜像以 `INSTALL_MIJIA=false` 构建，不随镜像层打包或再分发米家第三方 Python 依赖，仅预装 `python3-venv`、固定清单与安装脚本。容器启动时以非 root `node` 身份在后台将预编译 wheel 安装到私有 `/opt/pibot-mijia`（不阻塞主服务启动，不触碰 `/data`，也不会自动扫码或开放设备）；需要禁用时设置 `PIBOT_MIJIA_INSTALL=false`，或通过 `PIBOT_MIJIA_PYTHON` 指定自定义解释器绝对路径。 [米家文档](mijia.md)
 
@@ -42,7 +42,7 @@ sudo pibot-center setup-token
 sh scripts/center-build.sh
 ```
 
-在 Compose 中将中心的 `image` 改为 `pibot-center:local`，再用上述命令启动。Dockerfile 使用 Node.js `26.13.0`，分别按锁文件安装中心前端、中心服务与 Host 依赖，构建网页并准备内置插件；镜像默认内置固定版本 Antigravity CLI（传 `--build-arg INSTALL_AGY=false` 可完全不打包，配合 `compose.host-agy.yaml` 使用宿主机二进制），包含 Bot 学习所需的 Python，且默认 `INSTALL_MIJIA=true` 在构建期预装固定版本的米家独立运行环境到只读 `/opt/pibot-mijia`（支持运行时离线启动；传 `--build-arg INSTALL_MIJIA=false` 可跳过构建期预装，对外再分发包含该组件的镜像前须先核对 [米家许可与分发说明](mijia.md) 与 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)）。桌面和 Android 客户端使用各自的 Node 运行时。
+在 Compose 中将中心的 `image` 改为 `pibot-center:local`，再用上述命令启动。Dockerfile 使用 Node.js `26.13.0`，分别按锁文件安装中心前端、中心服务与 Host 依赖，构建网页并准备内置插件；镜像不再内置 Antigravity CLI（与公开镜像一致，无 `INSTALL_AGY` 构建开关；仅启用 Antigravity 时叠加 `compose.host-agy.yaml` 只读挂载宿主机 `/usr/local/bin/agy`），包含 Bot 学习所需的 Python，且默认 `INSTALL_MIJIA=true` 在构建期预装固定版本的米家独立运行环境到只读 `/opt/pibot-mijia`（支持运行时离线启动；传 `--build-arg INSTALL_MIJIA=false` 可跳过构建期预装，对外再分发包含该组件的镜像前须先核对 [米家许可与分发说明](mijia.md) 与 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)）。桌面和 Android 客户端使用各自的 Node 运行时。
 
 ## 反向代理
 
@@ -164,10 +164,10 @@ docker compose run -T --rm --no-deps --entrypoint tar center -C /data -czf - . >
 docker compose start center
 ```
 
-最后一步用 `docker compose start center` 直接恢复已停止的原容器，不会触发重建，可避免叠加 `compose.host-agy.yaml` 等 `-f` 覆盖文件时因漏传参数而丢失覆盖配置（如需修改配置重建，请按下方升级步骤带全原有 `-f` 组合执行 `up -d`）。
+最后一步用 `docker compose start center` 直接恢复已停止的原容器，不会触发重建，可避免叠加 `compose.https.yaml` 或 `compose.host-agy.yaml` 等 `-f` 覆盖文件时因漏传参数而丢失覆盖配置（如需修改配置重建，请按下方升级步骤带全原有 `-f` 组合执行 `up -d`）。
 
 旧双监听 8443/8790 部署迁移到同一 HTTP 入口时，先保留原数据与密钥，再修改中心和反代。公共 origin 不变时，客户端重新取得中心公布的 WSS 地址。现网若需临时兼容旧端口，由反代转发旧入口，迁移后移除。
 
-升级使用原 volume；不要执行 `docker compose down -v`，不要通过更换密钥或清库修复启动错误。更新 `compose.yaml`（例如启用默认 `init: true`）后执行 `docker compose ... up -d` 会重建 `center` 容器；若叠加了 `compose.host-agy.yaml` 且在宿主机替换了 `/usr/local/bin/agy`，请保留原有的 `-f` 组合并执行 `docker compose ... up -d --force-recreate center` 以重新挂载新 inode。回退数据库时使用对应停机快照，不假定旧程序能读取新 schema。
+升级使用原 volume；不要执行 `docker compose down -v`，不要通过更换密钥或清库修复启动错误。未使用 Antigravity 的 Docker 部署直接沿用 `compose.yaml` 升级即可；已启用 Antigravity（原依赖内置 `agy`）的用户升级前须在宿主机安装已校验的 `/usr/local/bin/agy`（`0755`），并叠加同版 `compose.host-agy.yaml` 执行 `docker compose ... up -d` 重建 `center` 容器（保留原数据卷、会话、隔离 profile 与 `init: true`；卷内遗留的 `/data/antigravity/cli` 不再读取也不会自动删除）。此后每次在宿主机替换 `/usr/local/bin/agy`，须保留原 `-f` 组合并执行 `docker compose ... up -d --force-recreate center` 以重新挂载新 inode。回退数据库时使用对应停机快照，不假定旧程序能读取新 schema。
 
 2026-11-06 隔离环境中 Linux、Windows 和 Android 模拟器的实际验证范围见历史进度。发行版本和签名要求以发布说明为准。 [历史验收](open-source-release-progress.md) · [发布说明](releasing.md)

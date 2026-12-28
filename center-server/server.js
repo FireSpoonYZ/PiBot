@@ -144,7 +144,7 @@ export async function openCenterServer({ dataRoot, encryptionKey, sessionKey, ow
       else if (error.statusCode === 400 && !Object.hasOwn(status, code)) code = 'INVALID_ARGUMENT';
       else if (['OFFLINE', 'NOT_CONNECTED', 'DISCONNECTED', 'CONNECT_FAILED'].includes(code)) code = 'DEVICE_OFFLINE';
       if (!Object.hasOwn(status, code)) code = 'INTERNAL_ERROR';
-      const message = code === 'AGY_HISTORY_CHANGED' ? OPERATION_ERROR_MESSAGES[code]
+      const message = (code === 'AGY_HISTORY_CHANGED' || code === 'AGY_CLI_UNAVAILABLE') ? OPERATION_ERROR_MESSAGES[code]
         : code === 'INTERNAL_ERROR' ? 'Internal error' : code.replaceAll('_', ' ').toLowerCase();
       reply.code(status[code] || 500).send({ error: { code, message } });
     });

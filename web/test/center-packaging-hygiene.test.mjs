@@ -82,3 +82,25 @@ test('center-web/package.json does not declare removed dead dependencies', () =>
     assert.equal(declared.has(dep), false, `center-web/package.json must not declare unused dependency ${dep}`);
   }
 });
+
+test('Center Docker packaging omits bundled agy and keeps host bind-mount overlay in compose/release', () => {
+  const dockerfile = readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
+  assert.doesNotMatch(dockerfile, /\bINSTALL_AGY\b|\bAGY_VERSION\b|antigravity-public\/antigravity-cli/);
+  assert.match(dockerfile, /center-docker-start\.sh/);
+  assert.match(dockerfile, /\bPIBOT_AGY_BIN=\/usr\/local\/bin\/agy\b/);
+  assert.match(dockerfile, /\bPIBOT_AGY_AUTO_UPDATE=false\b/);
+
+  const compose = readFileSync(path.join(ROOT, 'compose.yaml'), 'utf8');
+  assert.match(compose, /^\s+init:\s*true\s*$/m);
+  assert.doesNotMatch(compose, /target:\s*\/usr\/local\/bin\/agy/);
+
+  const hostAgyCompose = readFileSync(path.join(ROOT, 'compose.host-agy.yaml'), 'utf8');
+  assert.match(hostAgyCompose, /^\s+PIBOT_AGY_BIN:\s*\/usr\/local\/bin\/agy\s*$/m);
+  assert.match(
+    hostAgyCompose,
+    /source:\s*\/usr\/local\/bin\/agy[\s\S]*?target:\s*\/usr\/local\/bin\/agy[\s\S]*?read_only:\s*true[\s\S]*?create_host_path:\s*false/,
+  );
+
+  const releaseWorkflow = readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(releaseWorkflow, /cp compose\.yaml compose\.https\.yaml compose\.host-agy\.yaml Caddyfile center\.env\.example release-out\//);
+});

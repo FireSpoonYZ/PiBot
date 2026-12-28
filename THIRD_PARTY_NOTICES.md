@@ -408,6 +408,11 @@ EstebanForge:
   the vendored sources at
   [`center-server/antigravity/vendor/LICENSE`](center-server/antigravity/vendor/LICENSE).
 
+Center container images (published and self-built) do not bundle the external
+Google Antigravity CLI (`agy`) binary; operators who enable the optional
+Antigravity provider install a verified Linux `agy` binary on the host and
+bind-mount it read-only at `/usr/local/bin/agy`.
+
 ## Orca-derived Google account and browser modules
 
 The Center's Google Workspace OAuth client configuration, token handling,

@@ -9,6 +9,7 @@ export const ANTIGRAVITY_ESCALATE_AFTER_MS: 150000;
 export const AGY_HISTORY_CHANGED: 'AGY_HISTORY_CHANGED';
 export const AGY_QUOTA_EXHAUSTED: 'AGY_QUOTA_EXHAUSTED';
 export const AGY_ACCOUNT_DISABLED_FAILURE: Readonly<{ code: 'AGY_ACCOUNT_DISABLED'; message: string }>;
+export const AGY_CLI_UNAVAILABLE_FAILURE: Readonly<{ code: 'AGY_CLI_UNAVAILABLE'; message: string }>;
 export const ANTIGRAVITY_POLL_TOOL: {
   name: 'bridge_poll_result';
   description: string;

@@ -26,9 +26,8 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - center-data:/data
-      # 可选：若要只使用宿主机 Linux 原生 agy（只读挂载到 /usr/local/bin/agy 并固定 PIBOT_AGY_BIN、
-      # 不切换 /data/antigravity/cli 缓存），请叠加 compose.host-agy.yaml，勿用短语法挂单文件。
-      # 详见 docs/antigravity-center.md。
+      # 可选：Center 镜像不内置 agy；仅在需要启用 Antigravity 服务商时，叠加 compose.host-agy.yaml
+      # 将宿主机 Linux 原生 /usr/local/bin/agy 以只读长语法挂载（勿用短语法挂单文件）。详见 docs/antigravity-center.md。
 
 volumes:
   center-data:

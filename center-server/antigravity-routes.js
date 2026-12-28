@@ -1,5 +1,6 @@
 import {
   AGY_ACCOUNT_DISABLED_FAILURE,
+  AGY_CLI_UNAVAILABLE_FAILURE,
   AGY_HISTORY_CHANGED,
   AGY_QUOTA_EXHAUSTED,
   ANTIGRAVITY_API,
@@ -284,6 +285,9 @@ function safeRunErrorEvent(error) {
   if (error?.code === AGY_ACCOUNT_DISABLED_FAILURE.code) {
     return { type: 'error', ...AGY_ACCOUNT_DISABLED_FAILURE };
   }
+  if (error?.code === AGY_CLI_UNAVAILABLE_FAILURE.code) {
+    return { type: 'error', ...AGY_CLI_UNAVAILABLE_FAILURE };
+  }
   if (error?.code === AGY_QUOTA_EXHAUSTED) {
     return { type: 'error', code: AGY_QUOTA_EXHAUSTED, message: 'Antigravity model quota exhausted' };
   }
@@ -383,6 +387,9 @@ export function registerAntigravityRoutes({ store, bridge, catalog, host, antigr
     try {
       rawModels = await antigravity.catalog({ signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS) });
     } catch (error) {
+      if (error?.code === AGY_CLI_UNAVAILABLE_FAILURE.code) {
+        fail(AGY_CLI_UNAVAILABLE_FAILURE.code, AGY_CLI_UNAVAILABLE_FAILURE.message);
+      }
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || error?.code === 'TIMEOUT') {
         fail('TIMEOUT', 'Antigravity catalog timed out');
       }

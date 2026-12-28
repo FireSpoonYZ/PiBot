@@ -96,6 +96,8 @@ docker compose -f compose.yaml -f compose.https.yaml up -d
 docker compose -f compose.yaml -f compose.https.yaml ps
 ```
 
+Center Docker 镜像（公开与自建）均不内置 `agy`；未使用 Antigravity 服务商时无需挂载，中心照常启动。仅在需要启用 Antigravity 时，在宿主机安装已校验的 `/usr/local/bin/agy`（`0755`）并叠加同版发行页的 `compose.host-agy.yaml` 只读挂载，详见 [Antigravity 部署说明](docs/antigravity-center.md#隔离边界安装部署与环境变量)。
+
 已有 HTTPS 反向代理时，使用 `docker compose up -d`（或在 Ubuntu / Debian 直接执行 `sudo apt install ./PiBot-<VERSION>-center-linux-amd64.deb`），将全部路径转发到 `127.0.0.1:8080`，并为 `/v1/link` 传递 WebSocket Upgrade、为 SSE 和网页聊天流关闭代理缓冲。 [DEB 部署与 Nginx 示例](docs/center-linux-deployment.md#使用-deb-包在-ubuntu--debian-直接部署)
 
 ### 2. 初始化中心

@@ -12,6 +12,7 @@
 //   - close() => Promise<void>
 
 import {
+	AGY_CLI_UNAVAILABLE_FAILURE,
 	AGY_HISTORY_CHANGED,
 	ANTIGRAVITY_ESCALATE_AFTER_MS,
 } from "../../center-contract/antigravity.js";
@@ -146,6 +147,11 @@ function createEventStream({ onClose } = {}) {
 
 export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } = {}) {
 	const profile = resolveProfile({ dataRoot, bin, geminiHome });
+	const cliUnavailable = bin === undefined && process.env.PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE === "1";
+	const createCliUnavailableError = () => Object.assign(
+		new Error(AGY_CLI_UNAVAILABLE_FAILURE.message),
+		{ code: AGY_CLI_UNAVAILABLE_FAILURE.code },
+	);
 	const usesDefaultAgyBin = bin === undefined && !process.env.PIBOT_AGY_BIN;
 	const store = new SessionStore(profile.sessionsPath);
 	const mcpBridge = new SharedMcpBridge();
@@ -361,7 +367,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		return await fn();
 	}
 
-	cliUpdater = createAgyCliUpdater({
+	cliUpdater = cliUnavailable ? null : createAgyCliUpdater({
 		profile,
 		explicitBin: bin !== undefined,
 		isIdle: isIdleNow,
@@ -544,6 +550,11 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 					? "Antigravity logout in progress"
 					: "Invalid or closed Antigravity run",
 			});
+			stream.end();
+			return;
+		}
+		if (cliUnavailable) {
+			stream.push({ type: "error", ...AGY_CLI_UNAVAILABLE_FAILURE });
 			stream.end();
 			return;
 		}
@@ -904,6 +915,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		async authStatus({ signal } = {}) {
 			if (closed) throw new Error("Antigravity service is closed");
 			if (signal?.aborted) throw createAbortError("Antigravity auth check aborted");
+			if (cliUnavailable) return { authenticated: false };
 			if (usesDefaultAgyBin && !hasStoredAcpAuthToken(profile)) {
 				cachedAuth = { authenticated: false, expiresAt: Date.now() + AUTH_CACHE_TTL_MS };
 				return { authenticated: false };
@@ -944,6 +956,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			const makeAbortError = () => createAbortError("Antigravity 登录已取消");
 			if (closed) throw new Error("Antigravity service is closed");
 			if (signal?.aborted) throw makeAbortError();
+			if (cliUnavailable) throw createCliUnavailableError();
 			if (activeLogin) {
 				activeLogin.abortController.abort();
 				await activeLogin.promise.catch(() => {});
@@ -1003,6 +1016,10 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 
 		async catalog({ signal } = {}) {
 			if (closed) throw new Error("Antigravity service is closed");
+			if (cliUnavailable) {
+				if (signal?.aborted) throw createAbortError("Antigravity catalog probe aborted");
+				throw createCliUnavailableError();
+			}
 			const ac = new AbortController();
 			const onCallerAbort = () => ac.abort();
 			if (signal?.aborted) ac.abort();

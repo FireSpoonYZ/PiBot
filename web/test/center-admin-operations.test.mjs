@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { AGY_CLI_UNAVAILABLE_FAILURE } from '../../center-contract/antigravity.js';
 import { operations } from '../../center-contract/operations/center-admin.js';
 import { createHandlers } from '../../center-server/operations/center-admin.js';
 import { invokeOwnerAction } from '../../center-server/operations/owner-actions.js';
@@ -208,6 +209,9 @@ test('provider reads, updates, validate, discover, and model management block up
       if (opts.params.id === 'leaky-throw') {
         throw Object.assign(new Error('Upstream https://secret-upstream.internal rejected Bearer sk-secret-123'), { code: 'INVALID_ARGUMENT' });
       }
+      if (opts.params.id === 'agy-unavail') {
+        throw Object.assign(new Error('secret /host/path detail'), { code: AGY_CLI_UNAVAILABLE_FAILURE.code });
+      }
       if (opts.params.id === 'antigravity') {
         return { ok: true, message: 'gemini-2.5-pro' };
       }
@@ -217,6 +221,9 @@ test('provider reads, updates, validate, discover, and model management block up
       assert.deepEqual(opts.body, {});
       if (opts.params.id === 'leaky-throw') {
         throw Object.assign(new Error('Upstream https://secret-upstream.internal rejected Bearer sk-secret-123'), { code: 'INVALID_ARGUMENT' });
+      }
+      if (opts.params.id === 'agy-unavail') {
+        throw Object.assign(new Error('secret /host/path detail'), { code: AGY_CLI_UNAVAILABLE_FAILURE.code });
       }
       return {
         models: [
@@ -309,6 +316,14 @@ test('provider reads, updates, validate, discover, and model management block up
   await assert.rejects(
     () => handlers.center_discover_provider_models({ providerId: 'leaky-throw' }, BOT_ACTOR),
     (err) => err?.code === 'INVALID_ARGUMENT' && err.message === 'Provider model discovery failed',
+  );
+  await assert.rejects(
+    () => handlers.center_validate_provider({ providerId: 'agy-unavail' }, BOT_ACTOR),
+    (err) => err?.code === AGY_CLI_UNAVAILABLE_FAILURE.code && err.message === AGY_CLI_UNAVAILABLE_FAILURE.message,
+  );
+  await assert.rejects(
+    () => handlers.center_discover_provider_models({ providerId: 'agy-unavail' }, BOT_ACTOR),
+    (err) => err?.code === AGY_CLI_UNAVAILABLE_FAILURE.code && err.message === AGY_CLI_UNAVAILABLE_FAILURE.message,
   );
   // Antigravity directly reuses owner auth-status, validate, and discover routes.
   const agyAuth = await handlers.center_get_provider_auth_status({ providerId: 'antigravity' }, BOT_ACTOR);
