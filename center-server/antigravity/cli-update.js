@@ -9,7 +9,7 @@ import path from "node:path";
 import { promisify, stripVTControlCharacters } from "node:util";
 import semver from "semver";
 import { AGENT_NAME, ensureIsolatedProfile, resolveProfile } from "./profile.ts";
-import { AcpConnection, buildAcpChildEnv } from "./vendor/acp/connection.ts";
+import { AcpConnection, buildAcpChildEnv, isAcpRequestTimeoutError } from "./vendor/acp/connection.ts";
 import { redactText } from "./vendor/redact.ts";
 
 const execFileAsync = promisify(execFile);
@@ -247,6 +247,7 @@ export async function smokeTestCliBinary(binPath, expectedVersion, stageDir, { s
 
 	const probeRoot = path.join(stageDir, "probe");
 	await fs.promises.mkdir(probeRoot, { recursive: true, mode: 0o700 });
+	signal?.throwIfAborted?.();
 	const probeProfile = resolveProfile({
 		dataRoot: probeRoot,
 		bin: binPath,
@@ -263,15 +264,23 @@ export async function smokeTestCliBinary(binPath, expectedVersion, stageDir, { s
 		onExit: () => {},
 		mcpServers: () => [],
 	});
+	let forceClose = false;
 	const onAbort = () => conn.kill();
 	signal?.addEventListener("abort", onAbort, { once: true });
 	try {
 		await conn.start();
 		signal?.throwIfAborted?.();
+	} catch (err) {
+		if (isAcpRequestTimeoutError(err)) {
+			forceClose = true;
+		}
+		throw err;
 	} finally {
-		signal?.removeEventListener("abort", onAbort);
-		conn.kill();
-		await conn.waitForExit();
+		try {
+			await conn.close({ force: forceClose || Boolean(signal?.aborted) });
+		} finally {
+			signal?.removeEventListener("abort", onAbort);
+		}
 	}
 }
 
