@@ -39,7 +39,12 @@ import { AcpDriver, AcpSharedServer } from "./vendor/acp/driver.ts";
 import { redactText } from "./vendor/redact.ts";
 
 const AUTH_CACHE_TTL_MS = 60_000;
-const MAX_IDLE_SESSIONS = 64;
+const MAX_IDLE_SESSIONS = 4;
+const IDLE_SESSION_TTL_MS = 10 * 60 * 1000;
+
+function describeError(error) {
+	return error instanceof Error ? error.message : String(error);
+}
 
 function isValidId(value) {
 	return typeof value === "string" && value.length > 0 && value.length <= 256 &&
@@ -164,6 +169,52 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 	let authEpoch = 0;
 	let closed = false;
 	let idleTrim = Promise.resolve();
+	let idleTimer = null;
+	let idleTimerDueAt = 0;
+	let idleUseSeq = 0;
+
+	async function closeDriverSafe(driver, mode, reason) {
+		try {
+			await driver.close(mode, reason);
+		} catch (error) {
+			console.warn(`[antigravity] session close failed (${reason}): ${redactText(describeError(error))}`);
+		}
+	}
+
+	function clearIdleTimer() {
+		if (idleTimer !== null) {
+			clearTimeout(idleTimer);
+			idleTimer = null;
+			idleTimerDueAt = 0;
+		}
+	}
+
+	function scheduleIdleTrim() {
+		if (closed) {
+			clearIdleTimer();
+			return;
+		}
+		let earliestDueAt = Infinity;
+		for (const slot of sessions.values()) {
+			if (slot.retiring || !isIdleSlot(slot) || !slot.driver.alive) continue;
+			const dueAt = slot.lastUsedAt + IDLE_SESSION_TTL_MS;
+			if (dueAt < earliestDueAt) earliestDueAt = dueAt;
+		}
+		if (!Number.isFinite(earliestDueAt)) {
+			clearIdleTimer();
+			return;
+		}
+		if (idleTimer !== null && idleTimerDueAt === earliestDueAt) return;
+		clearIdleTimer();
+		const delayMs = Math.max(0, earliestDueAt - Date.now());
+		idleTimerDueAt = earliestDueAt;
+		idleTimer = setTimeout(() => {
+			idleTimer = null;
+			idleTimerDueAt = 0;
+			void trimIdleSessions();
+		}, delayMs);
+		idleTimer.unref?.();
+	}
 
 	function invalidateAuthCacheIfNeeded(err) {
 		if (
@@ -211,7 +262,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 					if (!run.aborted) run.deliveryError ??= error;
 					run.waiters.failAll("Antigravity MCP result delivery failed");
 					if (!run.abortController.signal.aborted) run.abortController.abort();
-					run.recyclePromise ??= slot.driver.close("recycle", "mcp delivery error").catch(() => {});
+					run.recyclePromise ??= closeDriverSafe(slot.driver, "recycle", "mcp delivery error");
 				}
 			},
 		});
@@ -244,6 +295,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			pendingQueue: [],
 			retiring: false,
 			lastUsedAt: Date.now(),
+			lastUsedSeq: ++idleUseSeq,
 		};
 
 		driver.onTurnEnd = () => {
@@ -272,6 +324,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 	function trySwitchBinarySync(nextBin, reason) {
 		if (closed || !isIdleNow()) return null;
 		profile.bin = nextBin;
+		clearIdleTimer();
 		for (const slot of sessions.values()) {
 			if (slot.mcpRegistration) invalidateMcpRegistration(slot);
 		}
@@ -281,6 +334,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		let barrier;
 		barrier = closePromise.finally(() => {
 			if (switchBarrier === barrier) switchBarrier = null;
+			if (!closed) void trimIdleSessions();
 		});
 		switchBarrier = barrier;
 		return barrier;
@@ -309,6 +363,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 	function acquireSlotTurn(slot, runId) {
 		if (!slot.locked) {
 			slot.locked = true;
+			scheduleIdleTrim();
 			return { waiter: null, ready: Promise.resolve() };
 		}
 		let wake;
@@ -353,22 +408,48 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			if (!run.abortController.signal.aborted) run.abortController.abort();
 		}
 		invalidateMcpRegistration(slot);
-		await slot.driver.close(mode, reason).catch(() => {});
+		await closeDriverSafe(slot.driver, mode, reason);
+	}
+
+	function pickNextIdleEviction(now, attempted) {
+		const liveIdle = [];
+		for (const slot of [...sessions.values()]) {
+			if (slot.retiring || !isIdleSlot(slot) || sessions.get(slot.key) !== slot) continue;
+			if (!slot.driver.alive) {
+				invalidateMcpRegistration(slot);
+				slot.driver.onTurnEnd = undefined;
+				sessions.delete(slot.key);
+				continue;
+			}
+			if (!attempted.has(slot)) liveIdle.push(slot);
+		}
+		if (liveIdle.length === 0) return null;
+		liveIdle.sort((left, right) => (left.lastUsedAt - right.lastUsedAt) || (left.lastUsedSeq - right.lastUsedSeq));
+		const oldest = liveIdle[0];
+		if (now - oldest.lastUsedAt >= IDLE_SESSION_TTL_MS) {
+			return { slot: oldest, reason: "idle session timeout" };
+		}
+		if (liveIdle.length > MAX_IDLE_SESSIONS) {
+			return { slot: oldest, reason: "idle session limit" };
+		}
+		return null;
 	}
 
 	function trimIdleSessions() {
 		idleTrim = idleTrim.then(async () => {
 			if (closed) return;
-			const idle = [...sessions.values()]
-				.filter((slot) => !slot.retiring && isIdleSlot(slot))
-				.sort((left, right) => left.lastUsedAt - right.lastUsedAt);
-			for (const slot of idle.slice(0, Math.max(0, idle.length - MAX_IDLE_SESSIONS))) {
-				if (closed || slot.retiring || !isIdleSlot(slot) || sessions.get(slot.key) !== slot) continue;
+			const attempted = new Set();
+			while (!closed) {
+				const target = pickNextIdleEviction(Date.now(), attempted);
+				if (!target) break;
+				const { slot, reason } = target;
+				attempted.add(slot);
 				slot.retiring = true;
 				slot.locked = true;
 				try {
-					await retireSlot(slot, "idle session limit", "recycle");
+					await retireSlot(slot, reason, "recycle");
 					if (slot.pendingQueue.length === 0 && !slot.activeRun && sessions.get(slot.key) === slot) {
+						slot.driver.onTurnEnd = undefined;
 						sessions.delete(slot.key);
 					}
 				} finally {
@@ -377,7 +458,9 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 				}
 			}
 		}).catch((error) => {
-			console.warn(`[antigravity] idle cleanup failed: ${redactText(String(error))}`);
+			console.warn(`[antigravity] idle cleanup failed: ${redactText(describeError(error))}`);
+		}).finally(() => {
+			scheduleIdleTrim();
 		});
 		return idleTrim;
 	}
@@ -581,7 +664,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			if (!slot.driver.alive && slot.mcpRegistration) invalidateMcpRegistration(slot);
 			if (!slot.mcpRegistration) {
 				if (slot.driver.alive) {
-					await slot.driver.close("recycle", "mcp registration reset").catch(() => {});
+					await closeDriverSafe(slot.driver, "recycle", "mcp registration reset");
 				}
 				registerSessionMcp(slot);
 			}
@@ -749,12 +832,14 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 				run.resolveSettled();
 			}
 			if (!slot.driver.alive && slot.mcpRegistration) invalidateMcpRegistration(slot);
-			slot.lastUsedAt = Date.now();
-			stream.end();
 			if (holdsSlotLock) {
+				slot.lastUsedAt = Date.now();
+				slot.lastUsedSeq = ++idleUseSeq;
 				releaseSlotTurn(slot);
+				scheduleIdleTrim();
 				void trimIdleSessions();
 			}
+			stream.end();
 			cliUpdater?.touch();
 		}
 	}
@@ -842,9 +927,11 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 				authEpoch += 1;
 				cachedAuth = null;
 				inflightAuthStatus = null;
+				clearIdleTimer();
 				await abortPendingProbesAndLogin();
 				const allSlots = [...sessions.values()];
 				sessions.clear();
+				for (const slot of allSlots) slot.driver.onTurnEnd = undefined;
 				await Promise.allSettled(allSlots.map((slot) => retireSlot(slot, "oauth logout", "recycle")));
 				if (switchBarrier) await switchBarrier;
 				await sharedServer.close("oauth logout");
@@ -973,6 +1060,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 		async close() {
 			if (closed) return;
 			closed = true;
+			clearIdleTimer();
 			const updaterClose = cliUpdater ? cliUpdater.close() : Promise.resolve();
 			await idleTrim;
 			authEpoch += 1;
@@ -980,6 +1068,7 @@ export function openAntigravity({ dataRoot, bin, geminiHome, escalateAfterMs } =
 			inflightAuthStatus = null;
 			const allSlots = [...sessions.values()];
 			sessions.clear();
+			for (const slot of allSlots) slot.driver.onTurnEnd = undefined;
 			await Promise.allSettled([
 				abortPendingProbesAndLogin(),
 				...allSlots.map((slot) => retireSlot(slot, "service close", "shutdown")),

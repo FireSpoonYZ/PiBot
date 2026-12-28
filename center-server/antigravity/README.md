@@ -27,6 +27,7 @@
 
 - **身份链**：Host `ProviderDoc.sessionId` ↔ Center [`sessions.json`](./sessions.ts) 中 `(deviceId, sessionId) -> { conversationId, agentName, toolImageHook }` ↔ `agy` 原生会话库（统一使用静态 agent `pibot-center`）。
 - **新建与恢复**：仅空会话首轮或 `/clear`（轮换 `ProviderDoc.sessionId`）调用 `session/new`（支持 `systemPrompt.append` 能力时经 `_meta` 注入 `initialSystemPrompt`，否则首轮附带 `<context key="instructions">`），并在首条 prompt 前持久化映射。热轮直接复用共享服务中的已绑定会话发送 `session/prompt`；冷启动通过 `session/resume` 恢复并重设 `model` 与 `thought_level`。原生会话丢失/投毒或旧会话缺少新游标时，返回 `AGY_HISTORY_CHANGED` 要求一次性 `/clear`。
+- **空闲会话回收**：共享 `agy acp --process-per-session` 父进程最多保留 4 个真正空闲会话，且空闲满 10 分钟即使无新请求也会由 `unref` 定时器主动发送 `session/close` 回收并释放 `AcpSharedServer` 退出监听等引用；不触碰活跃/排队/并发会话，撞上关闭的新请求排队等待关闭收尾后保留 `sessions.json` 经 `session/resume` 冷恢复。
 - **单游标（`AntigravityCursorDoc`）与 Custody-first Steer**：`/run` 在写出请求前推进唯一游标 `dispatchedThrough`，仅发送游标之后的新输入、本轮图片与可选 `<turn-routing>`；`/steer` 直接从 `InboxDoc` 读取候选条目并先发往 Center，**仅在 Center 确认接受（`200`）后**才单事务写入 transcript、移出 `InboxDoc` 并推进游标。遇到 `409` 时条目原样留在 `InboxDoc`，由轮次结束边界自然带入下一轮，无需历史 `omit` 改写。
 - **动态 section 增量与上下文卫生**：复用 `SystemEntry` changed-key，变更以 `<context key="...">`（移除为 `<context key="..." removed="true" />`）前缀发送一次；SOUL 变更同样走 section 增量，[`plugins/tasks/context-projection.js`](../../plugins/tasks/context-projection.js) 过滤 `bot.online` 抖动，且显式过滤临时记忆消息（`hindsightRecall` / `<hindsight-memory>` / `<hindsight-mental-models>`）。
 

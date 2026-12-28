@@ -24,6 +24,7 @@ import { openHostBridge } from '../../center-server/host-bridge.js';
 import { registerRoutes } from '../../center-server/routes.js';
 import { errorStatus } from '../../center-server/server.js';
 import { makeSessionKey, SessionStore } from '../../center-server/antigravity/sessions.ts';
+import { AcpDriver, AcpSharedServer } from '../../center-server/antigravity/vendor/acp/driver.ts';
 import { mapStopReason, mapUpdate, TextAccumulator } from '../../center-server/antigravity/vendor/acp/events.ts';
 import {
   collectRunEvents,
@@ -603,12 +604,17 @@ test('Persistence barrier blocks dispatch when store.flush() fails during before
   }
 });
 
-test('MAX_IDLE_SESSIONS=64 evicts oldest idle drivers while preserving active runs, and isolates (deviceId, sessionId)', { timeout: 20_000 }, async () => {
+test('MAX_IDLE_SESSIONS=4 evicts oldest idle drivers while preserving active and queued runs, and isolates (deviceId, sessionId)', { timeout: 20_000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-evict-iso-'));
-  let activeCtx = null;
+  let activeCtx1 = null;
+  let activeCtx2 = null;
   const harness = createControlledAcpDriverHarness((ctx) => {
-    if (ctx.req.prompt.includes('KEEP_ACTIVE_SESSION')) {
-      activeCtx = ctx;
+    if (ctx.req.prompt.includes('KEEP_ACTIVE_SESSION_1')) {
+      activeCtx1 = ctx;
+      return;
+    }
+    if (ctx.req.prompt.includes('KEEP_ACTIVE_SESSION_2')) {
+      activeCtx2 = ctx;
       return;
     }
     ctx.emit({ type: 'text', delta: 'ok' });
@@ -636,18 +642,26 @@ test('MAX_IDLE_SESSIONS=64 evicts oldest idle drivers while preserving active ru
     assert.deepEqual([r0.req.agentName, r1.req.agentName, r2.req.agentName], [AGENT_NAME, AGENT_NAME, AGENT_NAME]);
     assert.equal(new Set([r0.mcp.token, r1.mcp.token, r2.mcp.token]).size, 3);
 
-    // 2. Active session + 67 more idle sessions => 70 total idle sessions -> at least 6 oldest idle drivers evicted
-    const activeRun = collectRunEvents(service.run({
+    // 2. Active session + queued follow-up + 3 more idle sessions => 6 total idle sessions -> 2 oldest evicted
+    const activeRun1 = collectRunEvents(service.run({
       deviceId: 'dev-active',
       sessionId: 'active-sess',
       runId: 'active-1',
       modelId: MODEL_A,
       tools: [],
-      inputs: [{ text: 'KEEP_ACTIVE_SESSION' }],
+      inputs: [{ text: 'KEEP_ACTIVE_SESSION_1' }],
     }));
-    await waitUntil(() => activeCtx, { label: 'active session start' });
+    await waitUntil(() => activeCtx1, { label: 'active session start' });
+    const activeRun2 = collectRunEvents(service.run({
+      deviceId: 'dev-active',
+      sessionId: 'active-sess',
+      runId: 'active-2',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'KEEP_ACTIVE_SESSION_2' }],
+    }));
 
-    for (let i = 0; i < 67; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       const ev = await collectRunEvents(service.run({
         deviceId: 'dev-idle',
         sessionId: `idle-${i}`,
@@ -660,20 +674,397 @@ test('MAX_IDLE_SESSIONS=64 evicts oldest idle drivers while preserving active ru
     }
 
     await waitUntil(
-      () => harness.closes.filter((c) => c.cause === 'idle session limit').length >= 6,
-      { label: 'idle drivers above MAX_IDLE_SESSIONS=64 to be evicted' },
+      () => harness.closes.filter((c) => c.cause === 'idle session limit').length >= 2,
+      { label: 'idle drivers above MAX_IDLE_SESSIONS=4 to be evicted' },
     );
 
     const aliveDrivers = new Set(harness.runs.map((r) => r.driver).filter((d) => d.alive));
-    assert.ok(aliveDrivers.size <= 65, `expected <= 64 idle + 1 active alive drivers, got ${aliveDrivers.size}`);
-    assert.equal(activeCtx.driver.alive, true, 'idle eviction must never close the active session driver');
+    assert.equal(aliveDrivers.size, 5, 'expected 4 idle + 1 active alive drivers');
+    assert.equal(activeCtx1.driver.alive, true, 'idle eviction must never close the active session driver');
+    assert.equal(harness.closes.some((c) => c.driver === activeCtx1.driver), false);
 
-    activeCtx.emit({ type: 'text', delta: 'active-done' });
-    activeCtx.finish();
-    assert.equal((await activeRun).at(-1)?.type, 'turn_done');
+    // Finishing run 1 hands off directly to queued run 2 on the same hot driver without eviction.
+    activeCtx1.emit({ type: 'text', delta: 'active-1-done' });
+    activeCtx1.finish();
+    await waitUntil(() => activeCtx2, { label: 'queued active-2 handoff' });
+    assert.equal(activeCtx2.driver, activeCtx1.driver);
+    assert.equal(activeCtx2.driver.alive, true);
+    assert.equal(harness.closes.some((c) => c.driver === activeCtx1.driver), false);
+
+    activeCtx2.emit({ type: 'text', delta: 'active-2-done' });
+    activeCtx2.finish();
+    assert.equal((await activeRun1).at(-1)?.type, 'turn_done');
+    assert.equal((await activeRun2).at(-1)?.type, 'turn_done');
+
+    await waitUntil(
+      () => harness.closes.filter((c) => c.cause === 'idle session limit').length >= 3,
+      { label: '5th idle driver eviction after active turn finishes' },
+    );
+    const finalAliveDrivers = new Set(harness.runs.map((r) => r.driver).filter((d) => d.alive));
+    assert.equal(finalAliveDrivers.size, 4, 'at most 4 idle drivers may stay cached');
   } finally {
     await service.close();
     harness.restore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Idle TTL (10m) proactively closes idle sessions without new requests, protects active turns, clears on close, and recovers colliding turns', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-idle-ttl-'));
+  const realSetTimeout = globalThis.setTimeout;
+  const waitReal = async (predicate, label) => {
+    const deadline = performance.now() + 5_000;
+    while (performance.now() < deadline) {
+      const value = await predicate();
+      if (value) return value;
+      await new Promise((resolve) => realSetTimeout(resolve, 10));
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+  const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+  let activeCtx = null;
+  const harness = createControlledAcpDriverHarness((ctx) => {
+    if (ctx.req.prompt.includes('HOLD_ACTIVE_TTL')) {
+      activeCtx = ctx;
+      return;
+    }
+    ctx.emit({ type: 'text', delta: `ok:${ctx.req.prompt}` });
+    ctx.finish();
+  });
+
+  const origPatchedClose = AcpDriver.prototype.close;
+  let pauseNextIdleClose = null;
+  let releaseClose = null;
+  AcpDriver.prototype.close = async function patchedClose(reason, cause) {
+    if (pauseNextIdleClose && cause === 'idle session timeout') {
+      const gate = pauseNextIdleClose;
+      pauseNextIdleClose = null;
+      gate.onEnter();
+      await gate.promise;
+    }
+    return await origPatchedClose.call(this, reason, cause);
+  };
+
+  const START_MS = Date.parse('2026-06-01T00:00:00Z');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: START_MS });
+
+  const service = openAntigravity({
+    dataRoot: root,
+    bin: 'mocked-agy',
+    geminiHome: path.join(root, 'antigravity', 'gemini'),
+  });
+
+  try {
+    // 1. One idle session + one long-running active session at T=0
+    const evIdle1 = await collectRunEvents(service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'ttl-idle-sess',
+      runId: 'ttl-idle-1',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'first' }],
+    }));
+    assert.equal(evIdle1.at(-1)?.type, 'turn_done');
+    const convId = evIdle1.at(-1).conversationId;
+    const idleRun1 = harness.runs.at(-1);
+
+    const activeRun = collectRunEvents(service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'ttl-active-sess',
+      runId: 'ttl-active-1',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'HOLD_ACTIVE_TTL' }],
+    }));
+    await waitReal(() => activeCtx, 'active TTL session start');
+    await nextTurn();
+
+    // 2. At 9m59s, nothing is evicted yet.
+    t.mock.timers.tick(9 * 60 * 1000 + 59_000);
+    await nextTurn();
+    assert.equal(harness.closes.length, 0);
+    assert.equal(idleRun1.driver.alive, true);
+    assert.equal(activeCtx.driver.alive, true);
+
+    // 3. At 10m00s with NO new requests, the idle session is proactively closed; active session stays alive.
+    t.mock.timers.tick(1_000);
+    await waitReal(
+      () => harness.closes.some((c) => c.driver === idleRun1.driver && c.cause === 'idle session timeout'),
+      '10m proactive idle close',
+    );
+    await nextTurn();
+    assert.equal(idleRun1.driver.alive, false);
+    assert.equal(idleRun1.mcp.unregistered, true);
+    assert.equal(activeCtx.driver.alive, true, 'active turn must survive past 10m idle TTL');
+    assert.equal(harness.closes.some((c) => c.driver === activeCtx.driver), false);
+
+    // sessions.json mapping is preserved for cold session/resume recovery.
+    const persisted = new SessionStore(path.join(root, 'antigravity', 'sessions.json'))
+      .get(makeSessionKey(DEVICE_ID, 'ttl-idle-sess'));
+    assert.equal(persisted?.conversationId, convId);
+
+    // 4. Subsequent turn cold-resumes the preserved conversationId on a new slot.
+    const evIdle2 = await collectRunEvents(service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'ttl-idle-sess',
+      runId: 'ttl-idle-2',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'after-evict' }],
+    }));
+    assert.equal(evIdle2.at(-1)?.type, 'turn_done');
+    assert.equal(evIdle2.at(-1)?.conversationId, convId);
+    const idleRun2 = harness.runs.at(-1);
+    assert.notEqual(idleRun2.driver, idleRun1.driver);
+    assert.equal(harness.getDriverState(idleRun2.driver).sessionsLoaded, 1);
+    await nextTurn();
+
+    // 5. New request colliding with an in-flight idle close waits and safely recovers via session/resume.
+    let onEnterClose;
+    const closeEntered = new Promise((resolve) => { onEnterClose = resolve; });
+    const closeReleased = new Promise((resolve) => { releaseClose = resolve; });
+    pauseNextIdleClose = { onEnter: onEnterClose, promise: closeReleased };
+
+    t.mock.timers.tick(10 * 60 * 1000);
+    await closeEntered;
+
+    const runsBeforeCollide = harness.runs.length;
+    const collidingRun = collectRunEvents(service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'ttl-idle-sess',
+      runId: 'ttl-collide-1',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'colliding' }],
+    }));
+    await new Promise((resolve) => realSetTimeout(resolve, 25));
+    assert.equal(harness.runs.length, runsBeforeCollide, 'colliding request must wait for in-flight close');
+
+    releaseClose();
+    releaseClose = null;
+    const evCollide = await collidingRun;
+    assert.equal(evCollide.at(-1)?.type, 'turn_done');
+    assert.equal(evCollide.at(-1)?.conversationId, convId);
+    const collideRun = harness.runs.at(-1);
+    assert.equal(collideRun.driver, idleRun2.driver);
+    assert.equal(harness.getDriverState(idleRun2.driver).sessionsLoaded, 2);
+    assert.equal(idleRun2.mcp.unregistered, true);
+    assert.notEqual(collideRun.mcp.token, idleRun2.mcp.token);
+
+    // 6. Active session finishes cleanly after 20m of virtual time.
+    assert.equal(activeCtx.driver.alive, true);
+    activeCtx.emit({ type: 'text', delta: 'active-ok' });
+    activeCtx.finish();
+    assert.equal((await activeRun).at(-1)?.type, 'turn_done');
+    await nextTurn();
+
+    // 7. service.close() clears the pending idle timer so later ticks never trigger idle closes.
+    const timeoutClosesBeforeShutdown = harness.closes.filter((c) => c.cause === 'idle session timeout').length;
+    await service.close();
+    t.mock.timers.tick(15 * 60 * 1000);
+    await nextTurn();
+    assert.equal(
+      harness.closes.filter((c) => c.cause === 'idle session timeout').length,
+      timeoutClosesBeforeShutdown,
+    );
+  } finally {
+    pauseNextIdleClose = null;
+    releaseClose?.();
+    AcpDriver.prototype.close = origPatchedClose;
+    t.mock.timers.reset();
+    await service.close();
+    harness.restore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Real shared --process-per-session ACP evicts idle sessions with session/close, unref timer, releases exit listeners, logs redacted close errors, and cold-resumes via session/resume', { timeout: 20_000 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-real-evict-'));
+  const workspaceDir = installFakeAcpWorkspace(root, String.raw`
+const fs = require('node:fs');
+const path = require('node:path');
+const { createInterface } = require('node:readline');
+
+const logFile = path.join(__dirname, 'rpc-log.jsonl');
+const failCloseFlag = path.join(__dirname, 'fail-close.flag');
+const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
+let seq = 0;
+
+for (const rl of [createInterface({ input: process.stdin })]) {
+  rl.on('line', (line) => {
+    const { id, method, params } = JSON.parse(line);
+    fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), method, params }) + '\n');
+    if (method === 'initialize') {
+      send({ id, result: { agentInfo: { name: 'fake-evict-agy', version: '1.5.25' } } });
+      return;
+    }
+    if (method === 'session/new') {
+      send({ id, result: { sessionId: 'real-conv-' + (++seq), configOptions: [] } });
+      return;
+    }
+    if (method === 'session/resume') {
+      send({ id, result: { configOptions: [] } });
+      return;
+    }
+    if (method === 'session/close') {
+      if (fs.existsSync(failCloseFlag) && params?.sessionId === 'real-conv-2') {
+        send({
+          id,
+          error: {
+            code: -32603,
+            message: 'close failed Authorization: Bearer ya29.supersecretvalue123456',
+          },
+        });
+        return;
+      }
+      send({ id, result: {} });
+      return;
+    }
+    if (method === 'session/prompt') {
+      send({
+        method: 'session/update',
+        params: {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok:' + params.sessionId } },
+        },
+      });
+      send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } } });
+      return;
+    }
+    if (id !== undefined) send({ id, result: {} });
+  });
+}
+`);
+  const logFile = path.join(workspaceDir, 'rpc-log.jsonl');
+  const failCloseFlag = path.join(workspaceDir, 'fail-close.flag');
+  const readLog = () => (fs.existsSync(logFile)
+    ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+    : []);
+
+  let activeExitListeners = 0;
+  const origOnConnectionExit = AcpSharedServer.prototype.onConnectionExit;
+  t.mock.method(AcpSharedServer.prototype, 'onConnectionExit', function (listener) {
+    activeExitListeners += 1;
+    let released = false;
+    const unsub = origOnConnectionExit.call(this, listener);
+    return () => {
+      if (!released) {
+        released = true;
+        activeExitListeners -= 1;
+      }
+      return unsub();
+    };
+  });
+
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => {
+    warnings.push(args.map(String).join(' '));
+  });
+
+  const activeIdleTimers = new Set();
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'setTimeout', function (fn, delay, ...args) {
+    const handle = origSetTimeout.call(globalThis, fn, delay, ...args);
+    if (typeof delay === 'number' && delay >= 9 * 60 * 1000 && delay <= 10 * 60 * 1000) {
+      activeIdleTimers.add(handle);
+    }
+    return handle;
+  });
+  t.mock.method(globalThis, 'clearTimeout', function (handle) {
+    activeIdleTimers.delete(handle);
+    return origClearTimeout.call(globalThis, handle);
+  });
+
+  const service = openAntigravity({
+    dataRoot: root,
+    bin: process.execPath,
+    geminiHome: path.join(root, 'antigravity', 'gemini'),
+  });
+
+  try {
+    // 1. Run 5 distinct sessions -> 5th evicts oldest (real-conv-1) via real session/close.
+    for (let i = 1; i <= 5; i += 1) {
+      const ev = await collectRunEvents(service.run({
+        deviceId: DEVICE_ID,
+        sessionId: `real-sess-${i}`,
+        runId: `real-run-${i}`,
+        modelId: MODEL_A,
+        tools: [],
+        inputs: [{ text: `turn ${i}` }],
+      }));
+      assert.equal(ev.at(-1)?.type, 'turn_done');
+      assert.equal(ev.at(-1)?.conversationId, `real-conv-${i}`);
+    }
+
+    await waitUntil(
+      () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === 'real-conv-1') &&
+        activeExitListeners === 4,
+      { label: 'real session/close for real-conv-1 and exit listener cleanup' },
+    );
+
+    assert.equal(activeIdleTimers.size, 1, 'exactly one idle TTL timer should be armed');
+    assert.equal([...activeIdleTimers][0].hasRef(), false, 'idle TTL timer must be unref()d');
+
+    const framesAfter5 = readLog();
+    const sharedPid = framesAfter5[0].pid;
+    assert.equal(new Set(framesAfter5.map((f) => f.pid)).size, 1, 'shared ACP parent PID must stay unchanged');
+    assert.ok(framesAfter5[0].argv.includes('--process-per-session'));
+
+    // 2. Real session/close error on real-conv-2 must not be silenced and must be redacted.
+    fs.writeFileSync(failCloseFlag, '1', 'utf8');
+    const ev6 = await collectRunEvents(service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'real-sess-6',
+      runId: 'real-run-6',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'turn 6' }],
+    }));
+    assert.equal(ev6.at(-1)?.type, 'turn_done');
+    assert.equal(ev6.at(-1)?.conversationId, 'real-conv-6');
+
+    await waitUntil(
+      () => warnings.some((w) => w.includes('session close failed')) && activeExitListeners === 4,
+      { label: 'redacted warning on failed session/close' },
+    );
+    const closeWarning = warnings.find((w) => w.includes('session close failed'));
+    assert.ok(closeWarning, 'failed session/close must emit a warning');
+    assert.equal(closeWarning.includes('ya29.supersecretvalue123456'), false, 'warning must redact OAuth tokens');
+    assert.equal(closeWarning.includes('<redacted>'), true);
+
+    // 3. Evicted real-sess-1 cold-resumes via session/resume on the SAME shared ACP process.
+    fs.rmSync(failCloseFlag, { force: true });
+    const logLenBeforeResume = readLog().length;
+    const evResume = await collectRunEvents(service.run({
+      deviceId: DEVICE_ID,
+      sessionId: 'real-sess-1',
+      runId: 'real-run-1-resume',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'resume evicted session' }],
+    }));
+    assert.equal(evResume.at(-1)?.type, 'turn_done');
+    assert.equal(evResume.at(-1)?.conversationId, 'real-conv-1');
+
+    await waitUntil(
+      () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === 'real-conv-3') &&
+        activeExitListeners === 4,
+      { label: 'eviction of real-conv-3 after cold resume of real-sess-1' },
+    );
+    const resumeFrames = readLog().slice(logLenBeforeResume);
+    assert.equal(resumeFrames.some((f) => f.method === 'session/resume' && f.params?.sessionId === 'real-conv-1'), true);
+    assert.equal(resumeFrames.some((f) => f.method === 'session/new'), false);
+    assert.ok(resumeFrames.every((f) => f.pid === sharedPid), 'cold resume must reuse the same shared ACP parent PID');
+
+    // 4. service.close() clears the idle timer and releases all remaining exit listeners.
+    assert.equal(activeIdleTimers.size, 1);
+    await service.close();
+    assert.equal(activeIdleTimers.size, 0, 'service.close() must clear the pending idle timer');
+    assert.equal(activeExitListeners, 0, 'service.close() must release all sharedServer exit listeners');
+  } finally {
+    await service.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

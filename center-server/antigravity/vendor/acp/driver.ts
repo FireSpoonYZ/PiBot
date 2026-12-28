@@ -14,6 +14,7 @@ import type {
 	TurnHandle,
 	TurnOutcome,
 } from "../driver-types.ts";
+import { redactText } from "../redact.ts";
 import { AcpAuthError, AcpConnection, type AcpMcpServer } from "./connection.ts";
 import { type AcpEditDiff, mapStopReason, mapUpdate, TextAccumulator } from "./events.ts";
 
@@ -196,7 +197,7 @@ export class AcpDriver implements TurnDriver {
 	#opts: AcpDriverOptions;
 	#server: AcpSharedServer;
 	#ownsServer: boolean;
-	#unsubscribeExit: () => void;
+	#unsubscribeExit: (() => void) | undefined;
 	#boundConn: AcpConnection | undefined;
 	#boundSessionId: string | null = null;
 	#lastSessionId: string | undefined;
@@ -229,7 +230,17 @@ export class AcpDriver implements TurnDriver {
 			});
 			this.#ownsServer = true;
 		}
+	}
+
+	#ensureExitSubscription(): void {
+		if (this.#unsubscribeExit) return;
 		this.#unsubscribeExit = this.#server.onConnectionExit((conn, info) => this.#onSharedConnectionExit(conn, info));
+	}
+
+	#releaseExitSubscription(): void {
+		const unsub = this.#unsubscribeExit;
+		this.#unsubscribeExit = undefined;
+		unsub?.();
 	}
 
 	get state(): DriverState {
@@ -300,6 +311,7 @@ export class AcpDriver implements TurnDriver {
 		}
 		this.#closed = false;
 		this.#lastRequest = request;
+		this.#ensureExitSubscription();
 		const turn = this.#createTurn(request);
 		this.#active = turn;
 
@@ -345,6 +357,10 @@ export class AcpDriver implements TurnDriver {
 						mcpServers,
 						...(useMetaAppend ? { _meta: buildSystemPromptAppendMeta(initPrompt!) } : {}),
 					});
+					if (turn.closed) {
+						conn.detachSession(created.sessionId);
+						return;
+					}
 					if (initPrompt && !useMetaAppend) {
 						promptText = prependInitialInstructions(request.prompt, initPrompt);
 					}
@@ -365,6 +381,10 @@ export class AcpDriver implements TurnDriver {
 					aborted: false,
 					...(sessionLoadFailed ? { sessionLoadFailed: true } : {}),
 				});
+				return;
+			}
+			if (turn.closed) {
+				if (turn.sessionId) conn.detachSession(turn.sessionId);
 				return;
 			}
 			this.#boundConn = conn;
@@ -649,19 +669,27 @@ export class AcpDriver implements TurnDriver {
 			this.#appliedModel = null;
 			this.#appliedEffort = null;
 		}
-		if (!turn || turn.closed) return;
-		if (turn.aborted || turn.sawResult) {
-			this.#settle(turn, {
-				conversationId: turn.sessionId,
-				status: turn.response.text.length > 0 || turn.sawResult ? "OK" : "UNKNOWN",
-				response: turn.response.text,
-				finished: true,
-				aborted: turn.aborted,
-			});
-			return;
+		if (turn && !turn.closed) {
+			if (turn.aborted || turn.sawResult) {
+				this.#settle(turn, {
+					conversationId: turn.sessionId,
+					status: turn.response.text.length > 0 || turn.sawResult ? "OK" : "UNKNOWN",
+					response: turn.response.text,
+					finished: true,
+					aborted: turn.aborted,
+				});
+			} else {
+				const where = info.signal ? ` (signal ${info.signal})` : info.code !== null ? ` (code ${info.code})` : "";
+				this.#failTurn(turn, `Antigravity session exited unexpectedly${where}; it restarts on the next turn`);
+			}
 		}
-		const where = info.signal ? ` (signal ${info.signal})` : info.code !== null ? ` (code ${info.code})` : "";
-		this.#failTurn(turn, `Antigravity session exited unexpectedly${where}; it restarts on the next turn`);
+		if (!this.#active && !this.alive) {
+			this.#boundConn = undefined;
+			this.#boundSessionId = null;
+			this.#appliedModel = null;
+			this.#appliedEffort = null;
+			this.#releaseExitSubscription();
+		}
 	}
 
 	#abortTurn(turn: ActiveTurn): void {
@@ -687,12 +715,18 @@ export class AcpDriver implements TurnDriver {
 	#forceSettleHungCancel(turn: ActiveTurn, conn: AcpConnection): void {
 		const sessionId = turn.sessionId;
 		if (this.#boundSessionId === sessionId) {
+			this.#boundConn = undefined;
 			this.#boundSessionId = null;
 			this.#appliedModel = null;
 			this.#appliedEffort = null;
 		}
 		if (sessionId && conn.alive) {
 			void conn.closeSession(sessionId).catch((err: unknown) => {
+				this.#opts.log?.("session-close-failed", {
+					sessionId,
+					cause: "hung cancel",
+					message: redactText(describe(err)),
+				});
 				if (err instanceof Error && /ACP request timed out/i.test(err.message)) {
 					conn.abortAll("shared ACP server hung on session/close");
 					conn.kill();
@@ -766,7 +800,17 @@ export class AcpDriver implements TurnDriver {
 		turn.detachUpdates?.();
 		turn.detachUpdates = undefined;
 		if (turn.sessionId) this.#boundConn?.releaseTurnHooks(turn.sessionId);
-		if (this.#active === turn) this.#active = undefined;
+		if (this.#active === turn) {
+			this.#active = undefined;
+			this.#lastRequest = undefined;
+		}
+		if (!this.#active && !this.alive) {
+			this.#boundConn = undefined;
+			this.#boundSessionId = null;
+			this.#appliedModel = null;
+			this.#appliedEffort = null;
+			this.#releaseExitSubscription();
+		}
 		if (outcome.conversationId) this.#lastSessionId = outcome.conversationId;
 		for (const wake of turn.wake) wake();
 		turn.wake = [];
@@ -808,15 +852,15 @@ export class AcpDriver implements TurnDriver {
 		this.#boundSessionId = null;
 		this.#appliedModel = null;
 		this.#appliedEffort = null;
+		this.#lastRequest = undefined;
 		this.#closed = true;
+		this.#releaseExitSubscription();
 
 		if (this.#ownsServer) {
-			if (reason === "shutdown") this.#unsubscribeExit();
 			await this.#server.close(`driver ${reason}${cause ? `: ${cause}` : ""}`);
 			return;
 		}
 		if (reason === "shutdown" || cause === "oauth logout") {
-			if (reason === "shutdown") this.#unsubscribeExit();
 			if (sessionId) conn?.detachSession(sessionId);
 			return;
 		}
@@ -824,7 +868,16 @@ export class AcpDriver implements TurnDriver {
 			if (turn && !turn.sawResult) {
 				try { conn.cancel(sessionId); } catch { /* ignore */ }
 			}
-			await conn.closeSession(sessionId).catch(() => {});
+			try {
+				await conn.closeSession(sessionId);
+			} catch (err) {
+				this.#opts.log?.("session-close-failed", {
+					sessionId,
+					cause,
+					message: redactText(describe(err)),
+				});
+				throw err;
+			}
 		}
 	}
 
