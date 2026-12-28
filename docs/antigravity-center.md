@@ -1,6 +1,6 @@
 # Center Antigravity (`agy`) ACP 接入说明
 
-Center 可选接入 Google Antigravity CLI（`agy acp`）作为服务端统一模型 Provider（Provider ID 为 `antigravity-acp`，模型 API 为 `pibot-antigravity-acp`）。该能力默认未启用，不影响普通 Center 部署或其他模型服务商；未启用时用户也无需配置 `agy`。
+Center 可选接入 Google Antigravity CLI（`agy acp`）作为服务端统一模型 Provider（Provider ID 为 `antigravity-acp`，模型 API 为 `pibot-antigravity-acp`）。该能力默认未启用，不影响普通 Center 部署或其他模型服务商；未启用时无需安装或挂载 `agy`，Center 照常启动，仅在实际使用 Antigravity 服务商时要求宿主机已提供可用的 `agy`。
 
 ## 原生整轮架构
 
@@ -26,6 +26,10 @@ sequenceDiagram
 ```
 
 - **共享多路复用 `agy acp` 服务与 `SessionRouter`**：Center 使用静态 custom agent `pibot-center`（[`profile.ts`](../center-server/antigravity/profile.ts)）拉起单个共享 `agy acp --agent pibot-center --process-per-session` 进程（注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 禁止后台自更新），通过 `SessionRouter` 按原生 `sessionId` 路由 `session/update` 与 `session/request_permission`（并在 `session/new` / `session/resume` 尚未返回时缓冲早期通知），同时复用共享回环 MCP 桥接与按 `conversationId` 隔离的共享 `PreInvocation` 工具图片 hook；不再为每个会话写入独立 `agent.md` 或并发拉起几十个争夺共享存储的 `agy` 父进程。
+- **聊天会话 worker 回收、单次探测与容器 `init` 边界**：
+  - **聊天会话**：继续保留共享父进程与 `--process-per-session`（每会话独立 worker 隔离）；Center 最多缓存 **4 个空闲会话**，当会话真正空闲达到 **10 分钟**（即使后续不再有请求）或空闲数超过 **4 个**时，主动发送 `session/close` 回收对应会话及 worker（不影响活跃、排队或并发会话），并保留 `sessions.json` 映射供后续冷恢复。
+  - **单次认证 / 目录探测**：`/auth-status` 与模型目录 `discover` / `validate` 等短期单会话探测**不带 `--process-per-session`**（不按会话拉起独立 worker），仍保留隔离 `--gemini-dir`、静态 agent 与权限边界，并在正常结束、失败或中止时优雅关闭并有界回收短命进程。
+  - **容器 `init: true`**：[`compose.yaml`](../compose.yaml) 默认启用 `init: true`（PID 1 运行 `docker-init`/`tini`），**只用于转发信号与回收已被过继给 PID 1 的孤儿/僵尸进程**，不会主动终止仍在存活的聊天 worker 或探测进程；存活子进程的回收仍由上述 Center 会话与探测生命周期负责。
 - **单次 `session/prompt` 跑完整轮与双槽（`active` + `steering`）飞行状态机**：每轮对话只向 `agy acp` 发起一次原生 `session/prompt`，模型在轮内通过回环 MCP 自主调用 Host 工具直至 `end_turn`；轮中 steer 遵循最多 **1 个 `active` + 1 个重叠 `steering`** 在线并发、第 3 条起排队进入 `pendingSteers[]` 的统一状态机，待全部在途 prompt 结算后合并 `usage` 并仅发出一次 `turn_done`。
 - **声明式上游方言（`AntigravityDialect`）**：[`dialect.ts`](../center-server/antigravity/dialect.ts) 统一屏蔽 `agy 1.5+` 空输出重试提示（`⚠ Model produced invalid output.`），并将 `agy` 以普通文本加 `end_turn` 返回的独立故障通告准确分类（同时排除含空行的多段正文，防止误判助手对警告文案的引用）：
   - 账号停用 → `AGY_ACCOUNT_DISABLED`；
@@ -50,7 +54,7 @@ sequenceDiagram
 | `POST /api/host/antigravity/steer` | 在本轮执行期间投递准入的 steer 输入，由 Center 按双槽（`active` + `steering`）飞行状态机向同一原生会话追加 `session/prompt`（轮次已进入收尾时返回 `409`，由 Host 保留在 `InboxDoc` 供下一轮执行）。 |
 | `POST /api/host/antigravity/cancel` | 按 `{ sessionId, runId? }` 取消当前运行中的原生轮次。 |
 
-OAuth 授权与模型目录路由保持独立且不变：`/api/providers/antigravity-acp/auth-status`、`/login`、`/login/:flowId/answer`、`/login/:flowId/cancel` 以及模型目录 `discover` / `validate`。
+OAuth 授权与模型目录路由保持独立且不变：`/api/providers/antigravity-acp/auth-status`、`/login`、`/login/:flowId/answer`、`/login/:flowId/cancel` 以及模型目录 `discover` / `validate`。其中单次认证状态与模型目录探测不传 `--process-per-session`（不按会话拉起独立 worker），完成后立即优雅退出并有界清理。
 
 ## 会话身份、游标与增量上下文
 
@@ -59,7 +63,7 @@ OAuth 授权与模型目录路由保持独立且不变：`/api/providers/antigra
 - **身份映射链**：Host `ProviderDoc.sessionId` ↔ Center [`sessions.json`](../center-server/antigravity/sessions.ts) 中按 `(deviceId, sessionId)` 持久化的 `{ conversationId, agentName, toolImageHook }` ↔ `agy` 原生会话库（统一使用静态 agent `pibot-center`）。
 - **新建会话**：仅在空会话首轮或 `/clear`（轮换 `ProviderDoc.sessionId`）后调用 `session/new`，且 Center 在发出第一条 prompt 之前先落盘映射。若 `initialize` 宣告支持 `_meta.antigravity.systemPrompt.append`，通过 `session/new` 的 `_meta` 传入初始 SOUL（`initialSystemPrompt`）；否则在首轮 prompt 前附带 `<context key="instructions">`，不再生成按会话拆分的 `agent.md`。
 - **热轮复用**：共享服务存活且原生会话仍处于活动绑定时，直接向对应 `sessionId` 发送 `session/prompt`，不调用 `session/load` 或 `session/resume`。
-- **冷启动恢复**：空闲回收、Center 重启或共享进程异常退出后，下次对话通过 `session/resume` 恢复同一 `conversationId`（零历史帧重放），并经 `set_config_option` 重新设置当前 `model` 与 `thought_level`。
+- **空闲回收与冷启动恢复**：聊天会话保留独立 worker；真正空闲满 **10 分钟**或空闲缓存超过 **4 个**时，Center 主动发送 `session/close` 回收对应会话（不影响活跃或排队会话）。空闲回收、Center 重启或共享进程异常退出后，下次对话通过 `session/resume` 恢复同一 `conversationId`（零历史帧重放），并经 `set_config_option` 重新设置当前 `model` 与 `thought_level`。
 - **原生会话失效、投毒与旧会话升级**：若 `session/resume` 或 `AntigravityDialect` 确认原生会话丢失/损坏/投毒（如 `Session not found`、`Failed to rebuild agent:`、`Corrupted thought signature` 等），Center 明确返回 `AGY_HISTORY_CHANGED` 要求 `/clear`，不静默重放历史。升级后缺少新游标（`AntigravityCursorDoc`）的既有非空 AGY 会话同样一次性返回 `AGY_HISTORY_CHANGED` 要求 `/clear`。
 - **运行中崩溃**：标记为 interrupted，不自动重发；下一条真实用户输入继续沿用同一原生会话。
 - **上游故障通告分类**：整轮输出仅为 `AntigravityDialect` 识别的独立通告时，即使 ACP 正常结束，Center 也转为明确错误而非 `turn_done`——账号停用返回 `AGY_ACCOUNT_DISABLED`（Host 给原私信发送方回明确失败原因，不再催促模型回复），额度耗尽返回 `AGY_QUOTA_EXHAUSTED`，RPC/executor/网络通告返回对应错误；含空行的多段正文对通告的引用仍是普通回复。
@@ -107,48 +111,95 @@ OAuth 授权与模型目录路由保持独立且不变：`/api/providers/antigra
 ### 隔离边界
 
 - **中心单账号、设备侧执行工具**：`agy` 仅在 Center 进程中运行，Host 业务工具仍在已配对设备本机执行。
-- **独立 Profile 隔离**：Center 专用 `--gemini-dir` 默认为 `<CENTER_DATA_ROOT>/antigravity/gemini`，专用工作目录为 `<CENTER_DATA_ROOT>/antigravity/workspace`。严禁指向宿主机日常 `~/.gemini`，不得复制或抽取个人 Google token。
+- **独立 Profile 与凭据隔离**：Center 专用 `--gemini-dir` 默认为 `<CENTER_DATA_ROOT>/antigravity/gemini`，专用工作目录为 `<CENTER_DATA_ROOT>/antigravity/workspace`。严禁指向、挂载或共享宿主机日常 `~/.gemini` 或个人 keyring，不得复制或抽取个人 Google token；Docker 只读挂载宿主机 `agy` 二进制时，仅共享可执行文件本身，账号凭据与会话仍在容器 `/data/antigravity` 内独立登录与持久化。
 - **持久化目录**：专用 home 与 `agy` 会话必须位于已有持久数据目录（Docker 为 `/data`，Linux DEB/systemd 为 `/var/lib/pibot-center`）。
-- **子进程环境隔离**：Center 拉起 `agy` 子进程前会剥离 `ANTIGRAVITY_*` 环境变量，并显式注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 关闭 CLI 自动更新。在 Windows 上，`--gemini-dir` 无法隔离系统凭据库（keyring），生产部署建议使用 Linux 容器或独立服务账号。
+- **子进程环境隔离与容器 `init`**：Center 拉起 `agy` 子进程前会剥离 `ANTIGRAVITY_*` 环境变量，并显式注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 关闭 CLI 自动更新。[`compose.yaml`](../compose.yaml) 默认启用 `init: true` 仅负责回收孤儿/僵尸进程。在 Windows 上，`--gemini-dir` 无法隔离系统凭据库（keyring），生产部署建议使用 Linux 容器或独立服务账号。
 
 ### 安装与部署方式
 
-官方安装脚本 `https://antigravity.google/cli/install.sh` 仅支持 `--dir`，不支持固定版本参数。不要让容器在每次启动时自动下载或运行未固定版本的在线安装脚本。推荐以下任一部署方式：
+官方安装脚本 `https://antigravity.google/cli/install.sh` 仅支持 `--dir`，不支持固定版本参数。不要让容器在每次启动时自动下载或运行未固定版本的在线安装脚本。不会自动修改现有生产部署；请按运行形态手动配置与验证：
 
-#### 方式 1：预构建 Center 镜像 + 按需只读挂载宿主机 `agy`
+#### 方式 1：Center Docker（公开 GHCR 镜像与本地自建镜像统一要求）
 
-1. 按宿主机架构查询官方 manifest 核对版本与 SHA-512：
+公开 GHCR 镜像与本地源码自建镜像（[`Dockerfile`](../Dockerfile)）**均不再内置 `agy`**，也不提供 `INSTALL_AGY` 构建开关，并在容器默认启动时固定 `PIBOT_AGY_BIN=/usr/local/bin/agy` 与 `PIBOT_AGY_AUTO_UPDATE=false`（不会回退 `PATH`、读取 `/data/antigravity/cli` 旧缓存或自动更新，也不会修改宿主机或卷内已有数据）。
+
+- **未挂载或挂载不合规时不阻断启动**：普通 Center 与米家照常启动且不输出启动错误；被动认证状态为未登录，启动/周期目录同步安静跳过且保留既有模型缓存；不会执行非独立只读挂载或不可执行的文件。
+- **使用 Antigravity 时明确提示**：未挂载可用只读 `/usr/local/bin/agy` 时，显式登录、验证/发现模型以及已授权的对话运行会返回固定错误码 `AGY_CLI_UNAVAILABLE`（`Center 未挂载可用的 agy。请将宿主机的 agy 只读挂载到 /usr/local/bin/agy 并重建 Center 容器。`）；注销登录、删除服务商与其他模型服务商均不受影响。
+
+需要启用 Antigravity 时，按以下步骤挂载宿主机二进制：
+
+1. **在宿主机准备 Linux 原生二进制**：按宿主机与容器一致的架构查询官方 manifest 核对版本与 SHA-512：
    - `amd64`：`https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json`
    - `arm64`：`https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json`
-2. 下载 manifest 中的 `cli_linux_*.tar.gz`，用 `sha512sum` 校验一致后解压出 `antigravity` 二进制放到宿主机 `/usr/local/bin/agy`（权限 `0755`）。
-3. 在 [`compose.yaml`](../compose.yaml) 的 `center.volumes` 中取消注释只读挂载：
 
-```yaml
-volumes:
-  - center-data:/data
-  - /usr/local/bin/agy:/usr/local/bin/agy:ro
-```
-
-#### 方式 2：默认内置 `agy` 的 Center 镜像（推荐）
-
-Center 镜像默认内置 `agy 1.6.1`（Linux amd64/arm64）。使用默认 `agy` 时，Center 在空闲 5 分钟后检查官方新版，此后每 6 小时检查。校验 SHA-512 并试启动 ACP 成功后，空闲时切换到 `<CENTER_DATA_ROOT>/antigravity/cli` 下的新版，不覆盖原安装。设置 `PIBOT_AGY_AUTO_UPDATE=false` 或指定 `PIBOT_AGY_BIN` 可固定使用原安装。源码构建若不需要内置：
+   下载 manifest 中的 `cli_linux_*.tar.gz`，用 `sha512sum` 校验一致后解压出 `antigravity` 二进制，以 `0755` 权限安装到宿主机 `/usr/local/bin/agy`（须为普通可执行文件，容器内非 root `node` 用户 UID 1000 须可读可执行；切勿使用非 Linux 二进制或依赖宿主机私有路径的包装脚本；若此前曾用短语法挂载意外在宿主机生成了空目录 `/usr/local/bin/agy`，请先移除该空目录）：
 
 ```sh
-sh scripts/center-build.sh --build-arg INSTALL_AGY=false
+sudo install -m 0755 /tmp/antigravity /usr/local/bin/agy
+test -f /usr/local/bin/agy && test -x /usr/local/bin/agy
+AGY_CLI_DISABLE_AUTO_UPDATE=true /usr/local/bin/agy --version
 ```
 
-#### 方式 3：Linux DEB / systemd (`pibot-center.service`)
+2. **叠加 [`compose.host-agy.yaml`](../compose.host-agy.yaml) 启动**：
 
-[`center-server/linux/pibot-center.service`](../center-server/linux/pibot-center.service) 的 `PATH` 已包含 `/usr/local/bin`，且通过 `EnvironmentFile=-/etc/pibot-center/center.env` 读取配置、`HOME` 与 `CENTER_DATA_ROOT` 均指向 `/var/lib/pibot-center`。将已校验的官方 `agy` 放至 `/usr/local/bin/agy`（或通过 `/etc/pibot-center/center.env` 指定 `PIBOT_AGY_BIN`）即可，无需修改 unit 文件。
+```sh
+docker compose -f compose.yaml -f compose.host-agy.yaml up -d
+# 如同时使用自带 Caddy HTTPS：
+docker compose -f compose.yaml -f compose.https.yaml -f compose.host-agy.yaml up -d
+```
+
+   [`compose.host-agy.yaml`](../compose.host-agy.yaml)（同版本发行页一并提供）使用 Compose v2 长语法 bind mount（`read_only: true`、`bind.create_host_path: false`）将宿主机 `/usr/local/bin/agy` 只读挂载到容器 `/usr/local/bin/agy`：
+   - **防缺失建目录与只读校验**：若宿主机 `/usr/local/bin/agy` 不存在，Compose 创建容器即由 Docker 报错退出，不会静默创建空目录；若直接执行 `docker run`，须使用独立只读挂载 `--mount type=bind,source=/usr/local/bin/agy,target=/usr/local/bin/agy,readonly`，否则容器会正常启动但将 Antigravity 标记为不可用；
+   - **固定路径、不使用 `/data/antigravity/cli` 缓存**：容器内固定使用 `/usr/local/bin/agy` 并禁用 Center 自动更新，启动与运行期均不会读取、切换或自动删除卷内遗留的 `/data/antigravity/cli` 缓存；
+   - **独立凭据边界**：仍只持久化在卷内 `/data/antigravity/gemini`，严禁挂载或共享宿主机 `~/.gemini`；若宿主机文件放在其他绝对路径，只修改 `compose.host-agy.yaml` 的 `volumes[0].source`，保持 `target` 为 `/usr/local/bin/agy`。
+
+##### 既有 Docker 用户迁移、升级与重建容器
+
+- **未使用 Antigravity 的既有用户**：直接沿用 `compose.yaml` 升级即可，无需下载或叠加 `compose.host-agy.yaml`。
+- **已启用 Antigravity（原依赖内置 `agy`）的既有用户**：升级镜像前在宿主机按步骤 1 安装已校验的 `/usr/local/bin/agy`，下载同版 `compose.host-agy.yaml` 并叠加 `-f compose.yaml -f compose.host-agy.yaml up -d`（含 Caddy 时补充 `-f compose.https.yaml`；可在部署目录 `.env` 设 `COMPOSE_FILE` 固定组合，注意 `.env` 与 `center.env` 分开）。原 `center-data` 卷、已有会话、隔离 profile 及 `init: true` 均完整保留（**切勿执行 `docker compose down -v`**）。
+- **宿主机替换/升级 `/usr/local/bin/agy`**：建议使用 `sudo install -m 0755 <新二进制> /usr/local/bin/agy`（或同目录临时文件原子 `mv`）避免正在运行的二进制被原地改写失败。由于新文件对应新 inode，已运行容器的单文件 bind mount 仍指向旧 inode，且仅运行 `docker compose ... up -d`（配置未变）不会重建容器，**替换宿主机二进制后必须显式重建 `center` 容器**：
+
+```sh
+docker compose -f compose.yaml -f compose.host-agy.yaml up -d --force-recreate center
+# 如同时使用自带 Caddy HTTPS：
+docker compose -f compose.yaml -f compose.https.yaml -f compose.host-agy.yaml up -d --force-recreate center
+```
+
+##### 部署与升级验证
+
+以下命令以叠加 `compose.host-agy.yaml` 启用 Antigravity 为例（带 Caddy 时补充 `-f compose.https.yaml`）：
+
+```sh
+# 1. 验证 init: true 生效（期望输出 true，且 PID 1 为 docker-init 或 tini 而非 node）
+cid="$(docker compose -f compose.yaml -f compose.host-agy.yaml ps -q center)"
+docker inspect -f '{{.HostConfig.Init}}' "$cid"
+docker compose -f compose.yaml -f compose.host-agy.yaml exec -T center cat /proc/1/comm
+
+# 2. 验证宿主机只读挂载、固定环境变量与二进制一致性
+docker inspect -f '{{range .Mounts}}{{if eq .Destination "/usr/local/bin/agy"}}{{.Type}} {{.Source}} -> {{.Destination}} rw={{.RW}}{{end}}{{end}}' "$cid"
+docker compose -f compose.yaml -f compose.host-agy.yaml exec -T center printenv PIBOT_AGY_BIN PIBOT_AGY_AUTO_UPDATE
+sha256sum /usr/local/bin/agy
+docker compose -f compose.yaml -f compose.host-agy.yaml exec -T -u node center sha256sum /usr/local/bin/agy
+docker compose -f compose.yaml -f compose.host-agy.yaml exec -T -u node center sh -c 'AGY_CLI_DISABLE_AUTO_UPDATE=true /usr/local/bin/agy --version'
+```
+
+预期结果：`HostConfig.Init` 为 `true`；`/proc/1/comm` 为 `docker-init`（或 `tini`）；挂载为 `bind /usr/local/bin/agy -> /usr/local/bin/agy rw=false`；`PIBOT_AGY_BIN` 为 `/usr/local/bin/agy`、`PIBOT_AGY_AUTO_UPDATE` 为 `false`；宿主机与容器内 `sha256sum` 一致且 `node` 用户能正常打印预期版本号；同时确认 `docker inspect` 的挂载列表中不含宿主机 `~/.gemini`。
+
+#### 方式 2：Linux DEB / systemd (`pibot-center.service`) 与源码原生运行
+
+[`center-server/linux/pibot-center.service`](../center-server/linux/pibot-center.service) 的 `PATH` 已包含 `/usr/local/bin`，且通过 `EnvironmentFile=-/etc/pibot-center/center.env` 读取配置、`HOME` 与 `CENTER_DATA_ROOT` 均指向 `/var/lib/pibot-center`。非容器部署不强制启动前检查 `agy`：未启用 Antigravity Provider 时无需安装；启用时将已校验的官方 `agy` 放至 `/usr/local/bin/agy` 即可，无需修改 unit 文件。
+
+在非容器 Linux 环境下，未设置 `PIBOT_AGY_BIN` 时，Center 仍会在空闲 5 分钟后（此后每 6 小时）检查官方新版，校验 SHA-512 并试启动 ACP 成功后空闲切换到 `<CENTER_DATA_ROOT>/antigravity/cli` 下的新版；如需固定由宿主机管理、不再自动更新到 `/var/lib/pibot-center/antigravity/cli`，请在 `/etc/pibot-center/center.env` 显式设置 `PIBOT_AGY_BIN=/usr/local/bin/agy`（或仅设 `PIBOT_AGY_AUTO_UPDATE=false`）并重启 `pibot-center`。
 
 ### 环境变量与数据路径
 
-除现有 `CENTER_*` 变量外，提供以下可选环境变量（均可在 `center.env` 或 `/etc/pibot-center/center.env` 中配置，见 [`center.env.example`](../center.env.example)）：
+除现有 `CENTER_*` 变量外，提供以下环境变量（配置说明见 [`center.env.example`](../center.env.example)）：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `PIBOT_AGY_BIN` | `agy` | `agy` 可执行文件名称或绝对路径 |
-| `PIBOT_AGY_HOME` | `<CENTER_DATA_ROOT>/antigravity/gemini` | 可选覆盖专用 `--gemini-dir`；不得设为个人日常 `~/.gemini` |
+| `PIBOT_AGY_BIN` | Docker 固定 `/usr/local/bin/agy`；非容器默认 `agy` | **Center Docker**：镜像默认启动固定为 `/usr/local/bin/agy`（不回退 `PATH` 或 `/data/antigravity/cli` 缓存），仅在宿主机只读挂载有效文件时生效。**DEB / 源码运行**：可选指定可执行文件名或绝对路径；显式设置后固定该路径并停用自动更新 |
+| `PIBOT_AGY_AUTO_UPDATE` | Docker 固定 `false`；非容器 Linux 默认开启 | **Center Docker**：默认启动固定为 `false`，禁用自动更新与 `/data/antigravity/cli` 切换。**DEB / 源码运行**：设为 `false`（或 `0`/`no`/`off`）仅禁用 Center 空闲自动更新，不改变默认二进制路径 |
+| `PIBOT_AGY_HOME` | `<CENTER_DATA_ROOT>/antigravity/gemini` | 可选覆盖专用 `--gemini-dir`；严禁设为个人日常 `~/.gemini` |
 
 目录结构（以默认 `CENTER_DATA_ROOT` 为例）：
 
@@ -195,4 +246,3 @@ node scripts/verify-antigravity-auth.mjs
 
   脚本拒绝指向日常 `~/.gemini`，且永不删除外部 `PIBOT_AGY_HOME`。
 - **固定版本与运行特性**：此前在 **`agy 1.5.12`** 上实测确认 `session/resume` 零历史帧重放（恢复后需重设 `model`/`thought_level`）、`PreInvocation` 工具图片通道对大于 100 KB 的截图在当轮与冷恢复后均可稳定读取、轮中 steer 由最后结算的 prompt 统一收尾、`session/cancel` 快速到达终态且不破坏会话，以及 MCP 客户端在 180 秒放弃且不自动重试（对应 150 秒升级到只读 `bridge_poll_result`）。
-- 只读挂载文件不会被改写；如需完全由宿主机管理版本，请显式指定 `PIBOT_AGY_BIN=/usr/local/bin/agy`。

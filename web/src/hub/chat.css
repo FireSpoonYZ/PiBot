@@ -535,28 +535,63 @@
   contain-intrinsic-size: none;
 }
 
-/* Only the model label yields space to the fixed toolbar controls. */
+/* Keep model name + active thinking level visible while yielding width to fixed toolbar actions. */
 .grok-composer-meta-row {
   display: flex;
   align-items: center;
+  flex: 1 1 auto;
   min-width: 0;
+  gap: 2px;
 }
 
-.grok-composer-meta-row .ce-model-anchor,
+.grok-composer-meta-row .ce-model-anchor {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(100% - var(--tap-min));
+}
+
 .grok-composer-meta-row .ce-model-trigger,
 .grok-composer-meta-row .ce-ctx-trigger {
   min-width: var(--tap-min);
 }
 
+.grok-composer-meta-row .ce-model-trigger {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.grok-composer-meta-row .ce-model-trigger-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.grok-composer-meta-row .ce-model-trigger-dot,
+.grok-composer-meta-row .ce-model-trigger-effort {
+  flex: none;
+  white-space: nowrap;
+}
+
 @media (max-width: 480px) {
   .grok-composer-meta-row .ce-model-trigger {
     gap: 3px;
-    padding: 0 4px;
+    padding: 0 6px;
   }
 
-  .grok-composer-meta-row .ce-model-trigger-dot,
-  .grok-composer-meta-row .ce-model-trigger-effort {
+  .grok-composer-meta-row .ce-model-trigger-chevron {
     display: none;
+  }
+
+  .grok-composer-meta-row .ce-model-trigger-effort {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    color: var(--ink-secondary);
+  }
+
+  .grok-composer-meta-row .ce-model-trigger.is-open .ce-model-trigger-effort,
+  .grok-composer-meta-row .ce-model-trigger.is-warn .ce-model-trigger-effort {
+    color: inherit;
   }
 }
 

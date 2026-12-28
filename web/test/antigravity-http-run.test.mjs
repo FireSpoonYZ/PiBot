@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   AGY_ACCOUNT_DISABLED_FAILURE,
+  AGY_CLI_UNAVAILABLE_FAILURE,
   AGY_QUOTA_EXHAUSTED,
   ANTIGRAVITY_CANCEL_PATH,
   ANTIGRAVITY_PROVIDER_ID,
@@ -10,6 +14,7 @@ import {
   ANTIGRAVITY_STEER_PATH,
   ANTIGRAVITY_TOOL_RESULT_PATH,
 } from '../../center-contract/antigravity.js';
+import { openAntigravity } from '../../center-server/antigravity/index.js';
 import { registerAntigravityRoutes } from '../../center-server/antigravity-routes.js';
 import { errorStatus } from '../../center-server/server.js';
 
@@ -387,4 +392,44 @@ test('POST /api/host/antigravity/run preserves AGY_QUOTA_EXHAUSTED and AGY_ACCOU
   assert.equal(disabledRes.status, 200);
   const disabledEvent = JSON.parse((await disabledRes.text()).trim());
   assert.deepEqual(disabledEvent, { type: 'error', ...AGY_ACCOUNT_DISABLED_FAILURE });
+});
+
+test('POST /api/host/antigravity/run emits single AGY_CLI_UNAVAILABLE event before creating session or profile when unmounted', { timeout: 10_000 }, async (t) => {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-http-run-unavail-'));
+  const geminiHome = path.join(dataRoot, 'antigravity', 'gemini');
+  const prevMarker = process.env.PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE;
+  process.env.PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE = '1';
+  let antigravity;
+  try {
+    antigravity = openAntigravity({ dataRoot, geminiHome });
+  } finally {
+    if (prevMarker === undefined) delete process.env.PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE;
+    else process.env.PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE = prevMarker;
+  }
+  t.after(async () => {
+    await antigravity.close();
+    fs.rmSync(dataRoot, { recursive: true, force: true });
+  });
+
+  const fixture = await openHttpFixture(t, { antigravity });
+  const body = {
+    sessionId: 'sess-unavail',
+    runId: 'run-unavail-1',
+    modelId: MODEL_ID,
+    tools: [],
+    inputs: [{ text: 'hello' }],
+  };
+
+  fixture.state.providerEnabled = false;
+  const blocked = await fixture.postJson(ANTIGRAVITY_RUN_PATH, body);
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.body.error.code, 'FORBIDDEN');
+
+  fixture.state.providerEnabled = true;
+  const res = await fixture.postRaw(ANTIGRAVITY_RUN_PATH, body);
+  assert.equal(res.status, 200);
+  const lines = (await res.text()).trim().split('\n').filter(Boolean);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(JSON.parse(lines[0]), { type: 'error', ...AGY_CLI_UNAVAILABLE_FAILURE });
+  assert.equal(fs.existsSync(path.join(dataRoot, 'antigravity')), false);
 });

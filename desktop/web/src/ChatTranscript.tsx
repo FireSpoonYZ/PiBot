@@ -1244,7 +1244,6 @@ export function ChatTranscript({
                     <ScheduleRunGroup
                       key={group.id}
                       run={group}
-                      forceExpandTrigger={Boolean(searchQuery)}
                       triggerExtraContent={
                         group.triggerTurn.attachments && group.triggerTurn.attachments.length > 0 ? (
                           <SentAttachments attachments={group.triggerTurn.attachments} fetcher={attachmentFetcher} />

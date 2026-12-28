@@ -58,12 +58,12 @@ interface ModelThinkingCapabilities {
   fixedLevel: VisibleThinkingLevel | null;
 }
 
-interface ThinkingLevelOption {
+export interface ThinkingLevelOption {
   value: VisibleThinkingLevel;
   label: string;
 }
 
-interface FollowGlobalThinkingInfo {
+export interface FollowGlobalThinkingInfo {
   value: typeof INHERIT_THINKING_LEVEL;
   label: string;
   valueLabel: string;
@@ -85,10 +85,11 @@ interface GlobalThinkingLevelInput {
   t: TranslateFn;
 }
 
-interface ThinkingLevelStateBase {
+export interface ThinkingLevelStateBase {
   visible: boolean;
   readOnly: boolean;
   fixedLabel: string | null;
+  effectiveLevel: VisibleThinkingLevel | null;
   summaryLabel: string;
   options: readonly ThinkingLevelOption[];
   adaptationNotice: string | null;
@@ -96,7 +97,7 @@ interface ThinkingLevelStateBase {
   notice: string | null;
 }
 
-interface BotThinkingLevelState extends ThinkingLevelStateBase {
+export interface BotThinkingLevelState extends ThinkingLevelStateBase {
   isFollowingGlobal: boolean;
   effectiveLabel: string | null;
   followGlobal: FollowGlobalThinkingInfo;
@@ -104,7 +105,7 @@ interface BotThinkingLevelState extends ThinkingLevelStateBase {
   activeChoiceValue: BotThinkingChoiceValue | undefined;
 }
 
-interface GlobalThinkingLevelState extends ThinkingLevelStateBase {
+export interface GlobalThinkingLevelState extends ThinkingLevelStateBase {
   defaultOption: { value: typeof GLOBAL_DEFAULT_THINKING_LEVEL; label: string };
   storedChoiceValue: GlobalThinkingChoiceValue | undefined;
   activeChoiceValue: GlobalThinkingChoiceValue | undefined;
@@ -416,6 +417,7 @@ export function resolveThinkingLevelState(
     visible: caps.supportsReasoning,
     readOnly: caps.isSingleFixed,
     fixedLabel,
+    effectiveLevel: caps.supportsReasoning ? activeEff.visibleEffectiveLevel : null,
     summaryLabel: caps.supportsReasoning
       ? formatSummaryLabel(activeEff.visibleEffectiveLevel, hasLegacyPreference, activeEff.isEffectiveHiddenMinimal, activeEff.adapted, t)
       : (model?.reasoning === false ? t('关闭', 'Off') : t('默认', 'Default')),

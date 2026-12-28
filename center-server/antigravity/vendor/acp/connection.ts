@@ -57,6 +57,7 @@ export interface AcpConnectionOptions {
 
 const INIT_TIMEOUT_MS = 30_000;
 const SESSION_OP_TIMEOUT_MS = 20_000;
+const KILL_GRACE_MS = 750;
 const MAX_BUFFERED_SESSION_UPDATES = 256;
 const MAX_UNCLAIMED_NEW_SESSIONS = 64;
 
@@ -269,11 +270,14 @@ export class AcpConnection {
 	#startPromise: Promise<void> | undefined;
 	#exitPromise: Promise<void>;
 	#resolveExit!: () => void;
+	#killTimer: ReturnType<typeof setTimeout> | undefined;
 	#toolImageHook: AcpToolImageHook | undefined;
 	#turnHooks = new Map<string, TurnHooks>();
 	#usageSeen = false;
 	#exactUsageSeen = false;
 	#exited = false;
+	#processExited = false;
+	#closing = false;
 	#killed = false;
 	agentInfo: Record<string, unknown> | undefined;
 	agentCapabilities: Record<string, unknown> | undefined;
@@ -290,7 +294,7 @@ export class AcpConnection {
 	}
 
 	get alive(): boolean {
-		return this.#child !== undefined && !this.#exited && !this.#killed;
+		return this.#child !== undefined && !this.#exited && !this.#killed && !this.#closing;
 	}
 
 	get pid(): number | undefined {
@@ -438,7 +442,7 @@ export class AcpConnection {
 		child.stderr?.setEncoding("utf8");
 		child.stdin?.on("error", (err) => {
 			this.#opts.log("stdin-error", { message: redactText(err.message) });
-			if (!this.#exited && !this.#killed) this.#finish(redactText(err.message));
+			if (!this.#exited && !this.#killed && !this.#closing) this.#finish(redactText(err.message));
 		});
 
 		const rpc = new JsonRpcSession({
@@ -450,14 +454,8 @@ export class AcpConnection {
 				this.#opts.log("frame-overflow", { detail });
 				this.#finish(`stdout frame overflow: ${detail}`);
 				const c = this.#child;
-				try {
-					if (c?.pid && process.platform !== "win32") {
-						process.kill(-c.pid, "SIGKILL");
-					} else {
-						c?.kill("SIGKILL");
-					}
-				} catch {
-					/* already gone */
+				if (c && !this.#processExited) {
+					this.#signalChild(c, "SIGKILL");
 				}
 			},
 		});
@@ -469,10 +467,24 @@ export class AcpConnection {
 		});
 		child.on("error", (err) => {
 			this.#opts.log("spawn-error", { message: redactText(err.message) });
-			this.#finish(redactText(err.message));
-			this.#resolveExit();
+			if (child.pid === undefined) {
+				this.#processExited = true;
+				this.#clearKillTimer();
+				this.#finish(redactText(err.message));
+				this.#resolveExit();
+			}
 		});
 		child.on("exit", (code, signal) => {
+			this.#processExited = true;
+			this.#clearKillTimer();
+			if ((this.#closing || this.#killed) && child.pid && process.platform !== "win32") {
+				// Best-effort sweep of same-group descendants at leader exit; never delayed on a stale PID.
+				try {
+					process.kill(-child.pid, "SIGKILL");
+				} catch {
+					/* ESRCH: process group already empty */
+				}
+			}
 			this.#opts.log("exit", { code: code ?? signal ?? "?" });
 			const where = signal ? `signal ${signal}` : code !== null ? `code ${code}` : "";
 			const tail = redactText(this.#stderrTail.trim());
@@ -592,9 +604,9 @@ export class AcpConnection {
 		this.#rpc.notify("session/cancel", { sessionId });
 	}
 
-	async closeSession(sessionId: string): Promise<void> {
+	async closeSession(sessionId: string, timeoutMs = SESSION_OP_TIMEOUT_MS): Promise<void> {
 		this.detachSession(sessionId);
-		await this.request("session/close", { sessionId }, SESSION_OP_TIMEOUT_MS);
+		await this.request("session/close", { sessionId }, timeoutMs);
 	}
 
 	#onServerRequest(method: string, params: unknown): Promise<unknown> {
@@ -676,6 +688,21 @@ export class AcpConnection {
 		this.#rpc?.abortAll(reason);
 	}
 
+	/** Close stdin for graceful EOF shutdown on short-lived probe connections. */
+	endInput(): void {
+		if (this.#closing || this.#killed) return;
+		this.#closing = true;
+		this.abortAll("connection closed");
+		this.#closeToolImageHook();
+		const stdin = this.#child?.stdin;
+		if (!stdin || stdin.destroyed || stdin.writableEnded) return;
+		try {
+			stdin.end();
+		} catch {
+			/* already closed */
+		}
+	}
+
 	kill(): void {
 		if (this.#killed) return;
 		this.#killed = true;
@@ -686,28 +713,48 @@ export class AcpConnection {
 			this.#resolveExit();
 			return;
 		}
-		if (this.#exited) return;
-		this.#opts.log("kill", { pid: child.pid ?? "?" });
+		if (this.#processExited) return;
 		try {
-			if (child.pid && process.platform !== "win32") {
-				process.kill(-child.pid, "SIGTERM");
-				setTimeout(() => {
-					try {
-						if (!this.#exited && child.pid) process.kill(-child.pid, "SIGKILL");
-					} catch {
-						/* already gone */
-					}
-				}, 750).unref?.();
-			} else {
-				child.kill("SIGTERM");
-			}
+			this.#opts.log("kill", { pid: child.pid ?? "?" });
 		} catch {
-			/* already gone */
+			/* ignore logger failure during teardown */
 		}
+		this.#signalChild(child, "SIGTERM");
+		this.#clearKillTimer();
+		this.#killTimer = setTimeout(() => {
+			this.#killTimer = undefined;
+			if (!this.#processExited) {
+				this.#signalChild(child, "SIGKILL");
+			}
+		}, KILL_GRACE_MS);
+		this.#killTimer.unref?.();
 	}
 
 	waitForExit(): Promise<void> {
 		return this.#exitPromise;
+	}
+
+	#clearKillTimer(): void {
+		if (this.#killTimer !== undefined) {
+			clearTimeout(this.#killTimer);
+			this.#killTimer = undefined;
+		}
+	}
+
+	#signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
+		if (child.pid && process.platform !== "win32") {
+			try {
+				process.kill(-child.pid, signal);
+				return;
+			} catch {
+				/* fallback to direct child if process group is gone */
+			}
+		}
+		try {
+			child.kill(signal);
+		} catch {
+			/* already gone */
+		}
 	}
 
 	#finish(reason: string, code: number | null = null, signal: NodeJS.Signals | null = null): void {

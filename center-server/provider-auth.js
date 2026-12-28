@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ANTIGRAVITY_PROVIDER_ID } from '../center-contract/antigravity.js';
+import { AGY_CLI_UNAVAILABLE_FAILURE, ANTIGRAVITY_PROVIDER_ID } from '../center-contract/antigravity.js';
 
 const FLOW_TTL_MS = 15 * 60 * 1000;
 const MAX_EVENTS = 30;
@@ -14,6 +14,7 @@ function redactSecretFragments(text) {
 }
 
 function formatOAuthError(error) {
+  if (error?.code === AGY_CLI_UNAVAILABLE_FAILURE.code) return AGY_CLI_UNAVAILABLE_FAILURE.message;
   if (error?.code === 'INVALID_STATE') return '授权流程已失效，请重新发起登录';
   const raw = error instanceof Error ? error.message : String(error ?? '');
   const causeMsg = error?.cause instanceof Error ? error.cause.message : '';

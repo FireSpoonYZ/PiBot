@@ -230,7 +230,7 @@ jobs:
             echo "### macOS client (experimental): included" >> "$GITHUB_STEP_SUMMARY"
           fi
           cp artifacts/center-image.json release-out/
-          cp compose.yaml compose.https.yaml Caddyfile center.env.example release-out/
+          cp compose.yaml compose.https.yaml compose.host-agy.yaml Caddyfile center.env.example release-out/
           sed -i "s/pibot-center:latest/pibot-center:$VERSION/" release-out/compose.yaml
           git archive --format=tar.gz --prefix="PiBot-$VERSION/" -o "release-out/PiBot-$VERSION-source.tar.gz" "$SOURCE_COMMIT"
           git archive --format=zip --prefix="PiBot-$VERSION/" -o "release-out/PiBot-$VERSION-source.zip" "$SOURCE_COMMIT"
@@ -275,7 +275,7 @@ jobs:
           - 中心（Ubuntu / Debian DEB）：下载 center-linux-amd64.deb 或 center-linux-arm64.deb
           - 源码包：下载 PiBot-$VERSION-source.tar.gz 或 PiBot-$VERSION-source.zip
 
-          Docker 部署下载 compose.yaml、compose.https.yaml、Caddyfile 和 center.env.example；DEB 直装执行 \`sudo apt install ./PiBot-$VERSION-center-linux-amd64.deb\`，
+          Docker 部署下载 compose.yaml、compose.https.yaml、Caddyfile 和 center.env.example（镜像不内置 agy，仅启用 Antigravity 服务商时另行下载 compose.host-agy.yaml 并只读挂载宿主机 /usr/local/bin/agy）；DEB 直装执行 \`sudo apt install ./PiBot-$VERSION-center-linux-amd64.deb\`，
           按 [快速开始](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/README.md) 部署。
           Host Pi SDK：1.5.2（Center：1.5.0）。桌面与中心 Node：26.13.0 LTS。
           Android 使用上游最新可下载 Node Mobile 24.18.0-0，尚未跟进 2026 年 10 月 Node 安全更新。

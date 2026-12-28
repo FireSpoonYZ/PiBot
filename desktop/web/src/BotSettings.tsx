@@ -16,12 +16,17 @@ import { openCenterManagement } from './CenterGate';
 import type { CenterAdminTab } from './SettingsPanel';
 import type { DesktopIdentity, DesktopPanelApi } from './types';
 import { BotSkillsPage } from '../../../web/src/bot-settings/BotSkillsPage';
+import { ThinkingLevelSlider } from '../../../web/src/bot-settings/ThinkingLevelSlider';
 import {
   INHERIT_THINKING_LEVEL,
   resolveThinkingLevelState,
-  type BotThinkingChoiceValue,
 } from '../../../web/src/bot-settings/thinkingLevels';
-import { toolModeFromSelection, useBotModelConfig, type ToolMode } from '../../../web/src/bot-settings/useBotModelConfig';
+import {
+  toolModeFromSelection,
+  useBotModelConfig,
+  type BotModelConfigState,
+  type ToolMode,
+} from '../../../web/src/bot-settings/useBotModelConfig';
 import { ModelPicker } from '../../../web/src/bot-settings/ModelPicker';
 import { ActionBar, ConfirmDialog, useDirtyForm } from '../../../web/src/components/ui';
 import { Markdown } from '../../../web/src/Markdown';
@@ -227,25 +232,30 @@ function providerOfModel(model: ModelWithOptionalProvider | undefined, modelRef?
   return slash > 0 ? ref.slice(0, slash) : null;
 }
 
-function BotModelSection({
-  api,
-  identity,
-  botId,
-  onOpenCenterAdmin,
-  onModelSaved,
-}: {
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+export interface BotModelPanelProps {
+  state: BotModelConfigState;
   api: DesktopPanelApi;
   identity: DesktopIdentity;
   botId: string;
   onOpenCenterAdmin?: (tab?: CenterAdminTab) => void;
   onModelSaved?: (config: CenterBotModelConfig) => void;
-}) {
+}
+
+export function BotModelPanel({
+  state,
+  api,
+  identity,
+  botId,
+  onOpenCenterAdmin,
+  onModelSaved,
+}: BotModelPanelProps) {
   const t = useText();
-  const state = useBotModelConfig(api, identity, identity.targetDeviceId, botId);
   const { config, catalog, draft, loading, saving, error, notice } = state;
   const [choosingModel, setChoosingModel] = useState(false);
   const overrideRef = config?.overrides.modelRef;
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!overrideRef) setChoosingModel(false);
   }, [overrideRef]);
 
@@ -314,16 +324,6 @@ function BotModelSection({
     if (draft.modelRef !== undefined) void save(state.selectModelRef(undefined));
   };
 
-  const thinkingChoices: Array<{ value: BotThinkingChoiceValue; label: string }> = [
-    {
-      value: INHERIT_THINKING_LEVEL,
-      label: `${thinkingState.followGlobal.label} · ${thinkingState.followGlobal.valueLabel}`,
-    },
-    ...thinkingState.options.map((option) => ({
-      value: option.value,
-      label: option.label,
-    })),
-  ];
   const toolChoices: Array<{ id: ToolMode; label: string; desc: string }> = [
     { id: 'inherit', label: t('跟随全局设置', 'Global default'), desc: t('使用中心默认的工具调用方式', 'Use the Center tool calling mode') },
     { id: 'standard', label: t('标准工具调用', 'Standard'), desc: t('直接向模型提供全部已启用工具定义', 'Expose all enabled tool definitions to the model') },
@@ -405,54 +405,21 @@ function BotModelSection({
 
           {thinkingState.visible && (
             <div className="bot-studio-field">
-              <div className="studio-card-header">
-                <span className="bot-studio-field-label">{t('思考强度', 'Thinking level')}</span>
-                <span className="metadata">
-                  {thinkingState.readOnly
-                    ? `${thinkingState.fixedLabel ?? thinkingState.summaryLabel} · ${t('固定', 'Fixed')}`
-                    : thinkingState.summaryLabel}
-                </span>
-              </div>
-              {thinkingState.readOnly ? (
-                thinkingState.readOnlyNotice && thinkingState.adaptationNotice ? (
-                  <>
-                    <span className="hint">{thinkingState.readOnlyNotice}</span>
-                    <span className="hint">{thinkingState.adaptationNotice}</span>
-                  </>
-                ) : thinkingState.notice ? (
-                  <span className="hint">{thinkingState.notice}</span>
-                ) : null
-              ) : (
-                <>
-                  <div className="bot-studio-choices" role="radiogroup" aria-label={t('思考强度', 'Thinking level')}>
-                    {thinkingChoices.map((choice) => {
-                      const active = thinkingState.activeChoiceValue === choice.value;
-                      return (
-                        <button
-                          key={choice.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          className={`bot-studio-choice${active ? ' active' : ''}`}
-                          onClick={() => {
-                            if (choice.value === thinkingState.storedChoiceValue) return;
-                            void save(
-                              state.selectThinkingLevel(
-                                choice.value === INHERIT_THINKING_LEVEL ? undefined : choice.value,
-                              ),
-                            );
-                          }}
-                        >
-                          {choice.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <span className="hint">
-                    {thinkingState.notice ?? t('强度越高，响应越慢。', 'Higher levels take longer.')}
-                  </span>
-                </>
-              )}
+              <ThinkingLevelSlider
+                scope="bot"
+                state={thinkingState}
+                disabled={saving}
+                saving={saving}
+                hint={t('强度越高，响应越慢。', 'Higher levels take longer.')}
+                onChange={(choice) => {
+                  if (saving || choice === thinkingState.storedChoiceValue) return;
+                  void save(
+                    state.selectThinkingLevel(
+                      choice === INHERIT_THINKING_LEVEL ? undefined : choice,
+                    ),
+                  );
+                }}
+              />
             </div>
           )}
 
@@ -480,6 +447,26 @@ function BotModelSection({
         </>
       )}
     </div>
+  );
+}
+
+function BotModelSection({
+  api,
+  identity,
+  botId,
+  onOpenCenterAdmin,
+  onModelSaved,
+}: Omit<BotModelPanelProps, 'state'>) {
+  const state = useBotModelConfig(api, identity, identity.targetDeviceId, botId);
+  return (
+    <BotModelPanel
+      state={state}
+      api={api}
+      identity={identity}
+      botId={botId}
+      onOpenCenterAdmin={onOpenCenterAdmin}
+      onModelSaved={onModelSaved}
+    />
   );
 }
 

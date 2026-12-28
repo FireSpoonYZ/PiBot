@@ -44,7 +44,6 @@ import {
   publishBotModelConfigChange,
   subscribeBotModelConfigChange,
 } from '../src/bot-settings/modelConfigSync.ts';
-import { registerTopLayer } from '../src/components/ui/overlayStack.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const readRepoFile = (relPath) => readFileSync(path.join(ROOT, relPath), 'utf8');
@@ -876,9 +875,6 @@ test('single-line ellipsis labels in composer enhancements keep descender-safe l
     '.ce-model-row-title',
     '.ce-model-row-sub',
     '.ce-model-action-label',
-    '.ce-model-action-value',
-    '.ce-model-subhead-title',
-    '.ce-model-effort-option-title',
     '.ce-text-pill-open',
   ]) {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -894,74 +890,49 @@ test('single-line ellipsis labels in composer enhancements keep descender-safe l
 });
 
 // ---------------------------------------------------------------------------
-// 6. QuickModelEffortPopover two-level thinking flow & regression guards
+// 6. QuickModelEffortPopover inline thinking slider & Android trigger visibility
 // ---------------------------------------------------------------------------
 
-test('QuickModelEffortPopover omits minimal/pills, keeps coarse tap-target order, and handles subview Esc/app-back LIFO', () => {
+test('QuickModelEffortPopover embeds ThinkingLevelSlider without 2-level subview, minimal copy, or slider key hijacking', () => {
   const popover = readRepoFile('web/src/composer-enhancements/QuickModelEffortPopover.tsx');
   const css = readRepoFile('web/src/composer-enhancements/composer-enhancements.css');
 
+  assert.match(popover, /import\s*\{\s*ThinkingLevelSlider\s*\}\s*from\s*['"]\.\.\/bot-settings\/ThinkingLevelSlider['"]/);
+  assert.match(popover, /<ThinkingLevelSlider\b[\s\S]*?scope="bot"[\s\S]*?compact\b/);
+  assert.match(popover, /closest\(\s*['"]\[role="slider"\]["']\s*\)/);
+
   assert.doesNotMatch(popover, /minimal|极低|极简/i);
-  assert.doesNotMatch(popover, /ce-model-effort-(?:section|head|chips|chip|hint)/);
-  assert.doesNotMatch(css, /\.ce-model-effort-(?:section|head|chips|chip|hint)\b/);
+  assert.doesNotMatch(popover, /PopoverView|view\s*===\s*'thinking'|openThinkingView|returnToMainView|handleThinkingGroupKeyDown/);
+  assert.doesNotMatch(popover, /ce-model-effort-(?:option|list|notice|divider|entry|section|head|chips|chip|hint)|ce-model-subhead/);
+  assert.doesNotMatch(css, /\.ce-model-effort-(?:option|list|notice|divider|entry|section|head|chips|chip|hint)\b|\.ce-model-subhead\b/);
+  assert.match(css, /\.ce-model-thinking-panel\s*\{/);
 
-  // Subview top-layer handler must register after useAnchoredPopover so Esc and app-back step back first.
-  const anchoredIdx = popover.indexOf('useAnchoredPopover({');
-  const subviewTopLayerIdx = popover.indexOf("useTopLayerClose(open && view === 'thinking',");
-  assert.ok(anchoredIdx > 0 && subviewTopLayerIdx > anchoredIdx);
-
-  // Coarse-pointer tap-target overrides must follow base min-height rules (prevents 36px cascade override).
+  // Coarse-pointer tap-target overrides must follow base .ce-model-trigger and .ce-model-action-row rules.
+  const triggerBaseIdx = css.indexOf('.ce-model-trigger {');
   const actionRowBaseIdx = css.indexOf('.ce-model-action-row {');
-  const effortOptionBaseIdx = css.indexOf('.ce-model-effort-option {');
-  const coarseRowsIdx = css.search(/\.ce-model-action-row,\s*\.ce-model-effort-option\s*\{/);
-  assert.ok(actionRowBaseIdx > 0 && effortOptionBaseIdx > 0);
-  assert.ok(coarseRowsIdx > Math.max(actionRowBaseIdx, effortOptionBaseIdx));
+  const coarseBlocks = [...css.matchAll(/@media\s*\(pointer:\s*coarse\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
+  const coarseTriggerBlock = coarseBlocks.find((m) => /\.ce-model-trigger\b/.test(m[1]) && /min-height:\s*var\(--tap-min/.test(m[1]));
+  const coarseActionRowBlock = coarseBlocks.find((m) => /\.ce-model-action-row\b/.test(m[1]) && /min-height:\s*var\(--tap-min/.test(m[1]));
+  assert.ok(triggerBaseIdx > 0 && actionRowBaseIdx > 0);
+  assert.ok(coarseTriggerBlock && coarseTriggerBlock.index > triggerBaseIdx);
+  assert.ok(coarseActionRowBlock && coarseActionRowBlock.index > actionRowBaseIdx);
+});
 
-  // Verify nested floating top-layer LIFO for Esc and Android app-back.
-  const listeners = new Map();
-  const fakeWindow = {
-    addEventListener(type, fn) {
-      listeners.set(type, [...(listeners.get(type) ?? []), fn]);
-    },
-    removeEventListener(type, fn) {
-      listeners.set(type, (listeners.get(type) ?? []).filter((item) => item !== fn));
-    },
-  };
-  const fire = (type, extra = {}) => {
-    const ev = { defaultPrevented: false, preventDefault() { ev.defaultPrevented = true; }, stopImmediatePropagation() {}, ...extra };
-    for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
-    return ev.defaultPrevented;
-  };
+test('mobile chat composer keeps active thinking level visible on narrow screens', () => {
+  const chatCss = readRepoFile('web/src/hub/chat.css');
 
-  withGlobalProps({ window: fakeWindow }, () => {
-    const events = [];
-    let unregMain = () => {};
-    let unregSub = () => {};
-    const pushSub = () => {
-      unregSub = registerTopLayer({
-        current: {
-          kind: 'floating',
-          getElement: () => null,
-          onClose: (reason) => {
-            events.push(`sub:${reason}`);
-            unregSub();
-          },
-        },
-      });
-    };
-    try {
-      unregMain = registerTopLayer({
-        current: { kind: 'floating', getElement: () => null, onClose: (reason) => events.push(`main:${reason}`) },
-      });
-      pushSub();
-      assert.equal(fire('keydown', { key: 'Escape', isComposing: false }), true);
-      pushSub();
-      assert.equal(fire('app-back'), true);
-      assert.equal(fire('app-back'), true);
-      assert.deepEqual(events, ['sub:escape', 'sub:back', 'main:back']);
-    } finally {
-      unregSub();
-      unregMain();
-    }
-  });
+  assert.doesNotMatch(
+    chatCss,
+    /\.ce-model-trigger-(?:dot|effort)[^{}]*\{[^}]*display\s*:\s*none/,
+    'chat.css must not hide thinking-level dot or effort label on mobile',
+  );
+  assert.match(chatCss, /\.grok-composer-meta-row\s+\.ce-model-trigger-name\s*\{[^}]*text-overflow\s*:\s*ellipsis/);
+  assert.match(
+    chatCss,
+    /\.grok-composer-meta-row\s+\.ce-model-trigger-dot,\s*\.grok-composer-meta-row\s+\.ce-model-trigger-effort\s*\{[^}]*flex\s*:\s*none[\s\S]*?white-space\s*:\s*nowrap/,
+  );
+  assert.match(
+    chatCss,
+    /@media\s*\(max-width:\s*480px\)\s*\{[\s\S]*?\.grok-composer-meta-row\s+\.ce-model-trigger-chevron\s*\{[^}]*display\s*:\s*none/,
+  );
 });

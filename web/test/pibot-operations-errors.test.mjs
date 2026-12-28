@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { AGY_CLI_UNAVAILABLE_FAILURE } from '../../center-contract/antigravity.js';
 import {
   OPERATION_ERROR_MESSAGES,
   OPERATION_ERROR_STATUS,
@@ -97,6 +98,9 @@ test('shared operation error whitelist covers required caller-fixable codes and 
       assert.equal(status, errorStatus[code], `status mismatch with server.js for ${code}`);
     }
   }
+  assert.equal(OPERATION_ERROR_STATUS[AGY_CLI_UNAVAILABLE_FAILURE.code], 503);
+  assert.equal(errorStatus[AGY_CLI_UNAVAILABLE_FAILURE.code], 503);
+  assert.equal(OPERATION_ERROR_MESSAGES[AGY_CLI_UNAVAILABLE_FAILURE.code], AGY_CLI_UNAVAILABLE_FAILURE.message);
 });
 
 test('MCP adapter returns whitelisted caller-fixable error codes with fixed messages and never leaks internal details', async () => {
@@ -142,7 +146,7 @@ test('MCP adapter returns whitelisted caller-fixable error codes with fixed mess
 
   try {
     let requestId = 1;
-    for (const code of Object.keys(REQUIRED_CALLER_FIXABLE_CODES)) {
+    for (const code of [...Object.keys(REQUIRED_CALLER_FIXABLE_CODES), AGY_CLI_UNAVAILABLE_FAILURE.code]) {
       const res = await mcpCallTool(app, requestId++, 'trigger_error', { code });
       assert.equal(res.statusCode, 200, `${code}: ${res.body}`);
       const result = res.json().result;

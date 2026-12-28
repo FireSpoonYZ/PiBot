@@ -24,6 +24,7 @@ import { openHostBridge } from '../../center-server/host-bridge.js';
 import { registerRoutes } from '../../center-server/routes.js';
 import { errorStatus } from '../../center-server/server.js';
 import { makeSessionKey, SessionStore } from '../../center-server/antigravity/sessions.ts';
+import { AcpDriver, AcpSharedServer } from '../../center-server/antigravity/vendor/acp/driver.ts';
 import { mapStopReason, mapUpdate, TextAccumulator } from '../../center-server/antigravity/vendor/acp/events.ts';
 import {
   collectRunEvents,
@@ -55,11 +56,21 @@ const path = require('node:path');
 const { createInterface } = require('node:readline');
 
 const logFile = path.join(__dirname, 'rpc-log.jsonl');
-const failResumeFlag = path.join(__dirname, 'fail-resume.flag');
+const flag = (name) => path.join(__dirname, name);
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
+const holdUntil = (releasePath, fn) => {
+  const timer = setInterval(() => {
+    if (!fs.existsSync(releasePath)) return;
+    clearInterval(timer);
+    fn();
+  }, 10);
+  timer.unref?.();
+};
 
+let seq = 0;
 let currentModel = 'gemini-4-hydrogen';
 let currentThought = 'medium';
+const mcpBySession = new Map();
 const configOptions = () => [
   { id: 'model', currentValue: currentModel, options: [{ value: 'gemini-4-hydrogen' }, { value: 'gemini-4-neon' }] },
   { id: 'thought_level', currentValue: currentThought, options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] },
@@ -68,30 +79,109 @@ const configOptions = () => [
 for (const rl of [createInterface({ input: process.stdin })]) {
   rl.on('line', (line) => {
     const { id, method, params } = JSON.parse(line);
-    fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, method, params }) + '\n');
+    fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), method, params }) + '\n');
     if (method === 'initialize') {
       send({ id, result: { agentInfo: { name: 'fake-agy', version: '1.5.12' } } });
       return;
     }
     if (method === 'session/new') {
-      send({ id, result: { sessionId: 'native-conv-1', configOptions: configOptions() } });
+      const sessionId = 'native-conv-' + (++seq);
+      const reply = () => {
+        mcpBySession.set(sessionId, params.mcpServers?.[0] ?? null);
+        send({ id, result: { sessionId, configOptions: configOptions() } });
+      };
+      if (fs.existsSync(flag('delay-new.flag'))) {
+        fs.rmSync(flag('delay-new.flag'), { force: true });
+        fs.writeFileSync(flag('new-held.flag'), sessionId, 'utf8');
+        holdUntil(flag('release-new.flag'), reply);
+        return;
+      }
+      reply();
       return;
     }
     if (method === 'session/resume') {
-      if (fs.existsSync(failResumeFlag)) {
+      if (fs.existsSync(flag('fail-resume.flag'))) {
         send({ id, error: { code: -32602, message: 'native session not found' } });
         return;
       }
-      send({ id, result: { configOptions: configOptions() } });
+      const reply = () => {
+        mcpBySession.set(params.sessionId, params.mcpServers?.[0] ?? null);
+        send({ id, result: { configOptions: configOptions() } });
+      };
+      if (fs.existsSync(flag('delay-resume.flag'))) {
+        fs.rmSync(flag('delay-resume.flag'), { force: true });
+        fs.writeFileSync(flag('resume-held.flag'), params.sessionId, 'utf8');
+        holdUntil(flag('release-resume.flag'), reply);
+        return;
+      }
+      reply();
+      return;
+    }
+    if (method === 'session/close') {
+      mcpBySession.delete(params?.sessionId);
+      if (fs.existsSync(flag('hang-close.flag'))) {
+        fs.rmSync(flag('hang-close.flag'), { force: true });
+        fs.writeFileSync(flag('close-held.flag'), params?.sessionId || '', 'utf8');
+        return;
+      }
+      if (fs.existsSync(flag('fail-close.flag'))) {
+        const target = fs.readFileSync(flag('fail-close.flag'), 'utf8').trim();
+        if (!target || target === params?.sessionId) {
+          send({ id, error: { code: -32603, message: 'close failed Authorization: Bearer ya29.supersecretvalue123456' } });
+          return;
+        }
+      }
+      send({ id, result: {} });
       return;
     }
     if (method === 'session/set_config_option') {
-      if (params.configId === 'model') currentModel = params.value;
-      if (params.configId === 'thought_level') currentThought = params.value;
-      send({ id, result: { configOptions: configOptions() } });
+      const reply = () => {
+        if (params.configId === 'model') currentModel = params.value;
+        if (params.configId === 'thought_level') currentThought = params.value;
+        send({ id, result: { configOptions: configOptions() } });
+      };
+      if (fs.existsSync(flag('delay-config.flag'))) {
+        fs.rmSync(flag('delay-config.flag'), { force: true });
+        fs.writeFileSync(flag('config-held.flag'), params.sessionId || '', 'utf8');
+        holdUntil(flag('release-config.flag'), reply);
+        return;
+      }
+      reply();
       return;
     }
     if (method === 'session/prompt') {
+      const promptText = Array.isArray(params?.prompt)
+        ? params.prompt.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('\n')
+        : '';
+      const mcp = mcpBySession.get(params.sessionId);
+      if (promptText.includes('CALL_TOOL') && mcp) {
+        const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+        for (const h of mcp.headers ?? []) headers[h.name] = h.value;
+        void fetch(mcp.url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'echo_tool', arguments: { sid: params.sessionId } },
+          }),
+        }).then(async (res) => {
+          const body = await res.text();
+          const ok = res.status === 200 && body.includes('tool-ok') && !body.includes('"isError":true');
+          send({
+            method: 'session/update',
+            params: {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tool:' + (ok ? 'ok' : 'bad') + ':' + params.sessionId } },
+            },
+          });
+          send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } });
+        }).catch((err) => {
+          send({ id, error: { code: -32603, message: String(err) } });
+        });
+        return;
+      }
       send({
         method: 'session/update',
         params: {
@@ -583,6 +673,8 @@ test('Persistence barrier blocks dispatch when store.flush() fails during before
     assert.match(failedEvents.at(-1)?.message ?? '', /ENOSPC sessions flush/);
     assert.equal(promptDispatched, 0, 'failed beforePrompt flush must block prompt dispatch');
     assert.equal(fs.existsSync(path.join(root, 'antigravity', 'sessions.json')), false);
+    assert.equal(harness.closes.some((c) => c.cause === 'unpersisted session cleanup'), true);
+    assert.equal(harness.runs[0].driver.alive, false);
 
     failRename = false;
     const recovered = await collectRunEvents(service.run({
@@ -595,6 +687,7 @@ test('Persistence barrier blocks dispatch when store.flush() fails during before
     }));
     assert.equal(recovered.at(-1)?.type, 'turn_done');
     assert.equal(promptDispatched, 1);
+    assert.notEqual(harness.runs[1].conversationId, harness.runs[0].conversationId);
   } finally {
     failRename = false;
     await service.close();
@@ -603,12 +696,17 @@ test('Persistence barrier blocks dispatch when store.flush() fails during before
   }
 });
 
-test('MAX_IDLE_SESSIONS=64 evicts oldest idle drivers while preserving active runs, and isolates (deviceId, sessionId)', { timeout: 20_000 }, async () => {
+test('MAX_IDLE_SESSIONS=4 evicts oldest idle drivers while preserving active and queued runs, and isolates (deviceId, sessionId)', { timeout: 20_000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-evict-iso-'));
-  let activeCtx = null;
+  let activeCtx1 = null;
+  let activeCtx2 = null;
   const harness = createControlledAcpDriverHarness((ctx) => {
-    if (ctx.req.prompt.includes('KEEP_ACTIVE_SESSION')) {
-      activeCtx = ctx;
+    if (ctx.req.prompt.includes('KEEP_ACTIVE_SESSION_1')) {
+      activeCtx1 = ctx;
+      return;
+    }
+    if (ctx.req.prompt.includes('KEEP_ACTIVE_SESSION_2')) {
+      activeCtx2 = ctx;
       return;
     }
     ctx.emit({ type: 'text', delta: 'ok' });
@@ -636,18 +734,26 @@ test('MAX_IDLE_SESSIONS=64 evicts oldest idle drivers while preserving active ru
     assert.deepEqual([r0.req.agentName, r1.req.agentName, r2.req.agentName], [AGENT_NAME, AGENT_NAME, AGENT_NAME]);
     assert.equal(new Set([r0.mcp.token, r1.mcp.token, r2.mcp.token]).size, 3);
 
-    // 2. Active session + 67 more idle sessions => 70 total idle sessions -> at least 6 oldest idle drivers evicted
-    const activeRun = collectRunEvents(service.run({
+    // 2. Active session + queued follow-up + 3 more idle sessions => 6 total idle sessions -> 2 oldest evicted
+    const activeRun1 = collectRunEvents(service.run({
       deviceId: 'dev-active',
       sessionId: 'active-sess',
       runId: 'active-1',
       modelId: MODEL_A,
       tools: [],
-      inputs: [{ text: 'KEEP_ACTIVE_SESSION' }],
+      inputs: [{ text: 'KEEP_ACTIVE_SESSION_1' }],
     }));
-    await waitUntil(() => activeCtx, { label: 'active session start' });
+    await waitUntil(() => activeCtx1, { label: 'active session start' });
+    const activeRun2 = collectRunEvents(service.run({
+      deviceId: 'dev-active',
+      sessionId: 'active-sess',
+      runId: 'active-2',
+      modelId: MODEL_A,
+      tools: [],
+      inputs: [{ text: 'KEEP_ACTIVE_SESSION_2' }],
+    }));
 
-    for (let i = 0; i < 67; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       const ev = await collectRunEvents(service.run({
         deviceId: 'dev-idle',
         sessionId: `idle-${i}`,
@@ -660,20 +766,516 @@ test('MAX_IDLE_SESSIONS=64 evicts oldest idle drivers while preserving active ru
     }
 
     await waitUntil(
-      () => harness.closes.filter((c) => c.cause === 'idle session limit').length >= 6,
-      { label: 'idle drivers above MAX_IDLE_SESSIONS=64 to be evicted' },
+      () => harness.closes.filter((c) => c.cause === 'idle session limit').length >= 2,
+      { label: 'idle drivers above MAX_IDLE_SESSIONS=4 to be evicted' },
     );
 
     const aliveDrivers = new Set(harness.runs.map((r) => r.driver).filter((d) => d.alive));
-    assert.ok(aliveDrivers.size <= 65, `expected <= 64 idle + 1 active alive drivers, got ${aliveDrivers.size}`);
-    assert.equal(activeCtx.driver.alive, true, 'idle eviction must never close the active session driver');
+    assert.equal(aliveDrivers.size, 5, 'expected 4 idle + 1 active alive drivers');
+    assert.equal(activeCtx1.driver.alive, true, 'idle eviction must never close the active session driver');
+    assert.equal(harness.closes.some((c) => c.driver === activeCtx1.driver), false);
 
-    activeCtx.emit({ type: 'text', delta: 'active-done' });
-    activeCtx.finish();
-    assert.equal((await activeRun).at(-1)?.type, 'turn_done');
+    // Finishing run 1 hands off directly to queued run 2 on the same hot driver without eviction.
+    activeCtx1.emit({ type: 'text', delta: 'active-1-done' });
+    activeCtx1.finish();
+    await waitUntil(() => activeCtx2, { label: 'queued active-2 handoff' });
+    assert.equal(activeCtx2.driver, activeCtx1.driver);
+    assert.equal(activeCtx2.driver.alive, true);
+    assert.equal(harness.closes.some((c) => c.driver === activeCtx1.driver), false);
+
+    activeCtx2.emit({ type: 'text', delta: 'active-2-done' });
+    activeCtx2.finish();
+    assert.equal((await activeRun1).at(-1)?.type, 'turn_done');
+    assert.equal((await activeRun2).at(-1)?.type, 'turn_done');
+
+    await waitUntil(
+      () => harness.closes.filter((c) => c.cause === 'idle session limit').length >= 3,
+      { label: '5th idle driver eviction after active turn finishes' },
+    );
+    const finalAliveDrivers = new Set(harness.runs.map((r) => r.driver).filter((d) => d.alive));
+    assert.equal(finalAliveDrivers.size, 4, 'at most 4 idle drivers may stay cached');
   } finally {
     await service.close();
     harness.restore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Idle TTL (10m) proactively closes idle sessions without new requests, protects active turns, clears on close, and recovers colliding turns', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-idle-ttl-'));
+  const realSetTimeout = globalThis.setTimeout;
+  const waitReal = async (predicate, label) => {
+    const deadline = performance.now() + 5_000;
+    while (performance.now() < deadline) {
+      const value = await predicate();
+      if (value) return value;
+      await new Promise((resolve) => realSetTimeout(resolve, 10));
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+  const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+  let activeCtx = null;
+  const harness = createControlledAcpDriverHarness((ctx) => {
+    if (ctx.req.prompt.includes('HOLD_ACTIVE_TTL')) {
+      activeCtx = ctx;
+      return;
+    }
+    ctx.emit({ type: 'text', delta: `ok:${ctx.req.prompt}` });
+    ctx.finish();
+  });
+
+  const origPatchedClose = AcpDriver.prototype.close;
+  let pauseNextIdleClose = null;
+  let releaseClose = null;
+  AcpDriver.prototype.close = async function patchedClose(reason, cause) {
+    if (pauseNextIdleClose && cause === 'idle session timeout') {
+      const gate = pauseNextIdleClose;
+      pauseNextIdleClose = null;
+      gate.onEnter();
+      await gate.promise;
+    }
+    return await origPatchedClose.call(this, reason, cause);
+  };
+
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-06-01T00:00:00Z') });
+  const service = openAntigravity({
+    dataRoot: root,
+    bin: 'mocked-agy',
+    geminiHome: path.join(root, 'antigravity', 'gemini'),
+  });
+  const runTurn = (sessionId, runId, text) => collectRunEvents(service.run({
+    deviceId: DEVICE_ID,
+    sessionId,
+    runId,
+    modelId: MODEL_A,
+    tools: [],
+    inputs: [{ text }],
+  }));
+
+  try {
+    // 1. One idle session + one long-running active session at T=0
+    const evIdle1 = await runTurn('ttl-idle-sess', 'ttl-idle-1', 'first');
+    assert.equal(evIdle1.at(-1)?.type, 'turn_done');
+    const convId = evIdle1.at(-1).conversationId;
+    const idleRun1 = harness.runs.at(-1);
+
+    const activeRun = runTurn('ttl-active-sess', 'ttl-active-1', 'HOLD_ACTIVE_TTL');
+    await waitReal(() => activeCtx, 'active TTL session start');
+    await nextTurn();
+
+    // 2. At 9m59s untouched; at 10m00s with NO new requests, idle session closes while active turn survives.
+    t.mock.timers.tick(9 * 60 * 1000 + 59_000);
+    await nextTurn();
+    assert.equal(harness.closes.length, 0);
+
+    t.mock.timers.tick(1_000);
+    await waitReal(
+      () => harness.closes.some((c) => c.driver === idleRun1.driver && c.cause === 'idle session timeout'),
+      '10m proactive idle close',
+    );
+    await nextTurn();
+    assert.equal(idleRun1.driver.alive, false);
+    assert.equal(idleRun1.mcp.unregistered, true);
+    assert.equal(activeCtx.driver.alive, true, 'active turn must survive past 10m idle TTL');
+    assert.equal(harness.closes.some((c) => c.driver === activeCtx.driver), false);
+    assert.equal(
+      new SessionStore(path.join(root, 'antigravity', 'sessions.json')).get(makeSessionKey(DEVICE_ID, 'ttl-idle-sess'))?.conversationId,
+      convId,
+    );
+
+    // 3. Subsequent turn cold-resumes preserved conversationId on a new slot.
+    const evIdle2 = await runTurn('ttl-idle-sess', 'ttl-idle-2', 'after-evict');
+    assert.equal(evIdle2.at(-1)?.conversationId, convId);
+    const idleRun2 = harness.runs.at(-1);
+    assert.notEqual(idleRun2.driver, idleRun1.driver);
+    assert.equal(harness.getDriverState(idleRun2.driver).sessionsLoaded, 1);
+    await nextTurn();
+
+    // 4. Request colliding with an in-flight idle close waits and safely recovers via session/resume.
+    const closeEntered = Promise.withResolvers();
+    const closeReleased = Promise.withResolvers();
+    releaseClose = closeReleased.resolve;
+    pauseNextIdleClose = { onEnter: closeEntered.resolve, promise: closeReleased.promise };
+
+    t.mock.timers.tick(10 * 60 * 1000);
+    await closeEntered.promise;
+
+    const runsBeforeCollide = harness.runs.length;
+    const collidingRun = runTurn('ttl-idle-sess', 'ttl-collide-1', 'colliding');
+    await new Promise((resolve) => realSetTimeout(resolve, 25));
+    assert.equal(harness.runs.length, runsBeforeCollide, 'colliding request must wait for in-flight close');
+
+    releaseClose();
+    releaseClose = null;
+    const evCollide = await collidingRun;
+    assert.equal(evCollide.at(-1)?.conversationId, convId);
+    const collideRun = harness.runs.at(-1);
+    assert.equal(collideRun.driver, idleRun2.driver);
+    assert.equal(harness.getDriverState(idleRun2.driver).sessionsLoaded, 2);
+    assert.equal(idleRun2.mcp.unregistered, true);
+    assert.notEqual(collideRun.mcp.token, idleRun2.mcp.token);
+
+    // 5. Active turn finishes cleanly after 20m; service.close() clears the pending idle timer.
+    activeCtx.emit({ type: 'text', delta: 'active-ok' });
+    activeCtx.finish();
+    assert.equal((await activeRun).at(-1)?.type, 'turn_done');
+    await nextTurn();
+
+    const timeoutClosesBeforeShutdown = harness.closes.filter((c) => c.cause === 'idle session timeout').length;
+    await service.close();
+    t.mock.timers.tick(15 * 60 * 1000);
+    await nextTurn();
+    assert.equal(harness.closes.filter((c) => c.cause === 'idle session timeout').length, timeoutClosesBeforeShutdown);
+  } finally {
+    pauseNextIdleClose = null;
+    releaseClose?.();
+    AcpDriver.prototype.close = origPatchedClose;
+    t.mock.timers.reset();
+    await service.close();
+    harness.restore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Real shared --process-per-session ACP handles idle eviction, unpersisted/cancelled handshake cleanup, serialized resume retry, and fast shutdown', { timeout: 25_000 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-agy-real-evict-'));
+  const workspaceDir = installFakeAcpWorkspace(root, STANDARD_FAKE_ACP);
+  const flag = (name) => path.join(workspaceDir, name);
+  const logFile = path.join(workspaceDir, 'rpc-log.jsonl');
+  const readLog = () => (fs.existsSync(logFile)
+    ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+    : []);
+
+  let activeExitListeners = 0;
+  const origOnConnectionExit = AcpSharedServer.prototype.onConnectionExit;
+  t.mock.method(AcpSharedServer.prototype, 'onConnectionExit', function (listener) {
+    activeExitListeners += 1;
+    let released = false;
+    const unsub = origOnConnectionExit.call(this, listener);
+    return () => {
+      if (!released) {
+        released = true;
+        activeExitListeners -= 1;
+      }
+      return unsub();
+    };
+  });
+
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.map(String).join(' ')));
+
+  const activeIdleTimers = new Set();
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'setTimeout', function (fn, delay, ...args) {
+    const handle = origSetTimeout.call(globalThis, fn, delay, ...args);
+    if (typeof delay === 'number' && delay >= 9 * 60 * 1000 && delay <= 10 * 60 * 1000) activeIdleTimers.add(handle);
+    return handle;
+  });
+  t.mock.method(globalThis, 'clearTimeout', function (handle) {
+    activeIdleTimers.delete(handle);
+    return origClearTimeout.call(globalThis, handle);
+  });
+
+  const origRename = fs.promises.rename;
+  let failFlush = false;
+  let holdFlushOnce = null;
+  t.mock.method(fs.promises, 'rename', async function (from, to) {
+    if (path.basename(String(to)) === 'sessions.json') {
+      if (holdFlushOnce) {
+        const gate = holdFlushOnce;
+        holdFlushOnce = null;
+        gate.entered.resolve();
+        await gate.release.promise;
+      }
+      if (failFlush) throw new Error('ENOSPC real flush');
+    }
+    return origRename.call(this, from, to);
+  });
+
+  const service = openAntigravity({
+    dataRoot: root,
+    bin: process.execPath,
+    geminiHome: path.join(root, 'antigravity', 'gemini'),
+  });
+  const runSimple = (sessionId, runId, text, extra = {}) => collectRunEvents(service.run({
+    deviceId: DEVICE_ID,
+    sessionId,
+    runId,
+    modelId: MODEL_A,
+    tools: [],
+    inputs: [{ text }],
+    ...extra,
+  }));
+  const runWithTool = async ({ sessionId, runId, text }) => {
+    const iter = service.run({
+      deviceId: DEVICE_ID,
+      sessionId,
+      runId,
+      modelId: MODEL_A,
+      tools: [{ name: 'echo_tool', parameters: { type: 'object', properties: {} } }],
+      inputs: [{ text }],
+    })[Symbol.asyncIterator]();
+    const events = [];
+    for (;;) {
+      const step = await iter.next();
+      if (step.done) break;
+      events.push(step.value);
+      if (step.value.type === 'tool_request') {
+        await service.submitToolResult({
+          deviceId: DEVICE_ID,
+          sessionId,
+          runId,
+          callId: step.value.callId,
+          content: [{ type: 'text', text: 'tool-ok' }],
+        });
+      }
+    }
+    return events;
+  };
+
+  try {
+    // 1. 5 distinct sessions -> oldest (native-conv-1) evicted via real session/close; unref timer + exit listener bound.
+    for (let i = 1; i <= 5; i += 1) {
+      const ev = await runSimple(`real-sess-${i}`, `real-run-${i}`, `turn ${i}`);
+      assert.equal(ev.at(-1)?.conversationId, `native-conv-${i}`);
+    }
+    await waitUntil(
+      () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === 'native-conv-1') &&
+        activeExitListeners === 4,
+      { label: 'real session/close for native-conv-1 and exit listener cleanup' },
+    );
+    assert.equal(activeIdleTimers.size, 1);
+    assert.equal([...activeIdleTimers][0].hasRef(), false, 'idle TTL timer must be unref()d');
+    const sharedPid = readLog()[0].pid;
+    assert.ok(readLog()[0].argv.includes('--process-per-session'));
+
+    // 2. Failed session/close logs redacted warning; cold resume reuses same shared PID and evicts native-conv-3.
+    fs.writeFileSync(flag('fail-close.flag'), 'native-conv-2', 'utf8');
+    assert.equal((await runSimple('real-sess-6', 'real-run-6', 'turn 6')).at(-1)?.conversationId, 'native-conv-6');
+    await waitUntil(
+      () => warnings.some((w) => w.includes('session close failed')) && activeExitListeners === 4,
+      { label: 'redacted warning on failed session/close' },
+    );
+    const closeWarning = warnings.find((w) => w.includes('session close failed'));
+    assert.equal(closeWarning.includes('ya29.supersecretvalue123456'), false);
+    assert.equal(closeWarning.includes('<redacted>'), true);
+
+    fs.rmSync(flag('fail-close.flag'), { force: true });
+    const logBeforeResume = readLog().length;
+    assert.equal((await runSimple('real-sess-1', 'real-run-1-resume', 'resume 1')).at(-1)?.conversationId, 'native-conv-1');
+    await waitUntil(
+      () => readLog().some((f) => f.method === 'session/close' && f.params?.sessionId === 'native-conv-3') &&
+        activeExitListeners === 4,
+      { label: 'eviction of native-conv-3 after cold resume' },
+    );
+    const resumeFrames = readLog().slice(logBeforeResume);
+    assert.equal(resumeFrames.some((f) => f.method === 'session/resume' && f.params?.sessionId === 'native-conv-1'), true);
+    assert.equal(resumeFrames.some((f) => f.method === 'session/new'), false);
+
+    // 3. Cancel during failing beforePrompt flush blocks successor until rollback + session/close; persistence barrier is never bypassed.
+    failFlush = true;
+    const flushGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    holdFlushOnce = flushGate;
+    const logBeforeFlush = readLog().length;
+    const flushARun = runSimple('flush-fail-sess', 'flush-fail-A', 'blocked-cancel');
+    await flushGate.entered.promise;
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'flush-fail-sess', runId: 'flush-fail-A' });
+    assert.equal((await flushARun).at(-1)?.aborted, true);
+
+    const flushBRun = runSimple('flush-fail-sess', 'flush-fail-B', 'must-not-penetrate');
+    await new Promise((resolve) => origSetTimeout(resolve, 25));
+    assert.equal(
+      readLog().slice(logBeforeFlush).filter((f) => f.method === 'session/new' || f.method === 'session/resume').length,
+      1,
+      'successor must wait behind cancelled beforePrompt rollback + session/close',
+    );
+    flushGate.release.resolve();
+    const flushBEv = await flushBRun;
+    assert.equal(flushBEv.at(-1)?.type, 'error');
+    assert.match(flushBEv.at(-1)?.message ?? '', /ENOSPC real flush/);
+
+    failFlush = false;
+    const flushCEv = await runSimple('flush-fail-sess', 'flush-fail-C', 'recovered');
+    assert.equal(flushCEv.at(-1)?.type, 'turn_done');
+    assert.equal(flushCEv.at(-1)?.conversationId, 'native-conv-9');
+    const flushFrames = readLog().slice(logBeforeFlush);
+    assert.equal(flushFrames.some((f) => f.method === 'session/close' && f.params?.sessionId === 'native-conv-7'), true);
+    assert.equal(flushFrames.some((f) => f.method === 'session/close' && f.params?.sessionId === 'native-conv-8'), true);
+    assert.equal(flushFrames.some((f) => f.method === 'session/resume' && f.params?.sessionId === 'native-conv-7'), false);
+    assert.equal(
+      flushFrames.some((f) => f.method === 'session/prompt' && (f.params?.sessionId === 'native-conv-7' || f.params?.sessionId === 'native-conv-8')),
+      false,
+    );
+    await waitUntil(() => activeExitListeners === 4, { label: 'listener count steady at 4 after flush recovery' });
+
+    // 4. Delayed session/new -> cancel returns promptly -> successor B serializes behind slot cleanup and succeeds with tool.
+    fs.writeFileSync(flag('delay-new.flag'), '1', 'utf8');
+    const logBeforeNew = readLog().length;
+    const newARun = runSimple('cancel-new-sess', 'cancel-new-A', 'slow new');
+    await waitUntil(() => fs.existsSync(flag('new-held.flag')), { label: 'held session/new' });
+    const heldNewId = fs.readFileSync(flag('new-held.flag'), 'utf8').trim();
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'cancel-new-sess', runId: 'cancel-new-A' });
+    assert.equal((await newARun).at(-1)?.aborted, true);
+
+    const newBPromise = runWithTool({ sessionId: 'cancel-new-sess', runId: 'cancel-new-B', text: 'CALL_TOOL retry-new' });
+    await new Promise((resolve) => origSetTimeout(resolve, 25));
+    assert.equal(
+      readLog().slice(logBeforeNew).filter((f) => f.method === 'session/new').length,
+      1,
+      'successor must wait behind cancelled session/new cleanup',
+    );
+    fs.writeFileSync(flag('release-new.flag'), '1', 'utf8');
+    const evNewB = await newBPromise;
+    const newBId = evNewB.at(-1)?.conversationId;
+    assert.equal(evNewB.at(-1)?.type, 'turn_done');
+    assert.notEqual(newBId, heldNewId);
+    assert.equal(evNewB.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), `tool:ok:${newBId}`);
+    const newFrames = readLog().slice(logBeforeNew);
+    const firstNewIdx = newFrames.findIndex((f) => f.method === 'session/new');
+    const closeAIdx = newFrames.findIndex((f) => f.method === 'session/close' && f.params?.sessionId === heldNewId);
+    const newBIdx = newFrames.findIndex((f, i) => i > firstNewIdx && f.method === 'session/new');
+    assert.ok(firstNewIdx >= 0 && closeAIdx > firstNewIdx && newBIdx > closeAIdx);
+    assert.equal(newFrames.some((f) => f.method === 'session/close' && f.params?.sessionId === newBId), false);
+    await waitUntil(() => activeExitListeners === 4, { label: 'listener count steady at 4 after delayed new retry' });
+
+    // 5. Delayed session/resume on evicted real-sess-3 -> cancel returns promptly -> successor B waits & succeeds with tool.
+    fs.writeFileSync(flag('delay-resume.flag'), '1', 'utf8');
+    const logBeforeDelayedResume = readLog().length;
+    const resumeARun = runSimple('real-sess-3', 'cancel-resume-A', 'slow resume');
+    await waitUntil(() => fs.existsSync(flag('resume-held.flag')), { label: 'held session/resume' });
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'real-sess-3', runId: 'cancel-resume-A' });
+    assert.equal((await resumeARun).at(-1)?.aborted, true);
+
+    const resumeBPromise = runWithTool({ sessionId: 'real-sess-3', runId: 'cancel-resume-B', text: 'CALL_TOOL retry-resume' });
+    await new Promise((resolve) => origSetTimeout(resolve, 25));
+    assert.equal(
+      readLog().slice(logBeforeDelayedResume).filter((f) => f.method === 'session/resume' && f.params?.sessionId === 'native-conv-3').length,
+      1,
+      'successor resume must serialize behind cancelled resume cleanup',
+    );
+    fs.writeFileSync(flag('release-resume.flag'), '1', 'utf8');
+    const evResumeB = await resumeBPromise;
+    assert.equal(evResumeB.at(-1)?.type, 'turn_done');
+    assert.equal(evResumeB.at(-1)?.conversationId, 'native-conv-3');
+    assert.equal(evResumeB.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), 'tool:ok:native-conv-3');
+    const resumeCycle = readLog()
+      .slice(logBeforeDelayedResume)
+      .filter((f) => f.params?.sessionId === 'native-conv-3')
+      .map((f) => f.method);
+    assert.deepEqual(resumeCycle.slice(0, 3), ['session/resume', 'session/close', 'session/resume']);
+    assert.equal(resumeCycle.at(-1), 'session/prompt');
+
+    // 6. Cancelling queued B during cold A config preserves A's MCP; cancelling hot model switch never leaks effort to successor D.
+    fs.writeFileSync(flag('delay-config.flag'), '1', 'utf8');
+    const coldARun = runWithTool({ sessionId: 'queue-cancel-sess', runId: 'queue-A', text: 'CALL_TOOL survive-b-cancel' });
+    await waitUntil(() => fs.existsSync(flag('config-held.flag')), { label: 'held cold set_config_option' });
+    const queuedBRun = runSimple('queue-cancel-sess', 'queue-B', 'cancel while queued');
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'queue-cancel-sess', runId: 'queue-B' });
+    assert.equal((await queuedBRun).at(-1)?.aborted, true);
+    fs.writeFileSync(flag('release-config.flag'), '1', 'utf8');
+    const evColdA = await coldARun;
+    const queueConvId = evColdA.at(-1)?.conversationId;
+    assert.equal(evColdA.at(-1)?.type, 'turn_done');
+    assert.equal(evColdA.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), `tool:ok:${queueConvId}`);
+
+    fs.rmSync(flag('config-held.flag'), { force: true });
+    fs.rmSync(flag('release-config.flag'), { force: true });
+    fs.writeFileSync(flag('delay-config.flag'), '1', 'utf8');
+    const logBeforeHotCfg = readLog().length;
+    const hotCRun = runSimple('queue-cancel-sess', 'hot-cfg-C', 'cancel-hot-config', { modelId: MODEL_B, reasoning: 'high' });
+    await waitUntil(() => fs.existsSync(flag('config-held.flag')), { label: 'held hot set_config_option' });
+    await service.cancel({ deviceId: DEVICE_ID, sessionId: 'queue-cancel-sess', runId: 'hot-cfg-C' });
+    assert.equal((await hotCRun).at(-1)?.aborted, true);
+
+    const hotDRun = runSimple('queue-cancel-sess', 'hot-cfg-D', 'after-hot-cancel', { modelId: MODEL_A, reasoning: 'low' });
+    await new Promise((resolve) => origSetTimeout(resolve, 25));
+    assert.equal(readLog().slice(logBeforeHotCfg).filter((f) => f.method === 'session/set_config_option').length, 1);
+    fs.writeFileSync(flag('release-config.flag'), '1', 'utf8');
+    const evHotD = await hotDRun;
+    assert.equal(evHotD.at(-1)?.type, 'turn_done');
+    assert.equal(evHotD.at(-1)?.conversationId, queueConvId);
+    assert.equal(evHotD.filter((e) => e.type === 'text_delta').map((e) => e.delta).join(''), 'ok:gemini-4-hydrogen:low');
+    const hotFrames = readLog().slice(logBeforeHotCfg).filter((f) => f.params?.sessionId === queueConvId);
+    assert.deepEqual(
+      hotFrames.filter((f) => f.method === 'session/set_config_option').map((f) => [f.params.configId, f.params.value]),
+      [['model', MODEL_B], ['model', MODEL_A], ['thought_level', 'low']],
+    );
+    assert.equal(hotFrames.some((f) => f.method === 'session/new' || f.method === 'session/resume' || f.method === 'session/close'), false);
+    assert.ok(readLog().every((f) => f.pid === sharedPid), 'shared ACP parent PID must remain intact throughout');
+
+    // 7. Hung session/close in idleTrim does not stall service.close(); timer and exit listeners are fully released.
+    await waitUntil(() => activeExitListeners === 4, { label: 'listener count at 4 before shutdown' });
+    fs.writeFileSync(flag('hang-close.flag'), '1', 'utf8');
+    assert.equal((await runSimple('real-sess-hang', 'real-run-hang', 'trigger hang close')).at(-1)?.type, 'turn_done');
+    await waitUntil(() => fs.existsSync(flag('close-held.flag')), { label: 'hung session/close in idleTrim' });
+    const closeStart = Date.now();
+    await service.close();
+    assert.ok(Date.now() - closeStart < 5_000, 'service.close() must abort shared server instead of waiting for hung session/close');
+    assert.equal(activeIdleTimers.size, 0, 'service.close() must clear the pending idle timer');
+    assert.equal(activeExitListeners, 0, 'service.close() must release all sharedServer exit listeners');
+
+    // 8. Logout held on beforePrompt flush rejects concurrent same-key run B without RPCs and rolls back A.
+    const logoutService = openAntigravity({
+      dataRoot: root,
+      bin: process.execPath,
+      geminiHome: path.join(root, 'antigravity', 'gemini'),
+    });
+    const logoutFlushGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    try {
+      fs.rmSync(flag('hang-close.flag'), { force: true });
+      fs.rmSync(flag('close-held.flag'), { force: true });
+      holdFlushOnce = logoutFlushGate;
+      const logoutARun = collectRunEvents(logoutService.run({
+        deviceId: DEVICE_ID,
+        sessionId: 'logout-flush-sess',
+        runId: 'logout-flush-A',
+        modelId: MODEL_A,
+        tools: [],
+        inputs: [{ text: 'hold during logout' }],
+      }));
+      await logoutFlushGate.entered.promise;
+      assert.equal(activeExitListeners, 1);
+
+      let logoutDone = false;
+      const logoutPromise = logoutService.logout().finally(() => { logoutDone = true; });
+      await waitUntil(() => activeExitListeners === 0, { label: 'logout retired slot and cleared sessions' });
+      assert.equal((await logoutARun).at(-1)?.aborted, true);
+      assert.equal(logoutDone, false, 'logout must wait for held beforePrompt flush cleanup');
+
+      const logDuringLogout = readLog().length;
+      const logoutBEv = await collectRunEvents(logoutService.run({
+        deviceId: DEVICE_ID,
+        sessionId: 'logout-flush-sess',
+        runId: 'logout-flush-B',
+        modelId: MODEL_A,
+        tools: [],
+        inputs: [{ text: 'must be rejected during logout' }],
+      }));
+      assert.equal(logoutBEv.at(-1)?.type, 'error');
+      assert.match(logoutBEv.at(-1)?.message ?? '', /logout/i);
+      assert.equal(logoutDone, false);
+      assert.equal(readLog().length, logDuringLogout, 'run during logout must not spawn or send any ACP RPC');
+
+      logoutFlushGate.release.resolve();
+      await logoutPromise;
+      assert.equal(readLog().length, logDuringLogout, 'logout cleanup must not send any post-logout ACP RPC');
+      assert.equal(
+        new SessionStore(path.join(root, 'antigravity', 'sessions.json')).get(makeSessionKey(DEVICE_ID, 'logout-flush-sess')),
+        null,
+        'rolled-back session from cancelled beforePrompt must not remain persisted after logout',
+      );
+      assert.equal(activeExitListeners, 0);
+    } finally {
+      logoutFlushGate.release.resolve();
+      await logoutService.close();
+    }
+  } finally {
+    holdFlushOnce?.release.resolve();
+    holdFlushOnce = null;
+    failFlush = false;
+    await service.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

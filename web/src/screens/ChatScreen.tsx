@@ -2266,7 +2266,6 @@ export function ChatScreen({
                     <ScheduleRunGroup
                       key={group.id}
                       run={group}
-                      forceExpandTrigger={chatSearchActive}
                       renderReply={(replyTurn, replyIdx) => renderTurn(replyTurn, replyIdx)}
                       triggerExtraContent={renderScheduleTriggerExtra(group.triggerTurn)}
                     />

@@ -14,6 +14,7 @@ import type {
 	TurnHandle,
 	TurnOutcome,
 } from "../driver-types.ts";
+import { redactText } from "../redact.ts";
 import { AcpAuthError, AcpConnection, type AcpMcpServer } from "./connection.ts";
 import { type AcpEditDiff, mapStopReason, mapUpdate, TextAccumulator } from "./events.ts";
 
@@ -196,13 +197,14 @@ export class AcpDriver implements TurnDriver {
 	#opts: AcpDriverOptions;
 	#server: AcpSharedServer;
 	#ownsServer: boolean;
-	#unsubscribeExit: () => void;
+	#unsubscribeExit: (() => void) | undefined;
 	#boundConn: AcpConnection | undefined;
 	#boundSessionId: string | null = null;
 	#lastSessionId: string | undefined;
 	#appliedModel: string | null = null;
 	#appliedEffort: string | null = null;
 	#active: ActiveTurn | undefined;
+	#pendingCleanup = new Set<Promise<void>>();
 	#closed = false;
 	#onTurnEnd: ((outcome: TurnOutcome) => void) | undefined;
 	#lastRequest: DriverTurnRequest | undefined;
@@ -229,7 +231,81 @@ export class AcpDriver implements TurnDriver {
 			});
 			this.#ownsServer = true;
 		}
+	}
+
+	#ensureExitSubscription(): void {
+		if (this.#unsubscribeExit) return;
 		this.#unsubscribeExit = this.#server.onConnectionExit((conn, info) => this.#onSharedConnectionExit(conn, info));
+	}
+
+	#releaseExitSubscription(): void {
+		const unsub = this.#unsubscribeExit;
+		this.#unsubscribeExit = undefined;
+		unsub?.();
+	}
+
+	#bindSession(
+		conn: AcpConnection,
+		sessionId: string,
+		appliedModel: string | null,
+		appliedEffort: string | null,
+	): void {
+		this.#boundConn = conn;
+		this.#boundSessionId = sessionId;
+		this.#appliedModel = appliedModel;
+		this.#appliedEffort = appliedEffort;
+	}
+
+	#unbindSession(): void {
+		this.#boundConn = undefined;
+		this.#boundSessionId = null;
+		this.#appliedModel = null;
+		this.#appliedEffort = null;
+	}
+
+	#trackCleanup(task: Promise<unknown>): void {
+		let entry!: Promise<void>;
+		entry = task.then(
+			() => {
+				this.#pendingCleanup.delete(entry);
+			},
+			() => {
+				this.#pendingCleanup.delete(entry);
+			},
+		);
+		this.#pendingCleanup.add(entry);
+	}
+
+	async #closeSessionBestEffort(
+		conn: AcpConnection,
+		sessionId: string,
+		cause: string,
+		opts: { killOnTimeout?: boolean } = {},
+	): Promise<void> {
+		if (!conn.alive || !sessionId) return;
+		try {
+			await conn.closeSession(sessionId);
+		} catch (err) {
+			if (opts.killOnTimeout && err instanceof Error && /ACP request timed out/i.test(err.message)) {
+				conn.abortAll("shared ACP server hung on session/close");
+				conn.kill();
+			}
+			this.#opts.log?.("session-close-failed", {
+				sessionId,
+				cause,
+				message: redactText(describe(err)),
+			});
+		}
+	}
+
+	get hasPendingCleanup(): boolean {
+		return this.#pendingCleanup.size > 0;
+	}
+
+	async waitForCleanup(): Promise<void> {
+		while (this.#pendingCleanup.size > 0) {
+			await Promise.all([...this.#pendingCleanup]);
+		}
 	}
 
 	get state(): DriverState {
@@ -300,6 +376,7 @@ export class AcpDriver implements TurnDriver {
 		}
 		this.#closed = false;
 		this.#lastRequest = request;
+		this.#ensureExitSubscription();
 		const turn = this.#createTurn(request);
 		this.#active = turn;
 
@@ -312,11 +389,19 @@ export class AcpDriver implements TurnDriver {
 			}
 		}
 
-		void this.#executeTurn(turn).catch((err: unknown) => this.#failTurn(turn, `ACP turn failed: ${describe(err)}`, err));
+		const prevCleanup = this.#pendingCleanup.size > 0 ? Promise.all([...this.#pendingCleanup]) : null;
+		const setupPromise = this.#executeTurn(turn, prevCleanup).catch((err: unknown) =>
+			this.#failTurn(turn, `ACP turn failed: ${describe(err)}`, err),
+		);
+		this.#trackCleanup(setupPromise);
 		return Promise.resolve(this.#makeHandle(turn));
 	}
 
-	async #executeTurn(turn: ActiveTurn): Promise<void> {
+	async #executeTurn(turn: ActiveTurn, prevCleanup: Promise<unknown> | null): Promise<void> {
+		if (prevCleanup) {
+			await prevCleanup;
+			if (turn.closed) return;
+		}
 		const { request } = turn;
 		const conn = await this.#server.ensureConnection(request.cwd);
 		if (turn.closed) return;
@@ -328,91 +413,144 @@ export class AcpDriver implements TurnDriver {
 			this.#boundSessionId === request.conversationId &&
 			conn.hasSession(request.conversationId!);
 
-		if (hotReuse) {
-			turn.sessionId = request.conversationId!;
-			turn.detachUpdates = conn.attachSessionUpdates(turn.sessionId, (u) => this.#onSessionUpdate(turn, u));
-		} else {
-			const mcpServers = this.#mcpServers();
-			try {
-				if (request.conversationId) {
-					turn.sessionId = request.conversationId;
-					turn.detachUpdates = conn.attachSessionUpdates(turn.sessionId, (u) => this.#onSessionUpdate(turn, u));
-					await conn.resumeSession(request.conversationId, request.cwd, { mcpServers });
-				} else {
-					const initPrompt = request.initialSystemPrompt;
-					const useMetaAppend = Boolean(initPrompt) && conn.supportsSystemPromptAppend;
-					const created = await conn.newSession(request.cwd, {
-						mcpServers,
-						...(useMetaAppend ? { _meta: buildSystemPromptAppendMeta(initPrompt!) } : {}),
-					});
-					if (initPrompt && !useMetaAppend) {
-						promptText = prependInitialInstructions(request.prompt, initPrompt);
+		let setupConn: AcpConnection | undefined;
+		let setupSessionId: string | undefined;
+		let setupOpened = false;
+		let appliedModel = hotReuse ? this.#appliedModel : null;
+		let appliedEffort = hotReuse ? this.#appliedEffort : null;
+
+		try {
+			if (hotReuse) {
+				turn.sessionId = request.conversationId!;
+				turn.detachUpdates = conn.attachSessionUpdates(turn.sessionId, (u) => this.#onSessionUpdate(turn, u));
+			} else {
+				if (this.#boundConn && this.#boundSessionId) {
+					const prevConn = this.#boundConn;
+					const prevSessionId = this.#boundSessionId;
+					this.#unbindSession();
+					if (prevConn.alive && (prevConn !== conn || prevSessionId !== request.conversationId)) {
+						await this.#closeSessionBestEffort(prevConn, prevSessionId, "session rebind");
+						if (turn.closed) return;
 					}
-					turn.sessionId = created.sessionId;
-					turn.detachUpdates = conn.attachSessionUpdates(turn.sessionId, (u) => this.#onSessionUpdate(turn, u));
 				}
+				const mcpServers = this.#mcpServers();
+				try {
+					if (request.conversationId) {
+						const sessionId = request.conversationId;
+						setupConn = conn;
+						setupSessionId = sessionId;
+						turn.sessionId = sessionId;
+						turn.detachUpdates = conn.attachSessionUpdates(sessionId, (u) => this.#onSessionUpdate(turn, u));
+						await conn.resumeSession(sessionId, request.cwd, { mcpServers });
+						setupOpened = true;
+					} else {
+						const initPrompt = request.initialSystemPrompt;
+						const useMetaAppend = Boolean(initPrompt) && conn.supportsSystemPromptAppend;
+						const created = await conn.newSession(request.cwd, {
+							mcpServers,
+							...(useMetaAppend ? { _meta: buildSystemPromptAppendMeta(initPrompt!) } : {}),
+						});
+						setupConn = conn;
+						setupSessionId = created.sessionId;
+						setupOpened = true;
+						if (turn.closed) return;
+						if (initPrompt && !useMetaAppend) {
+							promptText = prependInitialInstructions(request.prompt, initPrompt);
+						}
+						turn.sessionId = created.sessionId;
+						turn.detachUpdates = conn.attachSessionUpdates(turn.sessionId, (u) => this.#onSessionUpdate(turn, u));
+					}
+				} catch (err) {
+					if (turn.closed) return;
+					if (turn.aborted) return this.#settleAborted(turn);
+					const sessionLoadFailed = Boolean(request.conversationId) && !(err instanceof AcpAuthError);
+					this.#settle(turn, {
+						conversationId: request.conversationId ?? turn.sessionId,
+						status: "ERROR",
+						response: turn.response.text,
+						error: `ACP session failed: ${describe(err)}`,
+						rawError: err,
+						finished: true,
+						aborted: false,
+						...(sessionLoadFailed ? { sessionLoadFailed: true } : {}),
+					});
+					return;
+				}
+				if (turn.closed) return;
+			}
+			if (turn.closed) return;
+
+			try {
+				if (request.model !== appliedModel) {
+					await conn.setConfigOption(turn.sessionId, "model", request.model);
+					appliedModel = request.model;
+					appliedEffort = null;
+					if (hotReuse && this.#boundConn === conn && this.#boundSessionId === turn.sessionId) {
+						this.#appliedModel = appliedModel;
+						this.#appliedEffort = appliedEffort;
+					}
+					if (turn.closed) return;
+				}
+				if (request.effort) {
+					const effort = this.#opts.resolveEffort
+						? this.#opts.resolveEffort(request.effort, conn.getSessionConfigOptions(turn.sessionId))
+						: request.effort;
+					if (effort && effort !== appliedEffort) {
+						await conn.setConfigOption(turn.sessionId, "thought_level", effort);
+						appliedEffort = effort;
+						if (hotReuse && this.#boundConn === conn && this.#boundSessionId === turn.sessionId) {
+							this.#appliedEffort = appliedEffort;
+						}
+						if (turn.closed) return;
+					}
+				}
+			} catch (err) {
+				if (hotReuse && this.#boundConn === conn && this.#boundSessionId === turn.sessionId) {
+					this.#appliedModel = null;
+					this.#appliedEffort = null;
+				}
+				if (turn.closed) return;
+				if (turn.aborted) return this.#settleAborted(turn);
+				return this.#failTurn(turn, `ACP model selection failed: ${describe(err)}`, err);
+			}
+			if (turn.closed) return;
+
+			if (!hotReuse) {
+				await conn.setConfigOption(turn.sessionId, "mode", acpMode(request.mode)).catch((err) => {
+					this.#opts.log?.("mode-apply-failed", { message: describe(err) });
+				});
+				if (turn.closed) return;
+			}
+
+			try {
+				if (turn.aborted || request.signal?.aborted) return this.#settleAborted(turn);
+				await request.beforePrompt?.({ conversationId: turn.sessionId });
+				if (turn.closed) return;
+				if (turn.aborted || request.signal?.aborted) return this.#settleAborted(turn);
+				if (!hotReuse && setupConn && setupSessionId) {
+					this.#bindSession(setupConn, setupSessionId, appliedModel, appliedEffort);
+					setupConn = undefined;
+					setupSessionId = undefined;
+					setupOpened = false;
+				}
+				conn.beginTurnHooks(turn.sessionId);
+				turn.promptStarted = true;
+				turn.activeSlot = this.#sendPromptSlot(turn, conn, promptText, request.images);
 			} catch (err) {
 				if (turn.closed) return;
 				if (turn.aborted) return this.#settleAborted(turn);
-				const sessionLoadFailed = Boolean(request.conversationId) && !(err instanceof AcpAuthError);
-				this.#settle(turn, {
-					conversationId: request.conversationId ?? turn.sessionId,
-					status: "ERROR",
-					response: turn.response.text,
-					error: `ACP session failed: ${describe(err)}`,
-					rawError: err,
-					finished: true,
-					aborted: false,
-					...(sessionLoadFailed ? { sessionLoadFailed: true } : {}),
-				});
-				return;
+				this.#failTurn(turn, `ACP prompt failed: ${describe(err)}`, err);
 			}
-			this.#boundConn = conn;
-			this.#boundSessionId = turn.sessionId;
-			this.#appliedModel = null;
-			this.#appliedEffort = null;
-		}
-		if (turn.closed) return;
-
-		try {
-			if (request.model !== this.#appliedModel) {
-				await conn.setConfigOption(turn.sessionId, "model", request.model);
-				this.#appliedModel = request.model;
-				this.#appliedEffort = null;
+		} finally {
+			if (setupConn && setupSessionId && (setupOpened || setupConn.hasSession(setupSessionId))) {
+				const cause = turn.aborted ? "aborted session setup" : "uncommitted session setup";
+				await this.#closeSessionBestEffort(setupConn, setupSessionId, cause);
+			} else if (setupConn && setupSessionId) {
+				setupConn.detachSession(setupSessionId);
 			}
-			if (request.effort) {
-				const effort = this.#opts.resolveEffort
-					? this.#opts.resolveEffort(request.effort, conn.getSessionConfigOptions(turn.sessionId))
-					: request.effort;
-				if (effort && effort !== this.#appliedEffort) {
-					await conn.setConfigOption(turn.sessionId, "thought_level", effort);
-					this.#appliedEffort = effort;
-				}
+			if (!this.#active && !this.alive) {
+				this.#releaseExitSubscription();
 			}
-		} catch (err) {
-			if (turn.closed) return;
-			if (turn.aborted) return this.#settleAborted(turn);
-			return this.#failTurn(turn, `ACP model selection failed: ${describe(err)}`, err);
-		}
-		if (!hotReuse) {
-			await conn.setConfigOption(turn.sessionId, "mode", acpMode(request.mode)).catch((err) => {
-				this.#opts.log?.("mode-apply-failed", { message: describe(err) });
-			});
-		}
-		if (turn.closed) return;
-
-		try {
-			if (turn.aborted || request.signal?.aborted) return this.#settleAborted(turn);
-			await request.beforePrompt?.({ conversationId: turn.sessionId });
-			if (turn.closed) return;
-			if (turn.aborted || request.signal?.aborted) return this.#settleAborted(turn);
-			conn.beginTurnHooks(turn.sessionId);
-			turn.promptStarted = true;
-			turn.activeSlot = this.#sendPromptSlot(turn, conn, promptText, request.images);
-		} catch (err) {
-			if (turn.closed) return;
-			if (turn.aborted) return this.#settleAborted(turn);
-			this.#failTurn(turn, `ACP prompt failed: ${describe(err)}`, err);
 		}
 	}
 
@@ -643,25 +781,25 @@ export class AcpDriver implements TurnDriver {
 	#onSharedConnectionExit(conn: AcpConnection, info: ExitInfo): void {
 		if (this.#boundConn !== conn && this.#active === undefined) return;
 		const turn = this.#active;
-		if (this.#boundConn === conn) {
-			this.#boundConn = undefined;
-			this.#boundSessionId = null;
-			this.#appliedModel = null;
-			this.#appliedEffort = null;
+		if (this.#boundConn === conn) this.#unbindSession();
+		if (turn && !turn.closed) {
+			if (turn.aborted || turn.sawResult) {
+				this.#settle(turn, {
+					conversationId: turn.sessionId,
+					status: turn.response.text.length > 0 || turn.sawResult ? "OK" : "UNKNOWN",
+					response: turn.response.text,
+					finished: true,
+					aborted: turn.aborted,
+				});
+			} else {
+				const where = info.signal ? ` (signal ${info.signal})` : info.code !== null ? ` (code ${info.code})` : "";
+				this.#failTurn(turn, `Antigravity session exited unexpectedly${where}; it restarts on the next turn`);
+			}
 		}
-		if (!turn || turn.closed) return;
-		if (turn.aborted || turn.sawResult) {
-			this.#settle(turn, {
-				conversationId: turn.sessionId,
-				status: turn.response.text.length > 0 || turn.sawResult ? "OK" : "UNKNOWN",
-				response: turn.response.text,
-				finished: true,
-				aborted: turn.aborted,
-			});
-			return;
+		if (!this.#active && !this.alive) {
+			this.#unbindSession();
+			this.#releaseExitSubscription();
 		}
-		const where = info.signal ? ` (signal ${info.signal})` : info.code !== null ? ` (code ${info.code})` : "";
-		this.#failTurn(turn, `Antigravity session exited unexpectedly${where}; it restarts on the next turn`);
 	}
 
 	#abortTurn(turn: ActiveTurn): void {
@@ -686,18 +824,11 @@ export class AcpDriver implements TurnDriver {
 
 	#forceSettleHungCancel(turn: ActiveTurn, conn: AcpConnection): void {
 		const sessionId = turn.sessionId;
-		if (this.#boundSessionId === sessionId) {
-			this.#boundSessionId = null;
-			this.#appliedModel = null;
-			this.#appliedEffort = null;
-		}
+		if (this.#boundSessionId === sessionId) this.#unbindSession();
 		if (sessionId && conn.alive) {
-			void conn.closeSession(sessionId).catch((err: unknown) => {
-				if (err instanceof Error && /ACP request timed out/i.test(err.message)) {
-					conn.abortAll("shared ACP server hung on session/close");
-					conn.kill();
-				}
-			});
+			this.#trackCleanup(
+				this.#closeSessionBestEffort(conn, sessionId, "hung cancel", { killOnTimeout: true }),
+			);
 		}
 		this.#settleAborted(turn);
 	}
@@ -766,7 +897,14 @@ export class AcpDriver implements TurnDriver {
 		turn.detachUpdates?.();
 		turn.detachUpdates = undefined;
 		if (turn.sessionId) this.#boundConn?.releaseTurnHooks(turn.sessionId);
-		if (this.#active === turn) this.#active = undefined;
+		if (this.#active === turn) {
+			this.#active = undefined;
+			this.#lastRequest = undefined;
+		}
+		if (!this.#active && !this.alive) {
+			this.#unbindSession();
+			this.#releaseExitSubscription();
+		}
 		if (outcome.conversationId) this.#lastSessionId = outcome.conversationId;
 		for (const wake of turn.wake) wake();
 		turn.wake = [];
@@ -804,27 +942,24 @@ export class AcpDriver implements TurnDriver {
 		}
 		const conn = this.#boundConn;
 		const sessionId = this.#boundSessionId;
-		this.#boundConn = undefined;
-		this.#boundSessionId = null;
-		this.#appliedModel = null;
-		this.#appliedEffort = null;
+		this.#unbindSession();
+		this.#lastRequest = undefined;
 		this.#closed = true;
+		this.#releaseExitSubscription();
 
 		if (this.#ownsServer) {
-			if (reason === "shutdown") this.#unsubscribeExit();
 			await this.#server.close(`driver ${reason}${cause ? `: ${cause}` : ""}`);
 			return;
 		}
 		if (reason === "shutdown" || cause === "oauth logout") {
-			if (reason === "shutdown") this.#unsubscribeExit();
-			if (sessionId) conn?.detachSession(sessionId);
+			if (sessionId && conn) conn.detachSession(sessionId);
 			return;
 		}
 		if (conn?.alive && sessionId) {
 			if (turn && !turn.sawResult) {
 				try { conn.cancel(sessionId); } catch { /* ignore */ }
 			}
-			await conn.closeSession(sessionId).catch(() => {});
+			await conn.closeSession(sessionId);
 		}
 	}
 

@@ -9,6 +9,8 @@
 // - Each entry carries a fixed generic message; thrown error.message, stack traces,
 //   driver/FS/SQL errors, and unwhitelisted codes are never surfaced to callers.
 
+import { AGY_CLI_UNAVAILABLE_FAILURE } from '../../center-contract/antigravity.js';
+
 const OPERATION_ERRORS = Object.freeze({
   // Input & validation (400)
   INVALID_ARGUMENT: Object.freeze({ status: 400, message: 'Invalid argument' }),
@@ -99,6 +101,7 @@ const OPERATION_ERRORS = Object.freeze({
   MIJIA_UNSUPPORTED: Object.freeze({ status: 409, message: 'Unsupported Mi Home device operation' }),
 
   // Availability & timeouts (503 / 504)
+  [AGY_CLI_UNAVAILABLE_FAILURE.code]: Object.freeze({ status: 503, message: AGY_CLI_UNAVAILABLE_FAILURE.message }),
   DEVICE_OFFLINE: Object.freeze({ status: 503, message: 'Device offline' }),
   CENTER_OFFLINE: Object.freeze({ status: 503, message: 'Center offline' }),
   TIMEOUT: Object.freeze({ status: 504, message: 'Operation timed out' }),

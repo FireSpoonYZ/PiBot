@@ -1,11 +1,10 @@
-/* Scheduled runs share the transcript column; only the expanded prompt is inset. */
+/* Scheduled runs share the transcript column; each trigger displays its header
+ * and prompt directly, while 2+ earlier consecutive completed runs fold behind `.pb-sched-fold`. */
 .pb-sched-run,
 .pb-sched-run-reply,
-.pb-sched-trigger-strip,
 .pb-sched-fold,
 .pb-sched-fold-body,
-.pb-sched-trigger-body,
-.pb-sched-raw-section {
+.pb-sched-trigger-body {
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -13,12 +12,39 @@
   gap: var(--space-2);
 }
 
+.pb-sched-trigger-strip {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-1);
+  border-radius: var(--radius-md);
+}
+
 .pb-sched-run.is-streaming .pb-sched-trigger-icon { color: var(--state-live); }
 .pb-sched-run.is-error .pb-sched-trigger-icon { color: var(--state-danger); }
 
-.pb-sched-trigger-bar,
-.pb-sched-fold-header,
-.pb-sched-raw-toggle {
+.pb-sched-trigger-header {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  color: var(--ink-secondary);
+  font: var(--weight-medium) var(--text-sm)/1.45 var(--font-sans);
+}
+
+.pb-sched-trigger-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 1.45em;
+  color: var(--ink-secondary);
+}
+
+.pb-sched-fold-header {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -28,7 +54,7 @@
   padding: 6px var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--surface-1);
   color: var(--ink-secondary);
   font: var(--weight-medium) var(--text-sm)/1.45 var(--font-sans);
   text-align: left;
@@ -37,31 +63,19 @@
   user-select: none;
 }
 
-.pb-sched-fold-header { background: var(--surface-1); }
-.pb-sched-raw-toggle { width: fit-content; max-width: 100%; padding-inline: 0; }
-
 @media (hover: hover) and (pointer: fine) {
-  .pb-sched-trigger-bar:hover,
-  .pb-sched-fold-header:hover,
-  .pb-sched-raw-toggle:hover {
-    background: var(--surface-1);
+  .pb-sched-fold-header:hover {
     color: var(--ink-primary);
   }
 }
 
-.pb-sched-trigger-bar:active,
 .pb-sched-fold-header:active { background: var(--surface-inset); }
 
-.pb-sched-trigger-bar:focus-visible,
-.pb-sched-fold-header:focus-visible,
-.pb-sched-raw-toggle:focus-visible,
-.pb-sched-trigger-prompt:focus-visible,
-.pb-sched-raw-pre:focus-visible {
+.pb-sched-fold-header:focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 
-.pb-sched-trigger-icon,
 .pb-sched-fold-badge {
   flex: none;
   display: inline-flex;
@@ -77,6 +91,11 @@
   gap: 6px;
 }
 
+.pb-sched-trigger-heading {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
 .pb-sched-trigger-kind,
 .pb-sched-fold-count {
   flex: 0 0 auto;
@@ -90,7 +109,11 @@
   font-weight: var(--weight-semibold);
 }
 
-.pb-sched-trigger-title,
+.pb-sched-trigger-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .pb-sched-fold-latest {
   flex: 1;
   min-width: 0;
@@ -99,19 +122,15 @@
   white-space: nowrap;
 }
 
-.pb-sched-trigger-strip.is-expanded .pb-sched-trigger-title {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .pb-sched-trigger-time,
 .pb-sched-fold-latest-time {
+  flex: none;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
   color: var(--ink-secondary);
   font-weight: var(--weight-regular);
 }
 
-.pb-sched-trigger-chevron,
 .pb-sched-fold-chevron {
   flex: none;
   width: 18px;
@@ -119,14 +138,7 @@
   transition: transform var(--dur-fast) var(--ease-out);
 }
 
-.pb-sched-trigger-chevron.is-open,
 .pb-sched-fold-chevron.is-open { transform: rotate(180deg); }
-
-.pb-sched-trigger-body {
-  padding: var(--space-3);
-  background: var(--surface-1);
-  border-radius: var(--radius-md);
-}
 
 .pb-sched-trigger-skills-row {
   display: flex;
@@ -148,8 +160,7 @@
   overflow-wrap: anywhere;
 }
 
-.pb-sched-trigger-prompt,
-.pb-sched-raw-pre {
+.pb-sched-trigger-prompt {
   margin: 0;
   max-height: 280px;
   overflow: auto;
@@ -161,30 +172,25 @@
   color: var(--ink-primary);
 }
 
-.pb-sched-trigger-prompt.is-empty { color: var(--ink-secondary); }
-.pb-sched-raw-pre { font: var(--text-sm)/1.6 var(--font-mono); }
 .pb-sched-fold-body { gap: var(--space-4); }
-.pb-sched-fold-body .pb-sched-run + .pb-sched-run { border-top: 1px solid var(--border-subtle); }
+.pb-sched-fold-body .pb-sched-run + .pb-sched-run {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-3);
+}
 
 @media (max-width: 520px) {
-  .pb-sched-fold-summary,
-  .pb-sched-trigger-heading {
+  .pb-sched-fold-summary {
     flex-wrap: wrap;
     row-gap: 2px;
   }
-  .pb-sched-trigger-title { flex-basis: 64px; }
-  .pb-sched-fold-sep,
-  .pb-sched-trigger-sep { display: none; }
+  .pb-sched-fold-sep { display: none; }
   .pb-sched-fold-latest { flex: 1 0 100%; }
 }
 
 @media (pointer: coarse) {
-  .pb-sched-trigger-bar,
-  .pb-sched-raw-toggle,
   .pb-sched-fold-header { min-height: var(--tap-min); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pb-sched-trigger-chevron,
   .pb-sched-fold-chevron { transition: none; }
 }

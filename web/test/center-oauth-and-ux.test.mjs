@@ -6,9 +6,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes, scryptSync } from 'node:crypto';
 import { createRequire } from 'node:module';
+import {
+  AGY_CLI_UNAVAILABLE_FAILURE,
+  ANTIGRAVITY_API,
+  ANTIGRAVITY_PROVIDER_ID,
+} from '../../center-contract/antigravity.js';
 import { openCenterStore } from '../../center-server/data/index.js';
 import { openHostBridge } from '../../center-server/host-bridge.js';
 import { openAntigravity } from '../../center-server/antigravity/index.js';
+import { registerAntigravityRoutes } from '../../center-server/antigravity-routes.js';
+import { openModelCatalog } from '../../center-server/model-catalog.js';
 import { openProviderAuth } from '../../center-server/provider-auth.js';
 import { registerAuth } from '../../center-server/auth.js';
 import { registerRoutes } from '../../center-server/routes.js';
@@ -791,5 +798,89 @@ test('openExternalUrl dispatches across handler, AndroidBridge, Tauri fallback c
     } else {
       delete globalThis.document;
     }
+  }
+});
+
+test('Docker unmounted agy stays silent on passive paths, returns AGY_CLI_UNAVAILABLE on explicit use, and preserves logout/delete', async () => {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'el-center-agy-unavail-'));
+  const geminiHome = path.join(dataRoot, 'antigravity', 'gemini');
+  const prevMarker = process.env.PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE;
+  process.env.PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE = '1';
+  let antigravity;
+  try {
+    antigravity = openAntigravity({ dataRoot, geminiHome });
+  } finally {
+    if (prevMarker === undefined) delete process.env.PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE;
+    else process.env.PIBOT_INTERNAL_DOCKER_AGY_UNAVAILABLE = prevMarker;
+  }
+
+  const store = openCenterStore({ dataRoot, encryptionKey: new Uint8Array(32).fill(11) });
+  const catalog = openModelCatalog({ store, dataRoot, antigravity, onChange: () => {} });
+  await catalog.ready;
+  const providerAuth = openProviderAuth({ store, catalog, antigravity, onChange: () => {} });
+  const agyRoutes = registerAntigravityRoutes({
+    store,
+    bridge: { registry: { authenticate: () => true } },
+    catalog,
+    host: () => {},
+    antigravity,
+    changed: (value) => value,
+  });
+
+  try {
+    assert.equal(store.getProvider(ANTIGRAVITY_PROVIDER_ID)?.enabled, false);
+    store.putModel(ANTIGRAVITY_PROVIDER_ID, {
+      id: 'cached-agy-model',
+      name: 'Cached AGY',
+      api: ANTIGRAVITY_API,
+      contextWindow: 128_000,
+      maxTokens: 8192,
+      input: ['text'],
+      reasoning: false,
+      enabled: true,
+      source: 'catalog',
+    }, null);
+
+    // Passive authStatus & catalog sync stay silent and keep cached models + other providers intact.
+    assert.equal((await providerAuth.describe(ANTIGRAVITY_PROVIDER_ID)).method, 'none');
+    assert.ok((await providerAuth.describeAll()).openai);
+    await assert.rejects(() => catalog.syncAntigravity(), { code: AGY_CLI_UNAVAILABLE_FAILURE.code });
+    await catalog.apply();
+    assert.deepEqual(store.listModels(ANTIGRAVITY_PROVIDER_ID).map(m => m.id), ['cached-agy-model']);
+
+    // Explicit login, validate, and discover work while disabled and surface fixed AGY_CLI_UNAVAILABLE message.
+    const { flowId } = await providerAuth.start(ANTIGRAVITY_PROVIDER_ID);
+    let flow;
+    for (let i = 0; i < 20; i++) {
+      flow = providerAuth.status(ANTIGRAVITY_PROVIDER_ID, flowId);
+      if (flow.status !== 'pending') break;
+      await new Promise(r => setTimeout(r, 5));
+    }
+    assert.equal(flow.status, 'failed');
+    assert.equal(flow.error, AGY_CLI_UNAVAILABLE_FAILURE.message);
+    await assert.rejects(() => agyRoutes.validateProvider(), (err) =>
+      err?.code === AGY_CLI_UNAVAILABLE_FAILURE.code && err.message === AGY_CLI_UNAVAILABLE_FAILURE.message,
+    );
+    await assert.rejects(() => agyRoutes.discoverModels(), (err) =>
+      err?.code === AGY_CLI_UNAVAILABLE_FAILURE.code && err.message === AGY_CLI_UNAVAILABLE_FAILURE.message,
+    );
+    assert.deepEqual(store.listModels(ANTIGRAVITY_PROVIDER_ID).map(m => m.id), ['cached-agy-model']);
+    assert.equal(fs.existsSync(path.join(dataRoot, 'antigravity')), false);
+
+    // Logout and provider deletion remain unblocked and scoped strictly to isolated geminiHome.
+    const tokenFile = path.join(geminiHome, 'antigravity-cli', 'antigravity-oauth-token');
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+    fs.writeFileSync(tokenFile, 'stale-token');
+    assert.equal((await providerAuth.logout(ANTIGRAVITY_PROVIDER_ID)).method, 'none');
+    assert.equal(fs.existsSync(tokenFile), false);
+    await providerAuth.clearAuth(ANTIGRAVITY_PROVIDER_ID);
+    assert.ok(store.deleteProvider(ANTIGRAVITY_PROVIDER_ID, catalog.bundledResetSpec(ANTIGRAVITY_PROVIDER_ID)));
+  } finally {
+    agyRoutes.close();
+    providerAuth.close();
+    await catalog.close();
+    await antigravity.close();
+    store.close();
+    fs.rmSync(dataRoot, { recursive: true, force: true });
   }
 });

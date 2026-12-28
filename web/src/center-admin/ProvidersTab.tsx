@@ -4,12 +4,12 @@ import { ArrowLeft, Check, ChevronRight, Plus, RefreshCw, RotateCcw, Search, Sta
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../center-contract/antigravity.js';
 import { registerOverlayBackHandler } from '../components/ui/overlayStack';
 import { publishBotModelConfigChange } from '../bot-settings/modelConfigSync';
+import { ThinkingLevelSlider } from '../bot-settings/ThinkingLevelSlider';
 import {
   GLOBAL_DEFAULT_THINKING_LEVEL,
   VISIBLE_THINKING_LEVELS,
   resolveThinkingLevelState,
   thinkingLevelLabel,
-  type GlobalThinkingChoiceValue,
   type VisibleThinkingLevel,
 } from '../bot-settings/thinkingLevels';
 import {
@@ -34,7 +34,6 @@ import {
 } from './providerDiscoverHelpers';
 import {
   CaCardSkeleton,
-  CaChips,
   CaConfirmDialog,
   CaDisclosure,
   CaModal,
@@ -86,9 +85,6 @@ const API_PROTOCOLS = [
 ];
 
 type TranslateFn = (zh: string, en: string) => string;
-
-const UNSELECTED_GLOBAL_THINKING = '__none' as const;
-type GlobalThinkingChipValue = GlobalThinkingChoiceValue | typeof UNSELECTED_GLOBAL_THINKING;
 
 type CodeModeChoice = 'off' | 'on' | 'only';
 
@@ -1330,10 +1326,6 @@ export function ProvidersTab({
       }),
     [currentDefaultItem, modelConfig?.global.thinkingLevel, t],
   );
-  const globalThinkingOptions = useMemo<readonly { value: GlobalThinkingChipValue; label: string }[]>(
-    () => [thinkingState.defaultOption, ...thinkingState.options],
-    [thinkingState],
-  );
   const currentCodeMode: CodeModeChoice = modelConfig?.global.codemodeOnly
     ? 'only'
     : modelConfig?.global.codemode
@@ -2042,42 +2034,20 @@ export function ProvidersTab({
         </div>
 
         {thinkingState.visible && (
-          thinkingState.readOnly ? (
-            <div className="ca-section-pad ca-field" role="status" aria-label={t('思考强度', 'Thinking level')}>
-              <div className="ca-inline-row">
-                <span className="ca-field-label">
-                  {t(`思考强度：${thinkingState.fixedLabel ?? thinkingState.summaryLabel}`, `Thinking level: ${thinkingState.fixedLabel ?? thinkingState.summaryLabel}`)}
-                </span>
-                <span className="ca-pill">{t('固定', 'Fixed')}</span>
-              </div>
-              {thinkingState.readOnlyNotice && thinkingState.adaptationNotice ? (
-                <>
-                  <div className="ca-muted">{thinkingState.readOnlyNotice}</div>
-                  <div className="ca-muted">{thinkingState.adaptationNotice}</div>
-                </>
-              ) : thinkingState.notice ? (
-                <div className="ca-muted">{thinkingState.notice}</div>
-              ) : null}
-            </div>
-          ) : (
-            <div>
-              <CaDisclosure title={t(`思考强度：${thinkingState.summaryLabel}`, `Thinking level: ${thinkingState.summaryLabel}`)}>
-                <CaChips
-                  value={thinkingState.activeChoiceValue ?? UNSELECTED_GLOBAL_THINKING}
-                  options={globalThinkingOptions}
-                  ariaLabel={t('思考强度', 'Thinking level')}
-                  onChange={val => {
-                    if (pickerBusy || val === UNSELECTED_GLOBAL_THINKING || val === thinkingState.storedChoiceValue) return;
-                    void saveGlobalSelection(
-                      { thinkingLevel: val === GLOBAL_DEFAULT_THINKING_LEVEL ? null : val },
-                      t('思考强度已保存', 'Thinking level saved'),
-                    );
-                  }}
-                />
-              </CaDisclosure>
-              {thinkingState.notice && <div className="ca-muted">{thinkingState.notice}</div>}
-            </div>
-          )
+          <div className="ca-section-pad ca-field">
+            <ThinkingLevelSlider
+              scope="global"
+              state={thinkingState}
+              disabled={pickerBusy}
+              onChange={val => {
+                if (pickerBusy || val === thinkingState.storedChoiceValue) return;
+                void saveGlobalSelection(
+                  { thinkingLevel: val === GLOBAL_DEFAULT_THINKING_LEVEL ? null : val },
+                  t('思考强度已保存', 'Thinking level saved'),
+                );
+              }}
+            />
+          </div>
         )}
 
         <div>

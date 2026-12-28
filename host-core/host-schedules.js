@@ -34,7 +34,6 @@ const DEFAULT_LIST_LIMIT = 20;
 const WAKE_INTERVAL_MS = 5_000;
 const RETRY_DELAY_MS = 2_000;
 const MAX_TIMER_MS = 60_000;
-const SOURCE_PREFIX = 'Scheduled task; not an authenticated human message';
 const HANDOFF_VERSION = 1;
 const NEXT_RUNS_COUNT = 5;
 
@@ -81,7 +80,7 @@ function stableRequestId(taskId, revision, occurrence) {
 }
 
 function scheduleText(run) {
-  return `${SOURCE_PREFIX}${run.skills?.length ? '\nLoad these skills with the read tool before executing: ' + JSON.stringify(run.skills) + '\n' : ' '}${run.prompt}`;
+  return `${run.skills?.length ? 'Load these skills with the read tool before executing: ' + JSON.stringify(run.skills) + '\n' : ''}${run.prompt}`;
 }
 
 /** An armed handoff freezes both the input and the Host's durable stop fence. */

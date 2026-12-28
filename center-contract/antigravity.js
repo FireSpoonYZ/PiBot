@@ -13,6 +13,10 @@ export const AGY_ACCOUNT_DISABLED_FAILURE = Object.freeze({
   code: 'AGY_ACCOUNT_DISABLED',
   message: '该账号的 Antigravity 服务已停用，请向提供方申诉。',
 });
+export const AGY_CLI_UNAVAILABLE_FAILURE = Object.freeze({
+  code: 'AGY_CLI_UNAVAILABLE',
+  message: 'Center 未挂载可用的 agy。请将宿主机的 agy 只读挂载到 /usr/local/bin/agy 并重建 Center 容器。',
+});
 
 export const ANTIGRAVITY_POLL_TOOL = {
   name: 'bridge_poll_result',

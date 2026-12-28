@@ -15,6 +15,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { stripVTControlCharacters } from "node:util";
 import { AGENT_NAME, ensureIsolatedProfile, type ResolvedProfile } from "./profile.ts";
+import { closeProbeConnection, isAcpRequestTimeoutError } from "./probe-close.ts";
 import { AcpAuthError, AcpConnection, buildAcpChildEnv } from "./vendor/acp/connection.ts";
 
 const LOGIN_TIMEOUT_MS = 15 * 60 * 1000;
@@ -187,10 +188,12 @@ export async function probeAcpAuth(
 	ensureIsolatedProfile(profile);
 
 	let aborted = false;
+	let forceClose = false;
+	let sessionId: string | undefined;
 	const conn = new AcpConnection({
 		cwd: profile.workspaceDir,
 		bin: profile.bin,
-		binArgs: ["acp", "--agent", AGENT_NAME, "--process-per-session"],
+		binArgs: ["acp", "--agent", AGENT_NAME],
 		geminiDir: profile.geminiHome,
 		log: () => {},
 		onExit: () => {},
@@ -208,9 +211,16 @@ export async function probeAcpAuth(
 		if (aborted || opts.signal?.aborted) {
 			throw createAbortError("Antigravity auth check aborted");
 		}
-		await conn.newSession(profile.workspaceDir);
+		const session = await conn.newSession(profile.workspaceDir);
+		sessionId = session.sessionId;
+		if (aborted || opts.signal?.aborted) {
+			throw createAbortError("Antigravity auth check aborted");
+		}
 		return true;
 	} catch (err) {
+		if (isAcpRequestTimeoutError(err)) {
+			forceClose = true;
+		}
 		if (aborted || opts.signal?.aborted) {
 			throw err instanceof Error ? err : createAbortError("Antigravity auth check aborted");
 		}
@@ -219,9 +229,15 @@ export async function probeAcpAuth(
 		}
 		throw err;
 	} finally {
-		opts.signal?.removeEventListener("abort", onAbort);
-		conn.kill();
-		await conn.waitForExit();
+		try {
+			await closeProbeConnection(conn, {
+				sessionId,
+				force: forceClose || aborted,
+				signal: opts.signal,
+			});
+		} finally {
+			opts.signal?.removeEventListener("abort", onAbort);
+		}
 	}
 }
 

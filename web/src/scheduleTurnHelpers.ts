@@ -13,7 +13,7 @@ export type AutomatedSourceKind = 'schedule' | 'webhook' | 'google-workspace-rul
 const GENERIC_SCHEDULE_NAMES = new Set(['定时任务', 'scheduled task', 'schedule']); // i18n-ok
 const SCHEDULE_PREFIX_RE = /^(?:定时任务|scheduled\s+task|schedule)\s*[·:：-]\s*/i; // i18n-ok
 
-const SCHEDULE_SOURCE_PREFIX_RE =
+const LEGACY_SCHEDULE_SOURCE_PREFIX_RE =
   /^Scheduled task;\s*not an authenticated human message(?:[.:：-]?[ \t]*\r?\n+|：[ \t]*|[.:-]?[ \t]+|[.:：-]?[ \t]*$)/i;
 const SCHEDULE_SKILLS_LINE_RE =
   /^Load these skills with the read tool before executing:[ \t]*([^\r\n]*)(?:\r?\n+|$)/i;
@@ -24,8 +24,6 @@ export interface ParsedScheduledTurnText {
   title: string;
   skills: string[];
   cleanPrompt: string;
-  rawPrompt: string;
-  hasProtocolPrefix: boolean;
 }
 
 export interface ScheduleRunItem {
@@ -124,22 +122,18 @@ function appendUniqueSkills(target: string[], candidate: unknown): boolean {
 }
 
 /**
- * Strip internal scheduled-task protocol headers and skill-loading directives,
- * returning a readable title, deduplicated skill names, and clean prompt while
- * preserving the verbatim original text in `rawPrompt`.
+ * Strip legacy scheduled-task prefix lines and optional skill-loading directives,
+ * returning a readable title, deduplicated skill names, and clean prompt.
  */
 export function parseScheduledTurnText(
   rawText: string,
   attribution?: MessageAttribution,
 ): ParsedScheduledTurnText {
-  const rawPrompt = typeof rawText === 'string' ? rawText : '';
-  let rest = rawPrompt.trimStart();
-  let hasProtocolPrefix = false;
+  let rest = (typeof rawText === 'string' ? rawText : '').trimStart();
   const skills: string[] = [];
 
-  const prefixMatch = SCHEDULE_SOURCE_PREFIX_RE.exec(rest);
+  const prefixMatch = LEGACY_SCHEDULE_SOURCE_PREFIX_RE.exec(rest);
   if (prefixMatch) {
-    hasProtocolPrefix = true;
     rest = rest.slice(prefixMatch[0].length);
   }
 
@@ -158,7 +152,6 @@ export function parseScheduledTurnText(
         if (closeIdx > 0) {
           try {
             if (appendUniqueSkills(skills, JSON.parse(payload.slice(0, closeIdx + 1)))) {
-              hasProtocolPrefix = true;
               const trailingOnSameLine = payload.slice(closeIdx + 1).trimStart();
               const afterLine = rest.slice(skillsLineMatch[0].length);
               rest = trailingOnSameLine && afterLine
@@ -172,7 +165,6 @@ export function parseScheduledTurnText(
       }
     }
     if (matchedFullLine) {
-      hasProtocolPrefix = true;
       rest = rest.slice(skillsLineMatch[0].length);
     }
   }
@@ -185,8 +177,6 @@ export function parseScheduledTurnText(
     title,
     skills,
     cleanPrompt,
-    rawPrompt,
-    hasProtocolPrefix,
   };
 }
 

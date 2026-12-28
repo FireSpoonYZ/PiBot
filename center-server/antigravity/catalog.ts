@@ -7,6 +7,7 @@
 
 import { ANTIGRAVITY_API, ANTIGRAVITY_PROVIDER_ID } from "./constants.ts";
 import { AGENT_NAME, ensureIsolatedProfile, type ResolvedProfile } from "./profile.ts";
+import { closeProbeConnection, isAcpRequestTimeoutError } from "./probe-close.ts";
 import { AcpConnection } from "./vendor/acp/connection.ts";
 
 export const THINKING_LEVEL_ORDER = [
@@ -188,10 +189,12 @@ export async function probeAcpCatalog(
 
 	const log = opts.log ?? (() => {});
 	let aborted = false;
+	let forceClose = false;
+	let sessionId: string | undefined;
 	const conn = new AcpConnection({
 		cwd: profile.workspaceDir,
 		bin: profile.bin,
-		binArgs: ["acp", "--agent", AGENT_NAME, "--process-per-session"],
+		binArgs: ["acp", "--agent", AGENT_NAME],
 		geminiDir: profile.geminiHome,
 		log,
 		onExit: () => {},
@@ -210,6 +213,7 @@ export async function probeAcpCatalog(
 			throw new Error("Antigravity catalog probe aborted");
 		}
 		const session = await conn.newSession(profile.workspaceDir);
+		sessionId = session.sessionId;
 		const initialConfig = asConfigOptions(conn.getSessionConfigOptions(session.sessionId));
 		const modelOpt = findConfigOption(initialConfig, "model");
 		const modelItems = flattenOptions(modelOpt?.options);
@@ -248,9 +252,21 @@ export async function probeAcpCatalog(
 		}
 
 		return models;
+	} catch (err) {
+		if (isAcpRequestTimeoutError(err)) {
+			forceClose = true;
+		}
+		throw err;
 	} finally {
-		opts.signal?.removeEventListener("abort", onAbort);
-		conn.kill();
-		await conn.waitForExit();
+		try {
+			await closeProbeConnection(conn, {
+				sessionId,
+				force: forceClose || aborted,
+				signal: opts.signal,
+				log: opts.log,
+			});
+		} finally {
+			opts.signal?.removeEventListener("abort", onAbort);
+		}
 	}
 }

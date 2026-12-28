@@ -1,9 +1,9 @@
 // Scheduled turn UI & Scheme A grouping/folding (shared across desktop & mobile).
-// - Strips internal schedule protocol prefixes (`Scheduled task; not an authenticated human message`
-//   and `Load these skills with the read tool before executing: [...]`) cleanly while keeping raw text
-//   behind a secondary debug disclosure.
-// - Renders schedule triggers as sleek collapsed 1-line strips (never fake assistant prose bubbles),
-//   grouped with their paired assistant reply inside `.pb-sched-run`.
+// - Strips legacy schedule prefix lines (`Scheduled task; not an authenticated human message`)
+//   and parses optional skill directives cleanly.
+// - Renders each scheduled trigger directly with its header, optional skills, and prompt
+//   (no raw protocol disclosure or per-trigger expand/collapse), grouped with its paired
+//   assistant reply inside `.pb-sched-run`.
 // - Folds 2+ earlier consecutive completed scheduled runs into `.pb-sched-fold` while keeping the
 //   latest scheduled run, streaming runs, failed runs, and runs with pending prompts expanded.
 import { useId, useState, type ReactNode } from 'react';
@@ -14,6 +14,7 @@ import {
 } from './chatTurnModel';
 import {
   MARKDOWN_LINE_PREFIX_RE,
+  extractScheduleTitleFromName,
   groupScheduleTurnsForDisplay,
   hasRunningTool,
   isScheduleTriggerTurn,
@@ -42,12 +43,8 @@ export type {
 
 export interface ScheduleTriggerStripProps {
   turn: ChatTurn;
-  /** Force-expand the trigger body (e.g. active chat search). */
-  forceExpand?: boolean;
-  /** Whether the trigger starts collapsed (default: true). */
-  defaultCollapsed?: boolean;
   className?: string;
-  /** Optional extra content rendered inside the expanded trigger panel (e.g. attachments). */
+  /** Optional extra content rendered inside the trigger block (e.g. attachments). */
   extraContent?: ReactNode;
 }
 
@@ -57,11 +54,7 @@ export interface ScheduleRunGroupProps {
   renderReply?: (replyTurn: ChatTurn, replyIndex: number) => ReactNode;
   /** Alternative to `renderReply`: supply pre-rendered reply JSX directly. */
   children?: ReactNode;
-  /** Force-expand the trigger strip (e.g. active chat search). */
-  forceExpandTrigger?: boolean;
-  /** Whether the trigger strip starts collapsed (default: true). */
-  defaultTriggerCollapsed?: boolean;
-  /** Optional extra content rendered inside the expanded trigger strip. */
+  /** Optional extra content rendered inside the trigger block (e.g. attachments). */
   triggerExtraContent?: ReactNode;
   /** True when rendered inside an expanded `ScheduleFoldGroup`. */
   nested?: boolean;
@@ -76,11 +69,11 @@ export interface ScheduleFoldGroupProps {
   renderReply?: (replyTurn: ChatTurn, replyIndex: number, run: ScheduleRunItem) => ReactNode;
   /** Optional full custom run renderer; defaults to `<ScheduleRunGroup nested ... />`. */
   renderRun?: (run: ScheduleRunItem, indexInGroup: number) => ReactNode;
-  /** Force-expand the fold group and inner triggers (e.g. active chat search). */
+  /** Force-expand the fold group (e.g. active chat search). */
   forceExpand?: boolean;
   /** Whether the fold group starts collapsed (default: true). */
   defaultCollapsed?: boolean;
-  /** Optional extra content rendered inside each run's expanded trigger strip. */
+  /** Optional extra content rendered inside each run's trigger block. */
   renderTriggerExtra?: (triggerTurn: ChatTurn, run: ScheduleRunItem) => ReactNode;
   className?: string;
 }
@@ -155,61 +148,32 @@ function summarizeScheduleReplyPreview(
 
 export function ScheduleTriggerStrip({
   turn,
-  forceExpand = false,
-  defaultCollapsed = true,
   className = '',
   extraContent,
 }: ScheduleTriggerStripProps) {
   const t = useText();
-  const bodyId = useId();
-  const rawPanelId = useId();
-  const [prevDefaultCollapsed, setPrevDefaultCollapsed] = useState(defaultCollapsed);
-  const [prevForceExpand, setPrevForceExpand] = useState(forceExpand);
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const [showRaw, setShowRaw] = useState(false);
-
-  if (prevDefaultCollapsed !== defaultCollapsed || prevForceExpand !== forceExpand) {
-    setPrevDefaultCollapsed(defaultCollapsed);
-    setPrevForceExpand(forceExpand);
-    setUserOpen(null);
-  }
-
-  const expanded = userOpen ?? (!defaultCollapsed || forceExpand);
   const parsed = parseScheduledTurnText(turn.text, turn.attribution);
+  const explicitTitle = extractScheduleTitleFromName(turn.attribution?.name);
   const kindLabel = t('定时任务', 'Schedule');
   const timeLabel = formatScheduleTime(turn.timestamp, turn.createdAt);
+  const showPrompt = Boolean(parsed.cleanPrompt && parsed.cleanPrompt !== explicitTitle);
+  const hasBody = Boolean(showPrompt || parsed.skills.length > 0 || extraContent);
 
-  const rootCls = [
-    'pb-sched-trigger-strip',
-    expanded ? 'is-expanded' : 'is-collapsed',
-    className,
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const rootCls = ['pb-sched-trigger-strip', className].filter(Boolean).join(' ');
 
   return (
-    <div
-      className={rootCls}
-      data-turn-id={turn.id}
-      data-expanded={expanded ? 'true' : 'false'}
-    >
-      <button
-        type="button"
-        className="pb-sched-trigger-bar"
-        aria-expanded={expanded}
-        aria-controls={expanded ? bodyId : undefined}
-        onClick={() => setUserOpen(!expanded)}
-      >
+    <div className={rootCls} data-turn-id={turn.id}>
+      <div className="pb-sched-trigger-header">
         <span className="pb-sched-trigger-icon" aria-hidden="true">
-          <Clock size={18} />
+          <Clock size={16} />
         </span>
         <span className="pb-sched-trigger-heading">
           <span className="pb-sched-trigger-kind">{kindLabel}</span>
-          {parsed.title ? (
+          {explicitTitle ? (
             <>
               <span className="pb-sched-trigger-sep" aria-hidden="true">·</span>
-              <span className="pb-sched-trigger-title" title={parsed.title}>
-                {parsed.title}
+              <span className="pb-sched-trigger-title" title={explicitTitle}>
+                {explicitTitle}
               </span>
             </>
           ) : null}
@@ -217,15 +181,10 @@ export function ScheduleTriggerStrip({
         {timeLabel ? (
           <span className="pb-sched-trigger-time tabular-nums">{timeLabel}</span>
         ) : null}
-        <ChevronDown
-          size={14}
-          aria-hidden="true"
-          className={`pb-sched-trigger-chevron${expanded ? ' is-open' : ''}`}
-        />
-      </button>
+      </div>
 
-      {expanded ? (
-        <div id={bodyId} className="pb-sched-trigger-body">
+      {hasBody ? (
+        <div className="pb-sched-trigger-body">
           {parsed.skills.length > 0 ? (
             <div className="pb-sched-trigger-skills-row">
               <span className="pb-sched-trigger-skills-label">{t('加载技能', 'Skills')}</span>
@@ -238,32 +197,11 @@ export function ScheduleTriggerStrip({
             </div>
           ) : null}
 
-          <div tabIndex={0} className={`pb-sched-trigger-prompt${parsed.cleanPrompt ? '' : ' is-empty'}`}>
-            {parsed.cleanPrompt || t('（无触发正文）', '(Empty trigger prompt)')}
-          </div>
+          {showPrompt ? (
+            <div className="pb-sched-trigger-prompt">{parsed.cleanPrompt}</div>
+          ) : null}
 
           {extraContent}
-
-          {parsed.rawPrompt.trim() ? (
-            <div className="pb-sched-raw-section">
-              <button
-                type="button"
-                className="pb-sched-raw-toggle"
-                aria-expanded={showRaw}
-                aria-controls={showRaw ? rawPanelId : undefined}
-                onClick={() => setShowRaw((prev) => !prev)}
-              >
-                {showRaw
-                  ? t('收起原始协议文本', 'Hide raw trigger')
-                  : t('查看原始协议文本', 'View raw trigger')}
-              </button>
-              {showRaw ? (
-                <pre id={rawPanelId} className="pb-sched-raw-pre" tabIndex={0}>
-                  {parsed.rawPrompt}
-                </pre>
-              ) : null}
-            </div>
-          ) : null}
         </div>
       ) : null}
     </div>
@@ -274,8 +212,6 @@ export function ScheduleRunGroup({
   run,
   renderReply,
   children,
-  forceExpandTrigger = false,
-  defaultTriggerCollapsed = true,
   triggerExtraContent,
   nested = false,
   className = '',
@@ -310,8 +246,6 @@ export function ScheduleRunGroup({
     >
       <ScheduleTriggerStrip
         turn={run.triggerTurn}
-        forceExpand={forceExpandTrigger}
-        defaultCollapsed={defaultTriggerCollapsed}
         extraContent={triggerExtraContent}
       />
       {replyContent ? <div className="pb-sched-run-reply">{replyContent}</div> : null}
@@ -429,7 +363,6 @@ export function ScheduleFoldGroup({
                 key={run.id}
                 run={run}
                 nested
-                forceExpandTrigger={forceExpand}
                 renderReply={
                   renderReply
                     ? (replyTurn, replyIndex) => renderReply(replyTurn, replyIndex, run)
