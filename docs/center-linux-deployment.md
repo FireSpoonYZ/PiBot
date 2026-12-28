@@ -161,8 +161,10 @@ test -n "$BACKUP_DIR" && test -d "$BACKUP_DIR" || exit 1
 umask 077
 docker compose stop center
 docker compose run -T --rm --no-deps --entrypoint tar center -C /data -czf - . > "$BACKUP_DIR/center-data.tar.gz"
-docker compose up -d --no-deps center
+docker compose start center
 ```
+
+最后一步用 `docker compose start center` 直接恢复已停止的原容器，不会触发重建，可避免叠加 `compose.host-agy.yaml` 等 `-f` 覆盖文件时因漏传参数而丢失覆盖配置（如需修改配置重建，请按下方升级步骤带全原有 `-f` 组合执行 `up -d`）。
 
 旧双监听 8443/8790 部署迁移到同一 HTTP 入口时，先保留原数据与密钥，再修改中心和反代。公共 origin 不变时，客户端重新取得中心公布的 WSS 地址。现网若需临时兼容旧端口，由反代转发旧入口，迁移后移除。
 
