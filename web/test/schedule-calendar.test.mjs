@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
+  CN_HOLIDAYS_DATA,
   SCHEDULE_REPEATS,
   SCHEDULE_CALENDAR_FILTERS,
   ScheduleCalendar,
@@ -268,8 +271,69 @@ test('ScheduleRule cron: UNIX OR, leap years, statutory calendarFilter, describe
     shanghai,
   );
   assert.match(descSupported.calendarCoverage, /2026/);
+  assert.match(descSupported.calendarCoverage, /2027/);
   assert.equal(descSupported.calendarNotice, undefined);
   assert.equal(descSupported.calendarFallback, undefined);
+
+  // 2027 coverage: New Year off (Jan 1-3), Spring Festival make-up Sundays (Jan 31 & Feb 14),
+  // Labor Day make-up Saturday (May 8), single-day Dragon Boat/Mid-Autumn, National Day make-ups,
+  // and explicit fallback notice starting in uncovered 2028.
+  assert.equal(
+    cronWorkday.nextAfter(epochMs(shanghai, 2026, 12, 31, 9, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 1, 4, 9, 0),
+  );
+  assert.equal(
+    cronWorkday.nextAfter(epochMs(shanghai, 2027, 1, 30, 9, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 1, 31, 9, 0),
+  );
+  assert.equal(
+    cronWorkday.nextAfter(epochMs(shanghai, 2027, 2, 4, 9, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 2, 14, 9, 0),
+  );
+  assert.equal(
+    cronWorkday.nextAfter(epochMs(shanghai, 2027, 5, 7, 9, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 5, 8, 9, 0),
+  );
+  assert.equal(
+    cronWorkday.nextAfter(epochMs(shanghai, 2027, 6, 8, 9, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 6, 10, 9, 0),
+  );
+  assert.equal(
+    cronWorkday.nextAfter(epochMs(shanghai, 2027, 9, 14, 9, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 9, 16, 9, 0),
+  );
+  assert.equal(
+    cronWorkday.nextAfter(epochMs(shanghai, 2027, 9, 25, 9, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 9, 26, 9, 0),
+  );
+  assert.equal(
+    cronWorkday.nextAfter(epochMs(shanghai, 2027, 9, 30, 9, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 10, 8, 9, 0),
+  );
+  assert.equal(
+    cronWorkday.nextAfter(epochMs(shanghai, 2027, 10, 8, 9, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 10, 9, 9, 0),
+  );
+  const descCross2027 = {};
+  calendar.describe(
+    descCross2027,
+    cronWorkday,
+    epochMs(shanghai, 2026, 12, 31, 9, 0),
+    epochMs(shanghai, 2027, 1, 4, 9, 0),
+    shanghai,
+  );
+  assert.equal(descCross2027.calendarNotice, undefined);
+  assert.equal(descCross2027.calendarFallback, undefined);
+  const descFallback2028 = {};
+  calendar.describe(
+    descFallback2028,
+    cronWorkday,
+    epochMs(shanghai, 2027, 12, 31, 9, 0),
+    epochMs(shanghai, 2028, 1, 3, 9, 0),
+    shanghai,
+  );
+  assert.match(descFallback2028.calendarNotice ?? '', /2028/);
+  assert.equal(descFallback2028.calendarFallback, '暂按周一至周五执行');
 
   const cronHoliday = ScheduleRule.fromJson({
     repeat: 'cron',
@@ -393,4 +457,13 @@ test('ScheduleRule interval: draft fallback, anchor alignment without drift, and
   assert.throws(() => ScheduleRule.fromJson({ repeat: 'interval', intervalMinutes: 30, times: ['09:00'] }));
   assert.throws(() => ScheduleRule.fromJson({ repeat: 'interval', intervalMinutes: 30, cron: '* * * * *' }));
   assert.throws(() => ScheduleRule.fromJson({ repeat: 'interval', intervalMinutes: 30, weekdays: [1] }));
+});
+
+test('CN_HOLIDAYS_DATA matches Android bundled cn-holidays.json snapshot', () => {
+  const androidSnapshotPath = fileURLToPath(
+    new URL('../../app/src/main/assets/cn-holidays.json', import.meta.url),
+  );
+  const androidSnapshot = JSON.parse(readFileSync(androidSnapshotPath, 'utf8'));
+  assert.deepEqual(CN_HOLIDAYS_DATA, androidSnapshot);
+  assert.deepEqual([...getDefaultScheduleCalendar().years], [2026, 2027]);
 });

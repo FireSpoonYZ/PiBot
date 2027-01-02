@@ -102,6 +102,19 @@ test('ScheduleRule: daily, weekly, monthly, DST, and statutory calendar rules ma
     holiday.nextAfter(epochMs(shanghai, 2026, 5, 8, 10, 0, 0), shanghai, calendar),
     epochMs(shanghai, 2026, 5, 10, 10, 0, 0),
   );
+  // 2027 statutory workday & holiday (New Year Jan 1-3 off; Spring Festival Jan 31 & Feb 14 make-up)
+  assert.equal(
+    workday.nextAfter(epochMs(shanghai, 2026, 12, 31, 9, 0, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 1, 4, 9, 0, 0),
+  );
+  assert.equal(
+    workday.nextAfter(epochMs(shanghai, 2027, 2, 4, 9, 0, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 2, 14, 9, 0, 0),
+  );
+  assert.equal(
+    holiday.nextAfter(epochMs(shanghai, 2026, 12, 31, 10, 0, 0), shanghai, calendar),
+    epochMs(shanghai, 2027, 1, 1, 10, 0, 0),
+  );
 });
 
 test('dated one-shot rules keep the requested local date and reject invalid or expired dates', () => {
