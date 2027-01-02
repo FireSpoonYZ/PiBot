@@ -5,6 +5,7 @@ import {
   useId,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -62,7 +63,7 @@ export function computeStopPercent(index: number, count: number): number {
   return (clamped / (count - 1)) * 100;
 }
 
-/** 计算 GPU `scaleX` 填充比例（未选中或单档时返回 0）。 */
+/** 计算多档轨道的填充比例（未选中或单档时返回 0）。 */
 export function computeFillRatio(displayIndex: number, count: number): number {
   if (displayIndex < 0 || count <= 1) return 0;
   const clamped = Math.min(count - 1, Math.max(0, displayIndex));
@@ -116,8 +117,8 @@ function computeMiddleLabelLeft(index: number, count: number): string {
   const halfFactor = +(1 - 2 * ratio).toFixed(4);
   if (halfFactor === 0) return `${pct}%`;
   return halfFactor > 0
-    ? `calc(${pct}% + ${halfFactor} * var(--tls-thumb-half))`
-    : `calc(${pct}% - ${Math.abs(halfFactor)} * var(--tls-thumb-half))`;
+    ? `calc(${pct}% + ${halfFactor} * var(--tls-inset))`
+    : `calc(${pct}% - ${Math.abs(halfFactor)} * var(--tls-inset))`;
 }
 
 export function ThinkingLevelSlider(props: ThinkingLevelSliderProps) {
@@ -175,9 +176,11 @@ export function ThinkingLevelSlider(props: ThinkingLevelSliderProps) {
     return (
       <div className={readOnlyClass} role="status" aria-label={resolvedLabel}>
         <div className="tls-header">
-          <span className="tls-label">{resolvedLabel}</span>
-          <div className="tls-header-right">
+          <span className="tls-heading">
+            <span className="tls-label">{resolvedLabel}</span>
             <span className="tls-value">{state.fixedLabel ?? state.summaryLabel}</span>
+          </span>
+          <div className="tls-header-right">
             <span className="tls-fixed-pill">{t('固定', 'Fixed')}</span>
           </div>
         </div>
@@ -207,14 +210,17 @@ export function ThinkingLevelSlider(props: ThinkingLevelSliderProps) {
   const autoActive = isAuto && previewIndex === null;
 
   const displayValueText = previewOption ? previewOption.label : state.summaryLabel;
+  // 全局「默认」时按钮与数值文字相同，只保留按钮避免重复显示。
+  const showValueText = !(autoActive && displayValueText === autoButtonLabel);
   const ariaValueText = previewOption
     ? previewOption.label
     : props.scope === 'bot' && props.state.isFollowingGlobal
       ? `${autoButtonLabel} · ${state.summaryLabel}`
       : state.summaryLabel;
 
-  const fillRatio = computeFillRatio(displayIndex, options.length);
   const thumbPercent = hasActiveThumb ? computeStopPercent(displayIndex, options.length) : 0;
+  // 填充胶囊包住滑钮：多档时等于 computeFillRatio，单档时跟随居中的滑钮。
+  const fillStyle = { '--tls-fill': (thumbPercent / 100).toFixed(4) } as CSSProperties;
 
   const commitIndex = (idx: number) => {
     if (disabled) return;
@@ -366,11 +372,13 @@ export function ThinkingLevelSlider(props: ThinkingLevelSliderProps) {
   return (
     <div className={rootClassName}>
       <div className="tls-header">
-        <span id={labelId} className="tls-label">
-          {resolvedLabel}
+        <span className="tls-heading">
+          <span id={labelId} className="tls-label">
+            {resolvedLabel}
+          </span>
+          {showValueText ? <span className="tls-value">{displayValueText}</span> : null}
         </span>
         <div className="tls-header-right">
-          <span className="tls-value">{displayValueText}</span>
           {saving && !compact ? (
             <span className="tls-saving" role="status">
               {t('保存中…', 'Saving…')}
@@ -407,10 +415,7 @@ export function ThinkingLevelSlider(props: ThinkingLevelSliderProps) {
       >
         <div ref={trackRef} className="tls-rail" aria-hidden="true">
           <span className="tls-rail-clip">
-            <span
-              className="tls-fill"
-              style={{ transform: `scaleX(${fillRatio})` }}
-            />
+            <span className="tls-fill" style={fillStyle} />
           </span>
           {options.map((option, idx) => {
             const pct = computeStopPercent(idx, options.length);

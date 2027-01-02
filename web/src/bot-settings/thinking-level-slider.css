@@ -1,48 +1,63 @@
-/* ChatGPT-style discrete thinking-level slider.
+/* Discrete thinking-level slider.
+ * Visual language follows `.ui-switch`: a thick pill track, a filled pill that wraps the knob,
+ * and small stop dots that sit inside the track.
  * Consumes semantic tokens from `web/src/design-system/tokens.css` (full light/dark support).
  * Cross-platform WebView safe: Android 13+ WebView, macOS 13.5+ WKWebView, Linux WebKitGTK 2.40, Windows WebView2.
  */
 
 .tls-root {
-  --tls-thumb-size: 18px;
-  --tls-thumb-half: 9px;
-  --tls-rail-height: 6px;
+  /* Track thickness; stops are inset by half of it so the knob always sits inside the pill. */
+  --tls-track: 20px;
+  --tls-inset: 10px;
+  --tls-knob: 14px;
+  --tls-dot: 4px;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  gap: 2px;
   color: var(--ink-primary);
 }
 
 .tls-root.is-compact {
-  gap: 0;
+  --tls-track: 18px;
+  --tls-inset: 9px;
+  --tls-knob: 12px;
 }
 
 .tls-root.is-readonly {
-  gap: 4px;
+  gap: var(--space-1, 4px);
 }
 
 @media (pointer: coarse) {
-  .tls-root {
-    --tls-thumb-size: 22px;
-    --tls-thumb-half: 11px;
+  .tls-root,
+  .tls-root.is-compact {
+    --tls-track: 24px;
+    --tls-inset: 12px;
+    --tls-knob: 18px;
   }
 }
 
 /* ------------------------------------------------------------------ */
-/* Header row                                                          */
+/* Header row: "label  value" on the left, follow/default chip right  */
 /* ------------------------------------------------------------------ */
 
 .tls-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-3, 12px);
+  min-width: 0;
+  min-height: 26px;
+}
+
+.tls-heading {
+  display: inline-flex;
+  align-items: baseline;
   gap: var(--space-2, 8px);
   min-width: 0;
 }
 
 .tls-label {
-  min-width: 0;
+  flex: none;
   font-size: var(--text-sm, 0.875rem);
   font-weight: var(--weight-semibold, 600);
   line-height: 1.4;
@@ -53,20 +68,14 @@
   font-size: var(--text-xs, 0.8125rem);
 }
 
-.tls-header-right {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-  flex-shrink: 0;
-}
-
 .tls-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--text-sm, 0.875rem);
   font-weight: var(--weight-semibold, 600);
-  line-height: 1.3;
+  line-height: 1.4;
   color: var(--signal-primary);
   font-variant-numeric: tabular-nums;
 }
@@ -79,17 +88,26 @@
 
 .tls-root.is-readonly .tls-value {
   color: var(--ink-primary);
-  font-weight: var(--weight-semibold, 600);
 }
 
 .tls-root.is-compact .tls-value {
   font-size: var(--text-xs, 0.8125rem);
 }
 
+.tls-header-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+  flex-shrink: 0;
+}
+
 .tls-saving {
   font-size: var(--text-2xs, 0.75rem);
   line-height: 1.3;
   color: var(--ink-tertiary);
+  white-space: nowrap;
 }
 
 .tls-auto-btn {
@@ -98,10 +116,10 @@
   align-items: center;
   justify-content: center;
   min-height: 26px;
-  padding: 2px 10px;
+  padding: 0 10px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-full, 999px);
-  background: var(--surface-raised);
+  background: transparent;
   color: var(--ink-secondary);
   font-family: inherit;
   font-size: var(--text-2xs, 0.75rem);
@@ -121,7 +139,6 @@
   background: var(--signal-primary-soft);
   border-color: var(--signal-primary-border);
   color: var(--signal-primary);
-  font-weight: var(--weight-semibold, 600);
   cursor: default;
 }
 
@@ -150,7 +167,7 @@
 @media (pointer: coarse) {
   .tls-auto-btn {
     min-height: var(--tap-min, 44px);
-    padding: 6px 12px;
+    padding: 0 14px;
   }
 }
 
@@ -160,10 +177,9 @@
   align-items: center;
   justify-content: center;
   min-height: 22px;
-  padding: 1px 8px;
-  border: 1px solid var(--border-subtle);
+  padding: 0 8px;
   border-radius: var(--radius-full, 999px);
-  background: var(--surface-inset);
+  background: var(--color-hover);
   color: var(--ink-secondary);
   font-size: var(--text-2xs, 0.75rem);
   font-weight: var(--weight-medium, 500);
@@ -181,18 +197,13 @@
   display: flex;
   align-items: center;
   min-height: var(--tap-min, 44px);
-  padding-inline: var(--tls-thumb-half);
-  border-radius: var(--radius-sm, 8px);
+  padding-inline: var(--tls-inset);
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
   touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
   outline: none;
-}
-
-.tls-track-hit:focus-visible {
-  outline: 2px solid var(--focus-ring-color);
-  outline-offset: 2px;
 }
 
 .tls-root.is-dragging .tls-track-hit {
@@ -204,35 +215,44 @@
   cursor: not-allowed;
 }
 
+/* Stop coordinate space: stop 0 sits at the left edge, the last stop at the right edge. */
 .tls-rail {
-  box-sizing: border-box;
   position: relative;
   width: 100%;
-  height: var(--tls-rail-height);
-  border-radius: var(--radius-full, 999px);
-  background: var(--surface-inset);
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  height: var(--tls-track);
   pointer-events: none;
-  transition: box-shadow var(--dur-fast, 150ms) var(--ease-out);
 }
 
+/* Visible pill track, extended by the inset on both sides so edge stops stay inside it. */
 .tls-rail-clip {
   position: absolute;
-  inset: 0;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--tls-inset));
+  right: calc(-1 * var(--tls-inset));
   border-radius: var(--radius-full, 999px);
-  overflow: hidden;
+  background: var(--border-default);
+  pointer-events: none;
+  transition: background-color var(--dur-fast, 150ms) var(--ease-out);
+}
+
+/* Filled pill from the track start to just past the active stop, concentric with the knob. */
+.tls-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(var(--tls-inset) * 2 + var(--tls-fill, 0) * (100% - var(--tls-inset) * 2));
+  border-radius: var(--radius-full, 999px);
+  background: var(--signal-primary);
+  transition:
+    width var(--dur-base, 220ms) var(--ease-out),
+    background-color var(--dur-fast, 150ms) var(--ease-out);
   pointer-events: none;
 }
 
-.tls-fill {
-  position: absolute;
-  inset: 0;
-  background: var(--signal-primary);
-  transform-origin: left center;
-  transition:
-    transform var(--dur-fast, 150ms) var(--ease-out),
-    background-color var(--dur-fast, 150ms) var(--ease-out);
-  pointer-events: none;
+.tls-root.is-unset .tls-fill {
+  display: none;
 }
 
 .tls-root.is-auto .tls-fill {
@@ -242,8 +262,8 @@
 .tls-tick {
   position: absolute;
   top: 50%;
-  width: 6px;
-  height: 6px;
+  width: var(--tls-dot);
+  height: var(--tls-dot);
   border-radius: var(--radius-full, 999px);
   background: var(--border-strong);
   transform: translate(-50%, -50%);
@@ -255,12 +275,12 @@
 
 .tls-tick.is-passed {
   background: var(--signal-primary-ink);
-  opacity: 0.55;
+  opacity: 0.6;
 }
 
 .tls-root.is-auto .tls-tick.is-passed {
   background: var(--signal-primary);
-  opacity: 0.55;
+  opacity: 0.7;
 }
 
 .tls-tick.is-current {
@@ -271,25 +291,21 @@
   box-sizing: border-box;
   position: absolute;
   top: 50%;
-  width: var(--tls-thumb-size);
-  height: var(--tls-thumb-size);
+  width: var(--tls-knob);
+  height: var(--tls-knob);
   border-radius: var(--radius-full, 999px);
-  background: var(--signal-primary);
-  border: 2px solid var(--surface-raised);
-  box-shadow: 0 1px 3px var(--scrim), 0 0 0 1px var(--signal-primary-border);
+  background: var(--signal-primary-ink);
+  box-shadow: 0 1px 3px var(--scrim);
   transform: translate(-50%, -50%) scale(1);
   transition:
-    left var(--dur-fast, 150ms) var(--ease-out),
+    left var(--dur-base, 220ms) var(--ease-out),
     transform var(--dur-press, 120ms) var(--ease-out),
     background-color var(--dur-fast, 150ms) var(--ease-out),
-    border-color var(--dur-fast, 150ms) var(--ease-out),
     box-shadow var(--dur-fast, 150ms) var(--ease-out);
   pointer-events: none;
 }
 
 .tls-root.is-auto .tls-thumb {
-  background: var(--surface-raised);
-  border: 2.5px solid var(--focus-ring-color);
   box-shadow: 0 1px 2px var(--scrim);
 }
 
@@ -298,12 +314,10 @@
 }
 
 .tls-root.is-dragging .tls-thumb {
-  transform: translate(-50%, -50%) scale(1.12);
-  box-shadow: 0 2px 6px var(--scrim), 0 0 0 4px var(--signal-primary-soft);
+  transform: translate(-50%, -50%) scale(1.15);
   transition:
     transform var(--dur-press, 120ms) var(--ease-out),
     background-color var(--dur-fast, 150ms) var(--ease-out),
-    border-color var(--dur-fast, 150ms) var(--ease-out),
     box-shadow var(--dur-fast, 150ms) var(--ease-out);
 }
 
@@ -312,16 +326,17 @@
   transition-duration: 0ms;
 }
 
-.tls-track-hit:focus-visible .tls-thumb {
-  box-shadow: 0 0 0 3px var(--focus-ring-color), 0 1px 3px var(--scrim);
+/* Focus ring hugs the visible pill instead of the 44px hit box. */
+.tls-track-hit:focus-visible .tls-rail-clip {
+  box-shadow: 0 0 0 2px var(--surface-raised), 0 0 0 4px var(--focus-ring-color);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .tls-root:not(.is-disabled):not(.is-dragging) .tls-track-hit:hover .tls-thumb {
-    transform: translate(-50%, -50%) scale(1.06);
+    transform: translate(-50%, -50%) scale(1.08);
   }
-  .tls-root:not(.is-disabled):not(.is-dragging) .tls-track-hit:hover .tls-rail {
-    box-shadow: inset 0 0 0 1px var(--border-default);
+  .tls-root:not(.is-disabled) .tls-track-hit:hover .tls-rail-clip {
+    background: var(--border-strong);
   }
 }
 
@@ -331,11 +346,14 @@
 
 .tls-scale {
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   min-width: 0;
+  min-height: 20px;
   gap: var(--space-2, 8px);
+  margin-top: -6px;
 }
 
 .tls-scale.is-single {
@@ -392,14 +410,15 @@
 
 .tls-notice,
 .tls-hint {
-  margin: 4px 0 0;
+  margin: var(--space-2, 8px) 0 0;
   font-size: var(--text-xs, 0.8125rem);
-  line-height: 1.45;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .tls-root.is-compact .tls-notice,
 .tls-root.is-compact .tls-hint {
+  margin-top: 6px;
   font-size: var(--text-2xs, 0.75rem);
 }
 
@@ -412,7 +431,7 @@
 }
 
 .tls-root.is-readonly .tls-notice {
-  margin-top: 2px;
+  margin-top: 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -428,7 +447,6 @@
   .tls-root.is-dragging .tls-thumb {
     transition:
       background-color var(--dur-fast, 150ms) ease,
-      border-color var(--dur-fast, 150ms) ease,
       box-shadow var(--dur-fast, 150ms) ease;
   }
   .tls-auto-btn {
