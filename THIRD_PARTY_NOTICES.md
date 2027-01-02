@@ -102,14 +102,16 @@ infrastructure and desktop-sharing service are not bundled.
 
 ## China mainland holiday arrangements
 
-The APK includes a transformed, manually verified **2026** snapshot from
-[NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn), pinned to
-commit `dcecbce230a57639cc8967ec9e2465e744880fd8` (2025-11-04).
+The APK and bundled Host include a transformed, manually verified **2026–2027**
+snapshot from [NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn),
+pinned to commit `a91748e8d6dd21ede3728a2f5bbb16e3a30daf6e` (2026-11-05).
 Copyright (c) 2019 NateScarlet; MIT license retained verbatim in
 [`app/src/main/assets/cn-holidays-LICENSE.txt`](app/src/main/assets/cn-holidays-LICENSE.txt).
 The snapshot retains the source commit, annual coverage, actual dates (including
-adjacent-year entries), and the State Council notice:
-https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm .
+adjacent-year entries), and the State Council notices:
+- 2026: https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm
+- 2027: https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm
+
 Only the verified annual coverage is treated as official; empty future-year
 placeholders are rejected. Unlisted dates use ordinary weekdays/weekends, while
 listed holiday and makeup-work dates override them. This is scheduling of all

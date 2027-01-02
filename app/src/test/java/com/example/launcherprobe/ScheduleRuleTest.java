@@ -112,6 +112,23 @@ public class ScheduleRuleTest {
         assertEquals(at("2026-10-08T00:00:00Z"), work.nextAfter(at("2026-10-01T00:00:00Z"), china, calendar));
         assertEquals(at("2026-10-10T00:00:00Z"), work.nextAfter(at("2026-10-09T00:00:00Z"), china, calendar));
         assertEquals(at("2026-10-11T00:00:00Z"), off.nextAfter(at("2026-10-09T00:00:00Z"), china, calendar));
+        // 2027 holidays and make-up workdays (国办发明电〔2026〕10号).
+        assertEquals(at("2027-01-04T00:00:00Z"), work.nextAfter(at("2026-12-31T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-01-01T00:00:00Z"), off.nextAfter(at("2026-12-31T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-01-31T00:00:00Z"), work.nextAfter(at("2027-01-30T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-02-14T00:00:00Z"), work.nextAfter(at("2027-02-04T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-02-05T00:00:00Z"), off.nextAfter(at("2027-02-04T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-04-06T00:00:00Z"), work.nextAfter(at("2027-04-02T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-05-06T00:00:00Z"), work.nextAfter(at("2027-04-30T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-05-08T00:00:00Z"), work.nextAfter(at("2027-05-07T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-06-10T00:00:00Z"), work.nextAfter(at("2027-06-08T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-06-09T00:00:00Z"), off.nextAfter(at("2027-06-08T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-09-16T00:00:00Z"), work.nextAfter(at("2027-09-14T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-09-15T00:00:00Z"), off.nextAfter(at("2027-09-14T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-09-26T00:00:00Z"), work.nextAfter(at("2027-09-25T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-10-08T00:00:00Z"), work.nextAfter(at("2027-09-30T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-10-09T00:00:00Z"), work.nextAfter(at("2027-10-08T00:00:00Z"), china, calendar));
+        assertEquals(at("2027-10-10T00:00:00Z"), off.nextAfter(at("2027-10-08T00:00:00Z"), china, calendar));
         ScheduleRule fixed = ScheduleRule.fromJson(new JSONObject().put("repeat", "weekly").put("time", "08:00")
                 .put("weekdays", new JSONArray("[1,2,3,4,5]")));
         assertEquals(at("2026-10-02T00:00:00Z"), fixed.nextAfter(at("2026-10-01T00:00:00Z"), china, calendar));
@@ -124,15 +141,25 @@ public class ScheduleRuleTest {
         ScheduleRule work = new ScheduleRule("statutoryWorkday", "08:00", 1, 1);
         ScheduleRule off = new ScheduleRule("statutoryHoliday", "08:00", 1, 1);
         ZoneId china = ZoneId.of("Asia/Shanghai");
-        long after = at("2026-12-31T00:00:00Z");
-        long next = work.nextAfter(after, china, calendar);
-        assertEquals(at("2027-01-01T00:00:00Z"), next);
+        long coveredAfter = at("2026-12-31T00:00:00Z");
+        long coveredNext = work.nextAfter(coveredAfter, china, calendar);
+        assertEquals(at("2027-01-04T00:00:00Z"), coveredNext);
         JSONObject info = new JSONObject();
+        calendar.describe(info, work, coveredAfter, coveredNext, china);
+        assertTrue(info.getString("calendarCoverage").contains("2026"));
+        assertTrue(info.getString("calendarCoverage").contains("2027"));
+        assertFalse(info.has("calendarNotice"));
+        assertFalse(info.has("calendarFallback"));
+        long after = at("2027-12-31T00:00:00Z");
+        long next = work.nextAfter(after, china, calendar);
+        assertEquals(at("2028-01-03T00:00:00Z"), next);
+        info = new JSONObject();
         calendar.describe(info, work, after, next, china);
         assertTrue(info.getString("calendarCoverage").contains("2026"));
-        assertTrue(info.getString("calendarNotice").contains("2027"));
+        assertTrue(info.getString("calendarCoverage").contains("2027"));
+        assertTrue(info.getString("calendarNotice").contains("2028"));
         assertEquals("暂按周一至周五执行", info.getString("calendarFallback"));
-        assertEquals(at("2027-01-02T00:00:00Z"), off.nextAfter(after, china, calendar));
+        assertEquals(at("2028-01-01T00:00:00Z"), off.nextAfter(after, china, calendar));
         assertEquals(at("2026-10-02T00:00:00Z"), work.nextAfter(at("2026-10-01T00:00:00Z"), china, ScheduleCalendar.EMPTY));
         info = new JSONObject();
         ScheduleCalendar.EMPTY.describe(info, work, after, next, china);
@@ -347,9 +374,9 @@ public class ScheduleRuleTest {
         assertEquals(at("2026-02-14T00:00:00Z"), cronWorkday.nextAfter(at("2026-02-13T23:59:59Z"), china, calendar));
         assertEquals(at("2026-02-24T00:00:00Z"), cronWorkday.nextAfter(at("2026-02-14T00:00:00Z"), china, calendar));
         JSONObject info = new JSONObject();
-        calendar.describe(info, cronWorkday, at("2026-12-31T00:00:00Z"), at("2027-01-01T00:00:00Z"), china);
+        calendar.describe(info, cronWorkday, at("2027-12-31T00:00:00Z"), at("2028-01-03T00:00:00Z"), china);
         assertEquals("暂按周一至周五执行", info.getString("calendarFallback"));
-        assertTrue(info.getString("calendarNotice").contains("2027"));
+        assertTrue(info.getString("calendarNotice").contains("2028"));
 
         // 12-year search bound rejects impossible Feb 31 and Saturday+statutoryWorkday in UTC.
         ScheduleRule feb31 = ScheduleRule.fromJson(new JSONObject().put("repeat", "cron").put("cron", "0 9 31 2 *")
